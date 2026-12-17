@@ -18,6 +18,10 @@
     {
       "branch": "t3/add-environment-sleep-button",
       "description": "Button to put an environment to sleep"
+    },
+    {
+      "branch": "t3/environment-battery-level-monitoring",
+      "description": "Host battery level monitoring and low-battery warnings"
     }
   ]
 }
