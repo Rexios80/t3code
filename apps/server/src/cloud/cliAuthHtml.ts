@@ -7,9 +7,9 @@ function resolveLoopbackAuthorizationStage(): LoopbackAuthorizationStage {
 }
 
 const stageBrands = {
-  dev: "T3 Code (Dev)",
-  nightly: "T3 Code (Nightly)",
-  latest: "T3 Code",
+  dev: "R5 Code (Dev)",
+  nightly: "R5 Code (Nightly)",
+  latest: "R5 Code",
 } as const satisfies Record<LoopbackAuthorizationStage, string>;
 
 export function renderLoopbackAuthorizationCompleteHtml(
@@ -79,8 +79,9 @@ export function renderLoopbackAuthorizationCompleteHtml(
       }
       .stage-nightly {
         background:
-          radial-gradient(22rem 8rem at 78% 18%, rgba(81, 101, 216, 0.42), transparent 58%),
-          linear-gradient(145deg, #07152f 0%, #151443 52%, #32155b 100%);
+          radial-gradient(24rem 9rem at 26% 78%, rgba(72, 238, 208, 0.36), transparent 62%),
+          radial-gradient(24rem 8rem at 74% 28%, rgba(220, 86, 180, 0.34), transparent 60%),
+          linear-gradient(145deg, #080e28 0%, #101338 52%, #24164f 100%);
       }
       .stage-nightly::before {
         content: "";
