@@ -490,6 +490,19 @@ export function applyOrchestrationV2ProjectionEvent(
       const deferredWork = previous?.deferredWork;
       if (deferredWork !== undefined) payload = { ...payload, deferredWork };
       if (
+        payload.type === "approval_request" &&
+        payload.summary === undefined &&
+        payload.pushHooks === undefined &&
+        previous?.type === "approval_request" &&
+        previous.summary !== undefined &&
+        payload.requestKind === previous.requestKind &&
+        payload.prompt === previous.prompt &&
+        payload.reason === previous.reason &&
+        payload.appName === previous.appName
+      ) {
+        payload = { ...payload, summary: previous.summary };
+      }
+      if (
         payload.type === "reasoning" &&
         payload.textOmitted === true &&
         previous?.type === "reasoning" &&
