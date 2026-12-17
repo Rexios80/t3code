@@ -3313,6 +3313,7 @@
   "43bf8f748f083289": "Фокус на следующую панель рабочей области",
   "b67bb846c01caafa": "Фокус на предыдущую панель рабочей области",
   "534ca1f3a56c84db": "Открыть настройки",
+  "dda5718376b2abbc": "Put environment to sleep",
   "61baf378ec5ec79b": "Открепить проект",
   "518bcedca1107e81": "Закрепить проект",
   "48ac658eee08010e": "Настройки проекта",
@@ -8971,6 +8972,8 @@
   "a85d67300d52c648": "Подключиться может только эта машина. Перезапустите с не-loopback хостом для удалённого сопряжения.",
   "4014c9f0505a6337": "Сведения о сетевой доступности недоступны.",
   "49811d498a77ce28": "Основное окружение",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
   "7174ec78d27b54d4": "Другие действия с этой машиной",
   "32f50e2de26da758": "Версия",
   "7bc4713b617218c1": "сервер",
@@ -9016,6 +9019,7 @@
   "2b382086196fdd96": "Дистрибутив по умолчанию",
   "dd2ebe5b11195240": "Изменение сетевой доступности перезапускает бэкенд и должно настраиваться там, где запускается процесс сервера.",
   "a7f525695195f5b3": "Переименовать…",
+  "60355515bacb601b": "Put to sleep…",
   "40335d08877bc746": "Применение…",
   "84fc63fcbcce915e": "Отключить HTTPS через Tailscale?",
   "ffc4349140138783": "T3 Code перезапустит локальный бэкенд без Tailscale Serve.",
@@ -11176,6 +11180,21 @@
     { "t": "code", "i": 3, "c": "AGENT_DEVICE_DAEMON_BASE_URL" },
     " указывает на этот шлюз."
   ],
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent is currently running on ", ["environment"], ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."],
+        "other": [["count"], " agents are currently running on ", ["environment"], ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [["environment"], " will go to sleep and T3 Code will disconnect until the machine wakes."],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": ["Put ", { "i": 1, "v": "v" }, " to sleep?"],
   "aea955d43377a7fc": "Проверка снимков…",
   "47c140553625f808": "Не поддерживается на этой платформе.",
   "b86ef3ff81126e2d": "Включите, чтобы настроить снимки.",

@@ -76,6 +76,7 @@ import {
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
+  MoonIcon,
   PaletteIcon,
   RotateCcwIcon,
   SettingsIcon,
@@ -295,6 +296,11 @@ import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
+import { environmentAtomList, environmentIdsKey } from "../state/environmentAtomList";
+import {
+  SleepEnvironmentDialog,
+  type SleepEnvironmentTarget,
+} from "./settings/SleepEnvironmentDialog";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
@@ -355,6 +361,11 @@ function isRunningCustomFrontend(): boolean {
   return runningCustomFrontend;
 }
 
+const sleepPermissionsAtom = environmentAtomList(
+  "command-palette-sleep-permissions",
+  serverEnvironment.sleepHost.permissionAtom,
+);
+
 export function CommandPalette({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
   const state = useCommandPaletteStore();
@@ -363,6 +374,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
     dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
   const submenuEscapeRef = useRef<(() => boolean) | null>(null);
+  const [sleepTarget, setSleepTarget] = useState<SleepEnvironmentTarget | null>(null);
 
   return (
     <ComposerHandleContext value={composerHandleRef}>
@@ -403,8 +415,15 @@ export function CommandPalette({ children }: { children: ReactNode }) {
           openChildSearch={openChildSearch}
           initialContext={state.restoredSearch}
           submenuEscapeRef={submenuEscapeRef}
+          onRequestSleep={setSleepTarget}
         />
       </CommandDialog>
+      <SleepEnvironmentDialog
+        target={sleepTarget}
+        onOpenChange={(open) => {
+          if (!open) setSleepTarget(null);
+        }}
+      />
     </ComposerHandleContext>
   );
 }
@@ -425,6 +444,7 @@ function CommandPaletteDialog(props: {
   ) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
   readonly submenuEscapeRef: RefObject<(() => boolean) | null>;
+  readonly onRequestSleep: (target: SleepEnvironmentTarget) => void;
 }) {
   const gt = useGT();
   const composerHandleRef = useComposerHandleContext();
@@ -469,6 +489,7 @@ function CommandPaletteDialog(props: {
           openChildSearch={props.openChildSearch}
           initialContext={props.initialContext}
           submenuEscapeRef={props.submenuEscapeRef}
+          onRequestSleep={props.onRequestSleep}
         />
       )}
     </CommandDialogPopup>
@@ -484,14 +505,20 @@ function OpenCommandPaletteDialog(props: {
   ) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
   readonly submenuEscapeRef: RefObject<(() => boolean) | null>;
+  readonly onRequestSleep: (target: SleepEnvironmentTarget) => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
   const router = useRouter();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const { openChildSearch, setOpen } = props;
+  const { openChildSearch, setOpen, onRequestSleep } = props;
   const { environments } = useEnvironments();
+  const sleepPermissions = useAtomValue(
+    sleepPermissionsAtom(
+      environmentIdsKey(environments.map((environment) => environment.environmentId)),
+    ),
+  );
   const setEnvironmentPinned = useSetEnvironmentPinned();
   const [workspaceFolder] = useState(() =>
     props.openIntent?.kind === "change-workspace-folder" ? props.openIntent.target : null,
@@ -2166,6 +2193,76 @@ function OpenCommandPaletteDialog(props: {
       await navigate({ to: "/settings" });
     },
   });
+
+  const sleepableEnvironments = environments.filter(
+    (environment, index) =>
+      environment.entry.enabled &&
+      environment.connection.phase === "connected" &&
+      environment.serverConfig?.environment.capabilities.hostSleep === true &&
+      sleepPermissions[index] === true,
+  );
+  if (sleepableEnvironments.length === 1) {
+    const target = sleepableEnvironments[0]!;
+    actionItems.push({
+      kind: "action",
+      value: "action:sleep-environment",
+      searchTerms: ["sleep", "suspend", "environment", "machine", target.label],
+      title: gt`Put environment to sleep`,
+      description: target.label,
+      icon: <MoonIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        onRequestSleep({ environmentId: target.environmentId, label: target.label });
+      },
+    });
+  } else if (sleepableEnvironments.length > 1) {
+    actionItems.push({
+      kind: "action",
+      value: "action:sleep-environment",
+      searchTerms: [
+        "sleep",
+        "suspend",
+        "environment",
+        "machine",
+        ...sleepableEnvironments.map((environment) => environment.label),
+      ],
+      title: gt`Put environment to sleep`,
+      icon: <MoonIcon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      run: async () => {
+        pushPaletteView({
+          addonIcon: <MoonIcon className={ADDON_ICON_CLASS} />,
+          groups: [
+            {
+              value: "sleep-environments",
+              label: gt`Environments`,
+              items: sleepableEnvironments.map((environment) => ({
+                kind: "action" as const,
+                value: `action:sleep-environment:${environment.environmentId}`,
+                title: environment.label,
+                description:
+                  environment.entry.target._tag === "PrimaryConnectionTarget"
+                    ? gt`This device`
+                    : environment.environmentId,
+                searchTerms: [environment.label, environment.environmentId, "sleep", "suspend"],
+                icon: (
+                  <EnvironmentMachineIcon
+                    kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+                    className={ITEM_ICON_CLASS}
+                  />
+                ),
+                run: async () => {
+                  onRequestSleep({
+                    environmentId: environment.environmentId,
+                    label: environment.label,
+                  });
+                },
+              })),
+            },
+          ],
+        });
+      },
+    });
+  }
 
   // Every group, so an archived project's thread still opens its own settings.
   const currentProjectGroup =

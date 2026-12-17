@@ -29,7 +29,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
-import { msg } from "gt-i18n";
+import { msg, part, plural } from "gt-i18n";
 import { useRef, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -48,6 +48,7 @@ import {
   updateOutdatedServer,
   useEnvironmentScope,
 } from "../../state/server.ts";
+import { environmentThreadShells } from "../../state/threads.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -211,6 +212,67 @@ function supportsEnvironmentUpdate(capabilities: {
   return (
     capabilities.serverSelfUpdate !== undefined &&
     (capabilities.serverSelfUpdate !== "desktop-managed" || capabilities.desktopAppUpdate === true)
+  );
+}
+
+/** Puts the host machine running this environment to sleep after an inline confirmation. */
+export function PowerSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly connected: boolean;
+}) {
+  const m = useMessages();
+  const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
+  const canSleep = useAtomValue(serverEnvironment.sleepHost.permissionAtom(props.environmentId));
+  const threads = useAtomValue(environmentThreadShells.environmentThreadsAtom(props.environmentId));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  if (!props.connected || !canSleep || config?.environment.capabilities.hostSleep !== true) {
+    return null;
+  }
+  const runningCount = threads.filter(
+    (thread) =>
+      thread.status === "preparing" || thread.status === "starting" || thread.status === "running",
+  ).length;
+  const runSleep = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.sleepHost, {
+      environmentId: props.environmentId,
+      input: {},
+    });
+    setBusy(false);
+    if (result._tag === "Success") setNotice(mNow(msg("Putting this machine to sleep.")));
+    else setError(failureText(result, mNow));
+  };
+  const confirmTitle =
+    runningCount > 0
+      ? m(
+          msg`${plural(
+            { count: runningCount },
+            {
+              one: part`Tap again to put to sleep. ${{ count: runningCount }} agent is running.`,
+              other: part`Tap again to put to sleep. ${{ count: runningCount }} agents are running.`,
+            },
+          )}`,
+        )
+      : m(msg("Tap again to put this machine to sleep."));
+
+  return (
+    <GroupedSection title={m(msg("Power"))}>
+      <ConfirmRow
+        icon="moon"
+        title={busy ? m(msg("Putting to sleep…")) : m(msg("Put to sleep"))}
+        confirmTitle={confirmTitle}
+        destructive={runningCount > 0}
+        disabled={busy}
+        onConfirm={() => void runSleep()}
+      />
+      {notice === null ? null : <TextBlock lines={[notice]} />}
+      {error === null ? null : <TextBlock lines={[error]} tone="danger" />}
+    </GroupedSection>
   );
 }
 

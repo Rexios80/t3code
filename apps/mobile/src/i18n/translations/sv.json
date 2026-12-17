@@ -6256,6 +6256,16 @@
   "e29224da859cdcd9": "Poster i offlinecachen visas här när miljöer har använts.",
   "0f8f21eb6c71c604": "Att rensa cacher tar aldrig bort miljöanslutningar, autentiseringsuppgifter, kontodata eller utseendeinställningar.",
   "66c6b478f21bc67a": "Klientlagringen är tillfälligt otillgänglig. Försök igen efter att ha startat om appen.",
+  "dbcd10d5787d342f": ["Put ", ["environment"], " to sleep?"],
+  "6a1556579a90bf6c": "Put environment to sleep?",
+  "5acdfba98a6b471a": [
+    [
+      "count",
+      "plural",
+      { "one": [["count"], " agent is currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."], "other": [["count"], " agents are currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."] }
+    ]
+  ],
+  "357d9ac547e4df8a": "This machine will go to sleep and T3 Code will disconnect until it wakes.",
   "d1ea933de69c01dd": "Uppdatera miljön?",
   "c83f1bb3e7755ff6": ["Installera ", ["product"], " ", ["version"], ". Skrivbordsappen stängs och startas om. Pågående trådar kan avbrytas."],
   "11f1a4ff0c4d7992": ["Installera ", ["product"], " ", ["version"], ". Servern startar om och återansluter. Pågående trådar kan avbrytas."],
@@ -7394,6 +7404,12 @@
   "e0714695efb14842": "hittades automatiskt",
   "ef47854ab3206640": "Parkopplar…",
   "38d7dab5d4d934bd": "Parkoppla direkt",
+  "6b9530e24c2649b3": "Putting this machine to sleep.",
+  "317b72a5ea0e1bfd": [["count", "plural", { "one": ["Tap again to put to sleep. ", ["count"], " agent is running."], "other": ["Tap again to put to sleep. ", ["count"], " agents are running."] }]],
+  "bea8c9e570276e5e": "Tap again to put this machine to sleep.",
+  "e01f7fb46bad293d": "Power",
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "934ab97c5ea1aada": "Put to sleep",
   "4d46008614db6682": "Anslut till den här miljön via T3 Connect innan du parkopplar direkt.",
   "392aee0f679754d8": "Du loggade ut från T3 Connect under parkopplingen.",
   "7277ba8fdbec9bf4": "parkopplad direkt",

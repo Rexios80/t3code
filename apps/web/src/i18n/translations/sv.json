@@ -2842,6 +2842,7 @@
   "43bf8f748f083289": "Fokusera nästa område i arbetsytan",
   "b67bb846c01caafa": "Fokusera föregående område i arbetsytan",
   "534ca1f3a56c84db": "Öppna inställningar",
+  "dda5718376b2abbc": "Put environment to sleep",
   "61baf378ec5ec79b": "Lossa projekt",
   "518bcedca1107e81": "Fäst projekt",
   "48ac658eee08010e": "Projektinställningar",
@@ -8156,6 +8157,8 @@
   "a85d67300d52c648": "Bara den här datorn kan ansluta. Starta om med en värd som inte är loopback för fjärrparkoppling.",
   "4014c9f0505a6337": "Information om nätverksexponering är inte tillgänglig.",
   "49811d498a77ce28": "Primär miljö",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
   "7174ec78d27b54d4": "Fler åtgärder för den här datorn",
   "32f50e2de26da758": "Version",
   "7bc4713b617218c1": "server",
@@ -8201,6 +8204,7 @@
   "2b382086196fdd96": "Standarddistribution",
   "dd2ebe5b11195240": "Ändringar av nätverksexponering startar om backenden och måste styras där serverprocessen startas.",
   "a7f525695195f5b3": "Byt namn…",
+  "60355515bacb601b": "Put to sleep…",
   "40335d08877bc746": "Tillämpar…",
   "84fc63fcbcce915e": "Inaktivera Tailscale HTTPS?",
   "ffc4349140138783": "T3 Code startar om den lokala backenden utan Tailscale Serve.",
@@ -10310,6 +10314,21 @@
     { "t": "code", "i": 3, "c": "AGENT_DEVICE_DAEMON_BASE_URL" },
     " är den här gatewayen."
   ],
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent is currently running on ", ["environment"], ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."],
+        "other": [["count"], " agents are currently running on ", ["environment"], ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [["environment"], " will go to sleep and T3 Code will disconnect until the machine wakes."],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": ["Put ", { "i": 1, "v": "v" }, " to sleep?"],
   "aea955d43377a7fc": "Kontrollerar ögonblicksbilder…",
   "47c140553625f808": "Stöds inte på den här plattformen.",
   "b86ef3ff81126e2d": "Slå på detta för att konfigurera ögonblicksbilder.",

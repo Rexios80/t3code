@@ -3098,6 +3098,7 @@
   "43bf8f748f083289": "Activer la zone de travail suivante",
   "b67bb846c01caafa": "Activer la zone de travail précédente",
   "534ca1f3a56c84db": "Ouvrir les paramètres",
+  "dda5718376b2abbc": "Put environment to sleep",
   "61baf378ec5ec79b": "Désépingler le projet",
   "518bcedca1107e81": "Épingler le projet",
   "48ac658eee08010e": "Paramètres du projet",
@@ -8467,6 +8468,8 @@
   "a85d67300d52c648": "Seule cette machine peut se connecter. Redémarrez avec un hôte autre que loopback pour l’appairage à distance.",
   "4014c9f0505a6337": "Les informations sur l’exposition réseau ne sont pas disponibles.",
   "49811d498a77ce28": "Environnement principal",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
   "7174ec78d27b54d4": "Plus d’actions pour cette machine",
   "32f50e2de26da758": "Version",
   "7bc4713b617218c1": "serveur",
@@ -8512,6 +8515,7 @@
   "2b382086196fdd96": "Distribution par défaut",
   "dd2ebe5b11195240": "Les changements d’exposition réseau redémarrent le backend et doivent être gérés là où le processus serveur est lancé.",
   "a7f525695195f5b3": "Renommer…",
+  "60355515bacb601b": "Put to sleep…",
   "40335d08877bc746": "Application…",
   "84fc63fcbcce915e": "Désactiver Tailscale HTTPS ?",
   "ffc4349140138783": "T3 Code va redémarrer le backend local sans Tailscale Serve.",
@@ -10625,6 +10629,21 @@
     { "t": "code", "i": 3, "c": "AGENT_DEVICE_DAEMON_BASE_URL" },
     " pointe vers cette passerelle."
   ],
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent is currently running on ", ["environment"], ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."],
+        "other": [["count"], " agents are currently running on ", ["environment"], ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [["environment"], " will go to sleep and T3 Code will disconnect until the machine wakes."],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": ["Put ", { "i": 1, "v": "v" }, " to sleep?"],
   "aea955d43377a7fc": "Vérification des captures…",
   "47c140553625f808": "Non pris en charge sur cette plateforme.",
   "b86ef3ff81126e2d": "Activez cette option pour configurer les captures.",

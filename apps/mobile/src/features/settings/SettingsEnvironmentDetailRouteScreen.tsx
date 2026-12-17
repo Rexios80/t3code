@@ -1,7 +1,7 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import { serverUpdateFailureText, splitMoreInfoLink } from "@t3tools/client-runtime/state/server";
-import { T, useGT, useMessages, Var } from "gt-react-native";
+import { T, part, plural, useGT, useMessages, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -25,6 +25,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
+import { environmentThreadShells } from "../../state/threads";
 import { environmentSession, useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -75,6 +76,10 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const updateServer = useAtomCommand(serverEnvironment.updateServer);
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
+  const sleepHost = useAtomCommand(serverEnvironment.sleepHost);
+  const canSleepPermission = useAtomValue(
+    serverEnvironment.sleepHost.permissionAtom(environmentId),
+  );
   const [connectionExpanded, setConnectionExpanded] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
@@ -138,6 +143,52 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
           : gt`The action could not be completed. Try again.`,
       );
     }
+  }
+
+  function requestHostSleep() {
+    if (
+      !connected ||
+      pending !== null ||
+      running ||
+      !canSleepPermission ||
+      !capabilities?.hostSleep
+    )
+      return;
+    const runningCount = appAtomRegistry
+      .get(environmentThreadShells.environmentThreadsAtom(environmentId))
+      .filter(
+        (thread) =>
+          thread.status === "preparing" ||
+          thread.status === "starting" ||
+          thread.status === "running",
+      ).length;
+    Dialog.alert(
+      environment
+        ? gt`Put ${{ environment: environment.environmentLabel }} to sleep?`
+        : gt`Put environment to sleep?`,
+      runningCount > 0
+        ? gt`${plural(
+            { count: runningCount },
+            {
+              one: part`${{ count: runningCount }} agent is currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes.`,
+              other: part`${{ count: runningCount }} agents are currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes.`,
+            },
+          )}`
+        : gt`This machine will go to sleep and T3 Code will disconnect until it wakes.`,
+      [
+        { text: gt`Cancel`, style: "cancel" },
+        {
+          text: gt`Put to sleep`,
+          style: runningCount > 0 ? "destructive" : "default",
+          onPress: () =>
+            void run("sleep", async () => {
+              const result = await sleepHost({ environmentId, input: {} });
+              if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
+              setNotice(gt`Putting this machine to sleep.`);
+            }),
+        },
+      ],
+    );
   }
 
   function requestServerUpdate() {
@@ -304,6 +355,17 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
             {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
             {config && !outdated ? (
               <>
+                {connected && canSleepPermission && capabilities?.hostSleep === true ? (
+                  <SettingsSection title={gt`Power`}>
+                    <SettingsActionRow
+                      icon="moon"
+                      label={gt`Put to sleep`}
+                      disabled={pending !== null || running}
+                      loading={pending === "sleep"}
+                      onPress={requestHostSleep}
+                    />
+                  </SettingsSection>
+                ) : null}
                 <SettingsSection title="T3 Code">
                   <View className="gap-1 p-4">
                     <Text className="text-base text-foreground">
