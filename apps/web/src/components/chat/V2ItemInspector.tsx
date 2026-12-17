@@ -546,7 +546,14 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
         <ToolCallBody tool={item} {...outputState} onImageExpand={props.onImageExpand} />
       ) : null}
 
-      {item.type === "approval_request" ? <StructuredValue value={item.prompt} /> : null}
+      {item.type === "approval_request" ? (
+        <>
+          {item.summary ? (
+            <p className="mb-2 text-xs text-foreground select-text wrap-anywhere">{item.summary}</p>
+          ) : null}
+          <StructuredValue value={item.prompt} />
+        </>
+      ) : null}
       {item.type === "user_input_request" ? (
         <StructuredValue
           value={item.questions
