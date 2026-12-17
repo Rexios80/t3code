@@ -568,18 +568,21 @@ jobs:
           git -C "$tag_repo" remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
 
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -C "$tag_repo" -c "http.https://github.com/.extraheader=${auth_header}" fetch --no-tags origin || true
-          git -C "$tag_repo" fetch --no-tags upstream "$UPSTREAM_SHA"
+          git -C "$tag_repo" fetch --depth=1 --no-tags upstream "$UPSTREAM_SHA"
           git -C "$tag_repo" sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -C "$tag_repo" -c advice.detachedHead=false checkout --detach "$UPSTREAM_SHA"
+          git -C "$tag_repo" -c advice.detachedHead=false checkout --detach FETCH_HEAD
 
           git -C "$tag_repo" apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
-          if git -C "$tag_repo" diff --name-only "$UPSTREAM_SHA" HEAD | grep -q '^\.github/workflows/'; then
+          if [[ -n "$(git -C "$tag_repo" status --porcelain -- .github/workflows)" ]]; then
             echo "::error::Refusing to commit tag touching .github/workflows/*." >&2
             exit 1
           fi
 
+          # Publish an orphan snapshot without .github/workflows so GITHUB_TOKEN pushes
+          # never fail when upstream commits modify workflows.
+          git -C "$tag_repo" checkout --orphan release-tag
           git -C "$tag_repo" add -A
+          git -C "$tag_repo" rm -rf --ignore-unmatch .github/workflows
           git -C "$tag_repo" commit -m "chore(fork): R5 Code unofficial nightly ${VERSION}"
           git -C "$tag_repo" tag "$TAG"
           git -C "$tag_repo" -c "http.https://github.com/.extraheader=${auth_header}" push origin "refs/tags/${TAG}"
