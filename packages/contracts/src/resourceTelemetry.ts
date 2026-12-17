@@ -26,7 +26,7 @@ export const HostPressureAgent = Schema.Struct({
 });
 export type HostPressureAgent = typeof HostPressureAgent.Type;
 
-export const HOST_PRESSURE_KINDS = ["memory", "disk", "cpu", "io"] as const;
+export const HOST_PRESSURE_KINDS = ["memory", "disk", "battery", "cpu", "io"] as const;
 export const HostPressureKind = Schema.Literals(HOST_PRESSURE_KINDS);
 export type HostPressureKind = typeof HostPressureKind.Type;
 
@@ -37,10 +37,13 @@ export type HostPressureKind = typeof HostPressureKind.Type;
 export const HostPressureSevereSince = Schema.Struct({
   memory: Schema.optionalKey(NonNegativeInt),
   disk: Schema.optionalKey(NonNegativeInt),
+  battery: Schema.optionalKey(NonNegativeInt),
   cpu: Schema.optionalKey(NonNegativeInt),
   io: Schema.optionalKey(NonNegativeInt),
 });
 export type HostPressureSevereSince = typeof HostPressureSevereSince.Type;
+
+const BatteryPercent = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
 /** Whether work on the machine is stalling, by cause. Busy is not stalling. */
 export const HostPressure = Schema.Struct({
@@ -51,6 +54,10 @@ export const HostPressure = Schema.Struct({
   io: HostPressureLevel,
   /** Free space where T3 keeps its data and worktrees. */
   disk: HostPressureLevel,
+  /** Low battery while discharging; omitted when plugged in, above threshold, or absent. */
+  battery: Schema.optionalKey(HostPressureLevel),
+  /** Battery percentage while under battery pressure; omitted when calm or absent. */
+  batteryPercent: Schema.optionalKey(Schema.NullOr(BatteryPercent)),
   /** Free bytes on the fullest of those volumes, coarsely rounded; null when unreadable. */
   diskFreeBytes: Schema.NullOr(NonNegativeInt),
   /** The largest agents by the resource under pressure; empty while memory and CPU are calm. */
@@ -81,7 +88,13 @@ export const CALM_HOST_PRESSURE: HostPressure = {
 const HOST_PRESSURE_RANK = { none: 0, elevated: 1, severe: 2 } as const;
 
 export function worstHostPressureLevel(pressure: HostPressure): HostPressureLevel {
-  return [pressure.memory, pressure.cpu, pressure.io, pressure.disk].reduce((worst, level) =>
+  return [
+    pressure.memory,
+    pressure.cpu,
+    pressure.io,
+    pressure.disk,
+    pressure.battery ?? "none",
+  ].reduce((worst, level) =>
     HOST_PRESSURE_RANK[level] > HOST_PRESSURE_RANK[worst] ? level : worst,
   );
 }
@@ -134,6 +147,23 @@ export const HostDiskSnapshot = Schema.Struct({
 });
 export type HostDiskSnapshot = typeof HostDiskSnapshot.Type;
 
+export const HostBatteryState = Schema.Literals([
+  "charging",
+  "discharging",
+  "full",
+  "not-charging",
+  "unknown",
+]);
+export type HostBatteryState = typeof HostBatteryState.Type;
+
+export const HostBatterySnapshot = Schema.Struct({
+  percent: BatteryPercent,
+  onAcPower: Schema.Boolean,
+  state: HostBatteryState,
+  timeRemainingMinutes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+});
+export type HostBatterySnapshot = typeof HostBatterySnapshot.Type;
+
 export const HostResourcesSnapshot = Schema.Struct({
   sampledAt: NonNegativeInt,
   cpuUtilization: Schema.NullOr(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
@@ -145,6 +175,8 @@ export const HostResourcesSnapshot = Schema.Struct({
   diskTotalBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** Mounted local storage volumes on the host; absent from older servers or when unreadable. */
   disks: Schema.optionalKey(Schema.Array(HostDiskSnapshot)),
+  /** Host battery reading; absent on machines without a battery or older servers. */
+  battery: Schema.optionalKey(Schema.NullOr(HostBatterySnapshot)),
 });
 export type HostResourcesSnapshot = typeof HostResourcesSnapshot.Type;
 

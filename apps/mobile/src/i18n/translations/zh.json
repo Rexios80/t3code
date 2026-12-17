@@ -1,4 +1,9 @@
 {
+  "031007abce6ceb78": [["count"], " machines are low on battery"],
+  "6e0e2ba5d2498143": "Low on battery",
+  "b093ef056c44d8f7": [["name"], " is low on battery"],
+  "bce639637fd9773f": "Battery is critically low and not charging. Plug it in so running agents are not interrupted.",
+  "880c55a3a41b53c8": [["percent"], "% battery left and not charging. Plug it in so running agents are not interrupted."],
   "50b334d6f70f8d11": "原始音频",
   "e5b62c3f63ffccc9": "当模型支持音频时，直接附加录音，无需转写。",
   "a412efdadf33bfca": "此模型支持音频。你可以在语音设置中开启原始音频。",
