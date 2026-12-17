@@ -1,0 +1,81 @@
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+  ScheduledTaskId,
+} from "@t3tools/contracts";
+
+import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+
+type Prompt = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
+type PromptIndex = { byRun: Map<string, Prompt>; byMessage: Map<string, Prompt> };
+
+// Projection turnItems arrays are replaced rather than mutated in place, so each list is indexed once.
+const promptIndexes = new WeakMap<ReadonlyArray<OrchestrationV2TurnItem>, PromptIndex>();
+
+/** A fresh-session schedule run starts a side conversation; the thread's own one continues past it. */
+export function isScheduledFreshRun(
+  run: Pick<OrchestrationV2Run, "id" | "freshContext" | "userMessageId">,
+  turnItems: OrchestrationV2ThreadProjection["turnItems"],
+): boolean {
+  return run.freshContext === true && scheduledRunTaskId(run, turnItems) !== undefined;
+}
+
+/** The schedule that sent the run's prompt, when one did. */
+export function scheduledRunTaskId(
+  run: Pick<OrchestrationV2Run, "id" | "userMessageId">,
+  turnItems: OrchestrationV2ThreadProjection["turnItems"],
+): ScheduledTaskId | undefined {
+  // A steering restart replaces userMessageId; the run's first prompt still records its origin.
+  // A command read loads these prompts for every fresh-context run and the thread's first run.
+  if (turnItems.length === 0) return undefined;
+  let index = promptIndexes.get(turnItems);
+  if (index === undefined) {
+    index = { byRun: new Map(), byMessage: new Map() };
+    for (const item of turnItems) {
+      if (item.type !== "user_message") continue;
+      if (item.runId !== null) {
+        const first = index.byRun.get(item.runId);
+        if (first === undefined || item.ordinal < first.ordinal) index.byRun.set(item.runId, item);
+      }
+      if (!index.byMessage.has(item.messageId)) index.byMessage.set(item.messageId, item);
+    }
+    promptIndexes.set(turnItems, index);
+  }
+  return (index.byRun.get(run.id) ?? index.byMessage.get(run.userMessageId))?.scheduledTaskId;
+}
+
+/** Ordinal of the latest started, not rolled back, fresh-context run. Runs before it never reach a provider again. */
+export function contextBoundaryOrdinal(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
+): number {
+  let boundary = 0;
+  for (const run of projection.runs) {
+    if (
+      run.freshContext === true &&
+      run.status !== "queued" &&
+      run.status !== "rolled_back" &&
+      !cancelledBeforeStart(run) &&
+      run.ordinal > boundary &&
+      !isScheduledFreshRun(run, projection.turnItems)
+    ) {
+      boundary = run.ordinal;
+    }
+  }
+  return boundary;
+}
+
+/** Rows of runs from the latest context boundary on; all rows when nothing was cleared. */
+export function turnItemsSinceContextBoundary(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
+): { readonly boundary: number; readonly turnItems: OrchestrationV2ThreadProjection["turnItems"] } {
+  const boundary = contextBoundaryOrdinal(projection);
+  if (boundary === 0) return { boundary, turnItems: projection.turnItems };
+  const kept = new Set(
+    projection.runs.filter((run) => run.ordinal >= boundary).map((run) => run.id),
+  );
+  return {
+    boundary,
+    turnItems: projection.turnItems.filter((item) => item.runId !== null && kept.has(item.runId)),
+  };
+}
