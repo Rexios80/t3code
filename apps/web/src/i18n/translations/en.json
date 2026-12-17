@@ -6598,6 +6598,7 @@
   "43bf8f748f083289": "Focus Next Workspace Area",
   "b67bb846c01caafa": "Focus Previous Workspace Area",
   "534ca1f3a56c84db": "Open settings",
+  "dda5718376b2abbc": "Put environment to sleep",
   "61baf378ec5ec79b": "Unpin project",
   "518bcedca1107e81": "Pin project",
   "48ac658eee08010e": "Project settings",
@@ -16367,6 +16368,8 @@
   "a85d67300d52c648": "Only this machine can connect. Restart with a non-loopback host for remote pairing.",
   "4014c9f0505a6337": "Network exposure information is unavailable.",
   "49811d498a77ce28": "Primary environment",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
   "7174ec78d27b54d4": "More actions for this machine",
   "32f50e2de26da758": "Version",
   "7bc4713b617218c1": "server",
@@ -16419,6 +16422,7 @@
   "2b382086196fdd96": "Default distro",
   "dd2ebe5b11195240": "Network exposure changes restart the backend and must be controlled where the server process is launched.",
   "a7f525695195f5b3": "Rename…",
+  "60355515bacb601b": "Put to sleep…",
   "5efa21c55ba2ac54": "This connection can create access links but cannot view authorized clients.",
   "40335d08877bc746": "Applying…",
   "84fc63fcbcce915e": "Disable Tailscale HTTPS?",
@@ -19380,6 +19384,41 @@
       "c": "AGENT_DEVICE_DAEMON_BASE_URL"
     },
     " is this gateway."
+  ],
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " agent is currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ],
+        "other": [
+          ["count"],
+          " agents are currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [
+    ["environment"],
+    " will go to sleep and T3 Code will disconnect until the machine wakes."
+  ],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": [
+    "Put ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to sleep?"
   ],
   "aea955d43377a7fc": "Checking snapshots…",
   "47c140553625f808": "Not supported on this platform.",

@@ -11021,6 +11021,25 @@
   "e29224da859cdcd9": "使用环境后，离线缓存记录会显示在这里。",
   "0f8f21eb6c71c604": "清除缓存永远不会移除环境连接、凭据、账户数据或外观偏好设置。",
   "66c6b478f21bc67a": "客户端存储暂时不可用。请重启应用后重试。",
+  "dbcd10d5787d342f": ["Put ", ["environment"], " to sleep?"],
+  "6a1556579a90bf6c": "Put environment to sleep?",
+  "5acdfba98a6b471a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " agent is currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ],
+        "other": [
+          ["count"],
+          " agents are currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ]
+      }
+    ]
+  ],
+  "357d9ac547e4df8a": "This machine will go to sleep and T3 Code will disconnect until it wakes.",
   "d1ea933de69c01dd": "更新环境？",
   "c83f1bb3e7755ff6": [
     "安装 ",
@@ -12914,6 +12933,21 @@
   "e0714695efb14842": "自动找到",
   "ef47854ab3206640": "正在配对…",
   "38d7dab5d4d934bd": "直接配对",
+  "6b9530e24c2649b3": "Putting this machine to sleep.",
+  "317b72a5ea0e1bfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tap again to put to sleep. ", ["count"], " agent is running."],
+        "other": ["Tap again to put to sleep. ", ["count"], " agents are running."]
+      }
+    ]
+  ],
+  "bea8c9e570276e5e": "Tap again to put this machine to sleep.",
+  "e01f7fb46bad293d": "Power",
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "934ab97c5ea1aada": "Put to sleep",
   "4d46008614db6682": "请先通过 T3 Connect 连接到此环境，再进行直接配对。",
   "392aee0f679754d8": "你在配对过程中退出了 T3 Connect。",
   "7277ba8fdbec9bf4": "已直接配对",

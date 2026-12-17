@@ -3,7 +3,14 @@ import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
 import { useSearch } from "@tanstack/react-router";
-import { ChevronRightIcon, EllipsisIcon, PencilIcon, PinIcon, PinOffIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  EllipsisIcon,
+  MoonIcon,
+  PencilIcon,
+  PinIcon,
+  PinOffIcon,
+} from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
@@ -30,6 +37,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { Atom } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 
 import { isPinnedSectionBoundary } from "../../hooks/useEnvironmentPin";
@@ -51,6 +59,7 @@ import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
+import { SleepEnvironmentDialog } from "./SleepEnvironmentDialog";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
@@ -167,6 +176,7 @@ import {
 const CLOUD_CONNECT_SESSION_SUBJECT = "cloud-connect";
 const DEFAULT_TAILSCALE_SERVE_PORT = 443;
 const EMPTY_ADVERTISED_ENDPOINTS: ReadonlyArray<AdvertisedEndpoint> = [];
+const NO_SLEEP_PERMISSION_ATOM = Atom.make(() => false);
 
 // Colons are invalid in distro names, keeping picker sentinels collision-free.
 const BACKEND_VALUE_DEFAULT_WSL = "backend:default-wsl";
@@ -297,6 +307,13 @@ function ConnectionsSettingsContent({
   // Pinned when the dialog opens, so a change of selection never renames another server.
   const [renameEnvironmentId, setRenameEnvironmentId] = useState<EnvironmentId | null>(null);
   const renameEnvironment = useEnvironment(renameEnvironmentId);
+  const [sleepEnvironmentId, setSleepEnvironmentId] = useState<EnvironmentId | null>(null);
+  const sleepEnvironment = useEnvironment(sleepEnvironmentId);
+  const canSleepAccessPermission = useAtomValue(
+    accessEnvironmentId === null
+      ? NO_SLEEP_PERMISSION_ATOM
+      : serverEnvironment.sleepHost.permissionAtom(accessEnvironmentId),
+  );
   // Desktop network, Tailscale, and WSL controls change the backend this app spawned.
   const isPrimaryAccess =
     accessEnvironmentId !== null && accessEnvironmentId === primaryEnvironmentId;
@@ -1290,6 +1307,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
   );
 
   const accessServerConfig = accessEnvironment?.serverConfig ?? null;
+  const canSleepAccess =
+    accessEnvironment !== null &&
+    accessEnvironment.connection.phase === "connected" &&
+    accessServerConfig?.environment.capabilities.hostSleep === true &&
+    canSleepAccessPermission;
   const renameDialog = renameEnvironment ? (
     <RenameEnvironmentDialog
       open
@@ -1306,6 +1328,18 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       }}
     />
   ) : null;
+  const sleepDialog = (
+    <SleepEnvironmentDialog
+      target={
+        sleepEnvironment
+          ? { environmentId: sleepEnvironment.environmentId, label: sleepEnvironment.label }
+          : null
+      }
+      onOpenChange={(open) => {
+        if (!open) setSleepEnvironmentId(null);
+      }}
+    />
+  );
   const accessPolicy = accessServerConfig?.managedPolicy;
   const previewTunnelDenial =
     managedCapabilityDenial(accessPolicy, "previewTunnel", m) ??
@@ -1316,6 +1350,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     <>
       {accessEnvironmentPicker}
       {renameDialog}
+      {sleepDialog}
       {accessEnvironmentId !== null ? (
         <>
           <SettingsSection
@@ -1335,45 +1370,69 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             }
             headerAction={
               accessEnvironmentId !== null ? (
-                <Menu>
-                  <MenuTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="ghost-muted"
-                        size="icon-xs"
-                        aria-label={gt`More actions for this machine`}
+                <div className="flex items-center gap-1">
+                  {canSleepAccess && accessEnvironment ? (
+                    <SharedTooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost-muted"
+                          size="icon-xs"
+                          aria-label={gt`Put ${{ label: accessEnvironment.label }} to sleep`}
+                          onClick={() => setSleepEnvironmentId(accessEnvironmentId)}
+                        />
+                      }
+                      label={gt`Put to sleep`}
+                    >
+                      <MoonIcon className="size-3.5" />
+                    </SharedTooltipTrigger>
+                  ) : null}
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost-muted"
+                          size="icon-xs"
+                          aria-label={gt`More actions for this machine`}
+                        />
+                      }
+                    >
+                      <EllipsisIcon className="size-3.5" />
+                    </MenuTrigger>
+                    <MenuPopup align="end">
+                      {accessEnvironment ? (
+                        <MenuItem
+                          onClick={() =>
+                            handleSetEnvironmentPinned(
+                              accessEnvironment.environmentId,
+                              !accessEnvironment.pinned,
+                            )
+                          }
+                        >
+                          {accessEnvironment.pinned ? <PinOffIcon /> : <PinIcon />}
+                          {accessEnvironment.pinned
+                            ? gt({ context: "verb, unpin an environment" })`Unpin`
+                            : gt({ context: "verb, pin an environment" })`Pin`}
+                        </MenuItem>
+                      ) : null}
+                      <EnvironmentIconMenu
+                        environmentId={accessEnvironmentId}
+                        serverConfig={accessServerConfig}
                       />
-                    }
-                  >
-                    <EllipsisIcon className="size-3.5" />
-                  </MenuTrigger>
-                  <MenuPopup align="end">
-                    {accessEnvironment ? (
-                      <MenuItem
-                        onClick={() =>
-                          handleSetEnvironmentPinned(
-                            accessEnvironment.environmentId,
-                            !accessEnvironment.pinned,
-                          )
-                        }
-                      >
-                        {accessEnvironment.pinned ? <PinOffIcon /> : <PinIcon />}
-                        {accessEnvironment.pinned
-                          ? gt({ context: "verb, unpin an environment" })`Unpin`
-                          : gt({ context: "verb, pin an environment" })`Pin`}
+                      <MenuItem onClick={() => setRenameEnvironmentId(accessEnvironmentId)}>
+                        <PencilIcon />
+                        <T>Rename…</T>
                       </MenuItem>
-                    ) : null}
-                    <EnvironmentIconMenu
-                      environmentId={accessEnvironmentId}
-                      serverConfig={accessServerConfig}
-                    />
-                    <MenuItem onClick={() => setRenameEnvironmentId(accessEnvironmentId)}>
-                      <PencilIcon />
-                      <T>Rename…</T>
-                    </MenuItem>
-                  </MenuPopup>
-                </Menu>
+                      {canSleepAccess ? (
+                        <MenuItem onClick={() => setSleepEnvironmentId(accessEnvironmentId)}>
+                          <MoonIcon />
+                          <T>Put to sleep…</T>
+                        </MenuItem>
+                      ) : null}
+                    </MenuPopup>
+                  </Menu>
+                </div>
               ) : null
             }
           >

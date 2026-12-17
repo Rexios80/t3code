@@ -6268,6 +6268,7 @@
   "43bf8f748f083289": "다음 작업 영역으로 포커스 이동",
   "b67bb846c01caafa": "이전 작업 영역으로 포커스 이동",
   "534ca1f3a56c84db": "설정 열기",
+  "dda5718376b2abbc": "Put environment to sleep",
   "61baf378ec5ec79b": "프로젝트 고정 해제",
   "518bcedca1107e81": "프로젝트 고정",
   "48ac658eee08010e": "프로젝트 설정",
@@ -15645,6 +15646,8 @@
   "a85d67300d52c648": "이 머신만 연결할 수 있습니다. 원격 페어링을 하려면 루프백이 아닌 호스트로 다시 시작하세요.",
   "4014c9f0505a6337": "네트워크 노출 정보를 사용할 수 없습니다.",
   "49811d498a77ce28": "기본 환경",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
   "7174ec78d27b54d4": "이 머신의 추가 작업",
   "32f50e2de26da758": "버전",
   "7bc4713b617218c1": "서버",
@@ -15697,6 +15700,7 @@
   "2b382086196fdd96": "기본 배포판",
   "dd2ebe5b11195240": "네트워크 노출을 변경하면 백엔드가 다시 시작되므로 서버 프로세스를 실행하는 곳에서 제어해야 합니다.",
   "a7f525695195f5b3": "이름 변경…",
+  "60355515bacb601b": "Put to sleep…",
   "5efa21c55ba2ac54": "이 연결로는 액세스 링크를 만들 수 있지만 승인된 클라이언트는 볼 수 없습니다.",
   "40335d08877bc746": "적용하는 중…",
   "84fc63fcbcce915e": "Tailscale HTTPS를 끌까요?",
@@ -18593,6 +18597,41 @@
       "c": "AGENT_DEVICE_DAEMON_BASE_URL"
     },
     "이 이 게이트웨이여야 합니다."
+  ],
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " agent is currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ],
+        "other": [
+          ["count"],
+          " agents are currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [
+    ["environment"],
+    " will go to sleep and T3 Code will disconnect until the machine wakes."
+  ],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": [
+    "Put ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to sleep?"
   ],
   "aea955d43377a7fc": "스냅샷 확인 중…",
   "47c140553625f808": "이 플랫폼에서는 지원되지 않습니다.",

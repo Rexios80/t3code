@@ -11401,6 +11401,25 @@
   "e29224da859cdcd9": "環境を使用すると、オフラインキャッシュの記録がここに表示されます。",
   "0f8f21eb6c71c604": "キャッシュを消去しても、環境の接続、認証情報、アカウントデータ、外観の設定は削除されません。",
   "66c6b478f21bc67a": "クライアントストレージは一時的に利用できません。アプリを再起動してからもう一度お試しください。",
+  "dbcd10d5787d342f": ["Put ", ["environment"], " to sleep?"],
+  "6a1556579a90bf6c": "Put environment to sleep?",
+  "5acdfba98a6b471a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " agent is currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ],
+        "other": [
+          ["count"],
+          " agents are currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ]
+      }
+    ]
+  ],
+  "357d9ac547e4df8a": "This machine will go to sleep and T3 Code will disconnect until it wakes.",
   "d1ea933de69c01dd": "環境を更新しますか？",
   "c83f1bb3e7755ff6": [
     ["product"],
@@ -13308,6 +13327,21 @@
   "e0714695efb14842": "自動検出",
   "ef47854ab3206640": "ペアリング中…",
   "38d7dab5d4d934bd": "直接ペアリング",
+  "6b9530e24c2649b3": "Putting this machine to sleep.",
+  "317b72a5ea0e1bfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tap again to put to sleep. ", ["count"], " agent is running."],
+        "other": ["Tap again to put to sleep. ", ["count"], " agents are running."]
+      }
+    ]
+  ],
+  "bea8c9e570276e5e": "Tap again to put this machine to sleep.",
+  "e01f7fb46bad293d": "Power",
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "934ab97c5ea1aada": "Put to sleep",
   "4d46008614db6682": "直接ペアリングする前に、T3 Connect 経由でこの環境に接続してください。",
   "392aee0f679754d8": "ペアリング中に T3 Connect からサインアウトしました。",
   "7277ba8fdbec9bf4": "直接ペアリング済み",

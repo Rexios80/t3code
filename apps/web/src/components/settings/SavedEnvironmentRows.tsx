@@ -5,6 +5,7 @@ import {
   ChevronRightIcon,
   ChevronsLeftRightEllipsisIcon,
   EllipsisIcon,
+  MoonIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
@@ -39,6 +40,7 @@ import { useSearchableSetting } from "./settingsSearch";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
+import { SleepEnvironmentDialog } from "./SleepEnvironmentDialog";
 import {
   ConnectionDiagnosisPanel,
   ConnectionDiagnosisSummary,
@@ -177,7 +179,11 @@ export function SavedBackendListRow({
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [sleepOpen, setSleepOpen] = useState(false);
   const environmentId = environment.environmentId;
+  const canSleepPermission = useAtomValue(
+    serverEnvironment.sleepHost.permissionAtom(environmentId),
+  );
   const unsupported = environment.connection.phase === "unsupported";
   const blocked = unsupported && !hasSavedBearerRoute(environment.entry);
   const enabled = environment.entry.enabled && !unsupported;
@@ -262,6 +268,11 @@ export function SavedBackendListRow({
     isConnected &&
     versionMismatch !== null &&
     (serverUpdateState.status === "idle" || serverUpdateState.status === "failed");
+  const canSleep =
+    enabled &&
+    isConnected &&
+    environment.serverConfig?.environment.capabilities.hostSleep === true &&
+    canSleepPermission;
 
   const statusTooltip = `${
     unsupported
@@ -431,6 +442,23 @@ export function SavedBackendListRow({
           appearance="icon"
         />
       ) : null}
+      {canSleep ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="icon-xs"
+              disabled={isRemoving}
+              aria-label={gt`Put ${{ label: environment.label }} to sleep`}
+              onClick={() => setSleepOpen(true)}
+            />
+          }
+          label={gt`Put to sleep`}
+        >
+          <MoonIcon className="size-3.5" />
+        </SharedTooltipTrigger>
+      ) : null}
       <span className="group/pin inline-flex">
         <SharedTooltipTrigger
           render={
@@ -509,6 +537,12 @@ export function SavedBackendListRow({
             <PencilIcon />
             <T>Rename…</T>
           </MenuItem>
+          {canSleep ? (
+            <MenuItem onClick={() => setSleepOpen(true)}>
+              <MoonIcon />
+              <T>Put to sleep…</T>
+            </MenuItem>
+          ) : null}
           <MenuItem onClick={() => setRoutesOpen((open) => !open)}>
             <RouteIcon />
             {routesOpen ? gt`Hide routes` : gt`Routes`}
@@ -537,6 +571,10 @@ export function SavedBackendListRow({
           label: environment.label,
           serverConfig: isConnected ? environment.serverConfig : null,
         }}
+      />
+      <SleepEnvironmentDialog
+        target={sleepOpen ? { environmentId, label: environment.label } : null}
+        onOpenChange={setSleepOpen}
       />
     </EnvironmentRow>
   );

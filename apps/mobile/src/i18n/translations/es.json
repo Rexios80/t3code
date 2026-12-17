@@ -12053,6 +12053,25 @@
   "e29224da859cdcd9": "Los registros de la caché sin conexión aparecerán aquí cuando se usen los entornos.",
   "0f8f21eb6c71c604": "Borrar las cachés nunca quita las conexiones de entornos, las credenciales, los datos de la cuenta ni las preferencias de apariencia.",
   "66c6b478f21bc67a": "El almacenamiento del cliente no está disponible temporalmente. Inténtalo de nuevo tras reiniciar la app.",
+  "dbcd10d5787d342f": ["Put ", ["environment"], " to sleep?"],
+  "6a1556579a90bf6c": "Put environment to sleep?",
+  "5acdfba98a6b471a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " agent is currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ],
+        "other": [
+          ["count"],
+          " agents are currently running. Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ]
+      }
+    ]
+  ],
+  "357d9ac547e4df8a": "This machine will go to sleep and T3 Code will disconnect until it wakes.",
   "d1ea933de69c01dd": "¿Actualizar el entorno?",
   "c83f1bb3e7755ff6": [
     "Instala ",
@@ -14070,6 +14089,21 @@
   "e0714695efb14842": "encontrada automáticamente",
   "ef47854ab3206640": "Emparejando…",
   "38d7dab5d4d934bd": "Emparejar directamente",
+  "6b9530e24c2649b3": "Putting this machine to sleep.",
+  "317b72a5ea0e1bfd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tap again to put to sleep. ", ["count"], " agent is running."],
+        "other": ["Tap again to put to sleep. ", ["count"], " agents are running."]
+      }
+    ]
+  ],
+  "bea8c9e570276e5e": "Tap again to put this machine to sleep.",
+  "e01f7fb46bad293d": "Power",
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "934ab97c5ea1aada": "Put to sleep",
   "4d46008614db6682": "Conéctate a este entorno mediante T3 Connect antes de emparejar directamente.",
   "392aee0f679754d8": "Cerraste sesión en T3 Connect durante el emparejamiento.",
   "7277ba8fdbec9bf4": "emparejado directamente",

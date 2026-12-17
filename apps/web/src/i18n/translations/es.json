@@ -6727,6 +6727,7 @@
   "43bf8f748f083289": "Enfocar la siguiente área de trabajo",
   "b67bb846c01caafa": "Enfocar el área de trabajo anterior",
   "534ca1f3a56c84db": "Abrir ajustes",
+  "dda5718376b2abbc": "Put environment to sleep",
   "61baf378ec5ec79b": "Desfijar proyecto",
   "518bcedca1107e81": "Fijar proyecto",
   "48ac658eee08010e": "Ajustes del proyecto",
@@ -16562,6 +16563,8 @@
   "a85d67300d52c648": "Solo esta máquina puede conectarse. Reinicia con un host que no sea de loopback para el emparejamiento remoto.",
   "4014c9f0505a6337": "La información de exposición de red no está disponible.",
   "49811d498a77ce28": "Entorno principal",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
   "7174ec78d27b54d4": "Más acciones para esta máquina",
   "32f50e2de26da758": "Versión",
   "7bc4713b617218c1": "servidor",
@@ -16614,6 +16617,7 @@
   "2b382086196fdd96": "Distro predeterminada",
   "dd2ebe5b11195240": "Los cambios de exposición de red reinician el backend y deben controlarse donde se inicia el proceso del servidor.",
   "a7f525695195f5b3": "Cambiar nombre…",
+  "60355515bacb601b": "Put to sleep…",
   "5efa21c55ba2ac54": "Esta conexión puede crear enlaces de acceso, pero no puede ver los clientes autorizados.",
   "40335d08877bc746": "Aplicando…",
   "84fc63fcbcce915e": "¿Desactivar HTTPS de Tailscale?",
@@ -19599,6 +19603,41 @@
       "c": "AGENT_DEVICE_DAEMON_BASE_URL"
     },
     " es este gateway."
+  ],
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " agent is currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ],
+        "other": [
+          ["count"],
+          " agents are currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [
+    ["environment"],
+    " will go to sleep and T3 Code will disconnect until the machine wakes."
+  ],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": [
+    "Put ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to sleep?"
   ],
   "aea955d43377a7fc": "Comprobando capturas…",
   "47c140553625f808": "No compatible con esta plataforma.",

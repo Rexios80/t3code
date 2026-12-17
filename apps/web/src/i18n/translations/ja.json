@@ -6378,6 +6378,7 @@
   "43bf8f748f083289": "次のワークスペース領域にフォーカス",
   "b67bb846c01caafa": "前のワークスペース領域にフォーカス",
   "534ca1f3a56c84db": "設定を開く",
+  "dda5718376b2abbc": "Put environment to sleep",
   "61baf378ec5ec79b": "プロジェクトのピン留めを解除",
   "518bcedca1107e81": "プロジェクトをピン留め",
   "48ac658eee08010e": "プロジェクトの設定",
@@ -15738,6 +15739,8 @@
   "a85d67300d52c648": "接続できるのはこのマシンだけです。リモートでペアリングするには、ループバック以外のホストで再起動してください。",
   "4014c9f0505a6337": "ネットワークの公開情報を利用できません。",
   "49811d498a77ce28": "プライマリ環境",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
   "7174ec78d27b54d4": "このマシンのその他の操作",
   "32f50e2de26da758": "バージョン",
   "7bc4713b617218c1": "サーバー",
@@ -15790,6 +15793,7 @@
   "2b382086196fdd96": "デフォルトのディストリビューション",
   "dd2ebe5b11195240": "ネットワークの公開設定を変更するとバックエンドが再起動するため、サーバープロセスを起動する場所で制御する必要があります。",
   "a7f525695195f5b3": "名前を変更…",
+  "60355515bacb601b": "Put to sleep…",
   "5efa21c55ba2ac54": "この接続ではアクセスリンクを作成できますが、承認済みクライアントは表示できません。",
   "40335d08877bc746": "適用しています…",
   "84fc63fcbcce915e": "Tailscale HTTPS を無効にしますか？",
@@ -18720,6 +18724,41 @@
       "c": "AGENT_DEVICE_DAEMON_AUTH_TOKEN"
     },
     " を使用します。"
+  ],
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " agent is currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ],
+        "other": [
+          ["count"],
+          " agents are currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [
+    ["environment"],
+    " will go to sleep and T3 Code will disconnect until the machine wakes."
+  ],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": [
+    "Put ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to sleep?"
   ],
   "aea955d43377a7fc": "スナップショットを確認しています…",
   "47c140553625f808": "このプラットフォームでは対応していません。",

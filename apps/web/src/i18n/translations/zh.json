@@ -6104,6 +6104,7 @@
   "43bf8f748f083289": "聚焦下一个工作区区域",
   "b67bb846c01caafa": "聚焦上一个工作区区域",
   "534ca1f3a56c84db": "打开设置",
+  "dda5718376b2abbc": "Put environment to sleep",
   "61baf378ec5ec79b": "取消置顶项目",
   "518bcedca1107e81": "置顶项目",
   "48ac658eee08010e": "项目设置",
@@ -15375,6 +15376,8 @@
   "a85d67300d52c648": "仅本机可以连接。请使用非回环主机地址重启服务器，再远程配对。",
   "4014c9f0505a6337": "无法获取网络开放信息。",
   "49811d498a77ce28": "主环境",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
   "7174ec78d27b54d4": "此机器的更多操作",
   "32f50e2de26da758": "版本",
   "7bc4713b617218c1": "服务器",
@@ -15427,6 +15430,7 @@
   "2b382086196fdd96": "默认发行版",
   "dd2ebe5b11195240": "更改网络开放设置会重启后端，必须在启动服务器进程的位置操作。",
   "a7f525695195f5b3": "重命名…",
+  "60355515bacb601b": "Put to sleep…",
   "5efa21c55ba2ac54": "此连接可以创建访问链接，但无法查看已授权的客户端。",
   "40335d08877bc746": "正在应用…",
   "84fc63fcbcce915e": "停用 Tailscale HTTPS？",
@@ -18288,6 +18292,41 @@
     },
     " ",
     "指向此网关）。"
+  ],
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " agent is currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ],
+        "other": [
+          ["count"],
+          " agents are currently running on ",
+          ["environment"],
+          ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."
+        ]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [
+    ["environment"],
+    " will go to sleep and T3 Code will disconnect until the machine wakes."
+  ],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": [
+    "Put ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to sleep?"
   ],
   "aea955d43377a7fc": "正在检查快照…",
   "47c140553625f808": "此平台不支持。",

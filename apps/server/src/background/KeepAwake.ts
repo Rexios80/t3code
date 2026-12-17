@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -9,6 +10,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
@@ -272,89 +274,113 @@ export const activeWork = Effect.fn("KeepAwake.activeWork")(function* (
   );
 });
 
-export const layer = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const platform = yield* HostProcess.Platform;
-    const fileSystem = yield* FileSystem.FileSystem;
-    // Services started by systemd lack WSL_DISTRO_NAME and WSL_INTEROP; the kernel release does not.
-    const isWsl =
-      platform === "linux" &&
-      (yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
-        Effect.map((release) => release.toLowerCase().includes("microsoft")),
-        Effect.orElseSucceed(() => false),
-      ));
-    const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
-    if (command === undefined) return;
-    const settings = yield* Settings.ServerSettingsService;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const active = yield* activeWork(hasActiveWork);
-    const enabled = Stream.unwrap(
-      Effect.gen(function* () {
-        const changes = yield* settings.subscribeChanges;
-        const current = yield* settings.getSettings.pipe(
-          Effect.map((value) => value.keepAwakeWhileAgentsWork),
-          Effect.orElseSucceed(() => true),
-        );
-        return Stream.concat(
-          Stream.succeed(current),
-          Stream.map(changes, (value) => value.keepAwakeWhileAgentsWork),
-        );
+export class KeepAwake extends Context.Service<
+  KeepAwake,
+  {
+    readonly suspend: Effect.Effect<void>;
+    readonly resume: Effect.Effect<void>;
+  }
+>()("t3/background/KeepAwake") {}
+
+const make = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
+  const fileSystem = yield* FileSystem.FileSystem;
+  // Services started by systemd lack WSL_DISTRO_NAME and WSL_INTEROP; the kernel release does not.
+  const isWsl =
+    platform === "linux" &&
+    (yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
+      Effect.map((release) => release.toLowerCase().includes("microsoft")),
+      Effect.orElseSucceed(() => false),
+    ));
+  const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
+  if (command === undefined) {
+    return KeepAwake.of({ suspend: Effect.void, resume: Effect.void });
+  }
+  const settings = yield* Settings.ServerSettingsService;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const active = yield* activeWork(hasActiveWork);
+  const suspended = yield* SubscriptionRef.make(false);
+  const enabled = Stream.unwrap(
+    Effect.gen(function* () {
+      const changes = yield* settings.subscribeChanges;
+      const current = yield* settings.getSettings.pipe(
+        Effect.map((value) => value.keepAwakeWhileAgentsWork),
+        Effect.orElseSucceed(() => true),
+      );
+      return Stream.concat(
+        Stream.succeed(current),
+        Stream.map(changes, (value) => value.keepAwakeWhileAgentsWork),
+      );
+    }),
+  );
+
+  const holdSubprocess = Effect.gen(function* () {
+    const child = yield* spawner.spawn(
+      ChildProcess.make(command.command, command.args, {
+        detached: false,
+        shell: false,
+        stdin: command.stdin,
+        stdout: "pipe",
+        stderr: "pipe",
       }),
     );
-
-    const holdSubprocess = Effect.gen(function* () {
-      const child = yield* spawner.spawn(
-        ChildProcess.make(command.command, command.args, {
-          detached: false,
-          shell: false,
-          stdin: command.stdin,
-          stdout: "pipe",
-          stderr: "pipe",
-        }),
-      );
-      const stderr = yield* child.stderr.pipe(
-        Stream.decodeText(),
-        Stream.mkString,
-        Effect.forkScoped,
-      );
-      const held = yield* Ref.make(false);
-      yield* Effect.addFinalizer(() =>
-        Effect.when(Effect.logInfo("keep-awake released sleep inhibitor"), Ref.get(held)),
-      );
-      yield* child.stdout.pipe(
-        Stream.take(1),
-        Stream.runForEach(() =>
-          Ref.set(held, true).pipe(
-            Effect.andThen(
-              Effect.logInfo("keep-awake holding sleep inhibitor", { pid: Number(child.pid) }),
-            ),
+    const stderr = yield* child.stderr.pipe(
+      Stream.decodeText(),
+      Stream.mkString,
+      Effect.forkScoped,
+    );
+    const held = yield* Ref.make(false);
+    yield* Effect.addFinalizer(() =>
+      Effect.when(Effect.logInfo("keep-awake released sleep inhibitor"), Ref.get(held)),
+    );
+    yield* child.stdout.pipe(
+      Stream.take(1),
+      Stream.runForEach(() =>
+        Ref.set(held, true).pipe(
+          Effect.andThen(
+            Effect.logInfo("keep-awake holding sleep inhibitor", { pid: Number(child.pid) }),
           ),
         ),
-        Effect.forkScoped,
-      );
-      const exitCode = yield* child.exitCode;
-      return yield* new KeepAwakeInhibitorExited({
-        exitCode: Number(exitCode),
-        stderr: (yield* Fiber.join(stderr)).trim(),
-      });
-    }).pipe(Effect.scoped);
-    const holdOnce = Effect.gen(function* () {
-      if (platform === "win32") {
-        // Holds until interrupted on success; returns false when FFI is unavailable or rejected.
-        yield* holdWindowsSleepInhibitorNative();
-      }
-      return yield* holdSubprocess;
+      ),
+      Effect.forkScoped,
+    );
+    const exitCode = yield* child.exitCode;
+    return yield* new KeepAwakeInhibitorExited({
+      exitCode: Number(exitCode),
+      stderr: (yield* Fiber.join(stderr)).trim(),
     });
-    const hold = holdOnce.pipe(
-      retryWithBackoff("keep-awake sleep inhibitor stopped"),
-      Effect.ignore,
-    );
+  }).pipe(Effect.scoped);
+  const holdOnce = Effect.gen(function* () {
+    if (platform === "win32") {
+      // Holds until interrupted on success; returns false when FFI is unavailable or rejected.
+      yield* holdWindowsSleepInhibitorNative();
+    }
+    return yield* holdSubprocess;
+  });
+  const hold = holdOnce.pipe(retryWithBackoff("keep-awake sleep inhibitor stopped"), Effect.ignore);
 
-    yield* forkParked(
-      holdWhileWanted(
-        Stream.zipLatestWith(enabled, active, (on, busy) => on && busy),
-        hold,
-      ).pipe(Effect.catchCause((cause) => Effect.logWarning("keep-awake stopped", { cause }))),
-    );
-  }),
-);
+  yield* forkParked(
+    SubscriptionRef.changes(suspended).pipe(
+      Stream.changes,
+      Stream.switchMap((isSuspended) =>
+        isSuspended
+          ? Stream.empty
+          : Stream.fromEffect(
+              holdWhileWanted(
+                Stream.zipLatestWith(enabled, active, (on, busy) => on && busy),
+                hold,
+              ),
+            ),
+      ),
+      Stream.runDrain,
+      Effect.catchCause((cause) => Effect.logWarning("keep-awake stopped", { cause })),
+    ),
+  );
+
+  return KeepAwake.of({
+    suspend: SubscriptionRef.set(suspended, true),
+    resume: SubscriptionRef.set(suspended, false),
+  });
+});
+
+export const layer = Layer.effect(KeepAwake, make);
