@@ -1,0 +1,125 @@
+name: Retry Fork Nightly Release on Runner Capacity
+
+on:
+  workflow_run:
+    workflows: ["Fork Nightly Release (macOS arm64)"]
+    types: [completed]
+
+concurrency:
+  group: fork-release-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+
+jobs:
+  retry_if_unacquired:
+    name: Retry unacquired macOS build
+    if: >-
+      github.event.workflow_run.head_branch == 'fork' &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect jobs and re-run failed jobs on runner acquisition failure
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          set -euo pipefail
+
+          decision="$(node - <<'EOF'
+          const { execFileSync } = require("node:child_process");
+
+          const repo = process.env.GITHUB_REPOSITORY;
+          const runId = process.env.RUN_ID;
+          const attempt = Number(process.env.RUN_ATTEMPT);
+          const workflowId = process.env.WORKFLOW_ID;
+
+          const ghApi = (endpoint) =>
+            JSON.parse(execFileSync("gh", ["api", endpoint], { encoding: "utf8" }));
+
+          const { jobs = [] } = ghApi(
+            `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
+          );
+
+          const published = jobs.some(
+            (job) => job.name === "Publish GitHub Release" && job.conclusion === "success",
+          );
+          if (published) {
+            console.log(JSON.stringify({ retry: false, reason: "Release already published." }));
+            process.exit(0);
+          }
+
+          const prepareOk = jobs.some(
+            (job) => job.name === "Prepare fork patch bundle" && job.conclusion === "success",
+          );
+          if (!prepareOk) {
+            console.log(JSON.stringify({ retry: false, reason: "Prepare job did not succeed." }));
+            process.exit(0);
+          }
+
+          const buildJobs = jobs.filter((job) => job.name.includes("Build macOS arm64"));
+          const allUnacquired =
+            buildJobs.length > 0 &&
+            buildJobs.every(
+              (job) =>
+                job.conclusion === "cancelled" &&
+                (job.steps?.length ?? 0) === 0 &&
+                !job.runner_name,
+            );
+          if (!allUnacquired) {
+            console.log(
+              JSON.stringify({
+                retry: false,
+                reason: "Not a pure runner-acquisition failure; skipping auto-retry.",
+              }),
+            );
+            process.exit(0);
+          }
+
+          const activeRuns = ghApi(
+            `repos/${repo}/actions/workflows/${workflowId}/runs?branch=fork&per_page=10`,
+          ).workflow_runs || [];
+          const hasNewerActive = activeRuns.some(
+            (run) =>
+              String(run.id) !== String(runId) &&
+              ["queued", "in_progress", "waiting", "pending"].includes(run.status),
+          );
+          if (hasNewerActive) {
+            console.log(
+              JSON.stringify({
+                retry: false,
+                reason: "A newer fork-release run is already active.",
+              }),
+            );
+            process.exit(0);
+          }
+
+          const delaySeconds = Math.min(attempt * 60, 300);
+          console.log(
+            JSON.stringify({
+              retry: true,
+              delaySeconds,
+              reason: `All ${buildJobs.length} macOS build job(s) failed runner acquisition on attempt ${attempt}.`,
+            }),
+          );
+          EOF
+          )"
+
+          echo "$decision"
+          should_retry="$(printf '%s' "$decision" | jq -r '.retry')"
+          if [[ "$should_retry" != "true" ]]; then
+            exit 0
+          fi
+
+          delay="$(printf '%s' "$decision" | jq -r '.delaySeconds')"
+          echo "Waiting ${delay}s before re-running failed jobs for run ${RUN_ID}..."
+          sleep "$delay"
+
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/rerun-failed-jobs"
+          echo "Triggered rerun-failed-jobs for run ${RUN_ID} (next attempt: $((RUN_ATTEMPT + 1)))."
