@@ -1,0 +1,19 @@
+{
+  "upstreamRepo": "pingdotgg/t3code",
+  "patches": [
+    {
+      "branch": "patch/permission-dialog-llm-summary",
+      "description": "LLM approval request summaries"
+    },
+    {
+      "branch": "t3/fix-ipad-simulator-discovery",
+      "description": "Include never-booted iPad simulators in device_list",
+      "pr": 57970
+    },
+    {
+      "branch": "t3/stable-agent-device-wrapper-path",
+      "description": "Stable agent-device wrapper path in device_open",
+      "pr": 57967
+    }
+  ]
+}
