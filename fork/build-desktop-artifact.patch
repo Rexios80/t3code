@@ -1,5 +1,5 @@
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index 7e07dc7bbd..93dc8fa4da 100644
+index 7e07dc7bbd..99349a0257 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
 @@ -1318,7 +1318,7 @@ export function resolveMacPasskeySigningConfiguration(
@@ -82,7 +82,49 @@ index 7e07dc7bbd..93dc8fa4da 100644
      electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
      // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
      // binary as Node, and that mode still accepts inspector flags.
-@@ -3038,7 +3071,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -2987,6 +3020,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+   if (platform === "mac") {
+     const path = yield* Path.Path;
+     const repoRoot = yield* RepoRoot;
++    const usageAppName = productName.replace(/\s*\([^)]*\)$/, "").trim() || "T3 Code";
+     buildConfig.mac = {
+       target: target === "dmg" ? [target, "zip"] : [target],
+       icon: "icon.icns",
+@@ -2994,24 +3028,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+       extendInfo: {
+         // macOS 26 offers Messages/Mail codes in every text field unless opted out.
+         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
+-        NSLocalNetworkUsageDescription:
+-          "T3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
+-        NSCalendarsUsageDescription:
+-          "Commands you run in T3 Code may need access to your calendars.",
+-        NSCalendarsFullAccessUsageDescription:
+-          "Commands you run in T3 Code may need to read and write your calendar events.",
+-        NSCalendarsWriteOnlyAccessUsageDescription:
+-          "Commands you run in T3 Code may need to add events to your calendars.",
+-        NSScreenCaptureUsageDescription:
+-          "T3 Code captures the active window when you use the window capture shortcut.",
+-        NSCameraUsageDescription:
+-          "T3 Code lets commands run by terminals and coding agents use the camera.",
+-        NSMicrophoneUsageDescription:
+-          "T3 Code lets commands run by terminals and coding agents use the microphone.",
+-        NSAppleEventsUsageDescription:
+-          "T3 Code lets commands run by terminals and coding agents control other apps.",
+-        NSSpeechRecognitionUsageDescription:
+-          "T3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
++        NSLocalNetworkUsageDescription: `${usageAppName} connects to devices on your local network for remote environments and commands run by terminals and coding agents.`,
++        NSCalendarsUsageDescription: `Commands you run in ${usageAppName} may need access to your calendars.`,
++        NSCalendarsFullAccessUsageDescription: `Commands you run in ${usageAppName} may need to read and write your calendar events.`,
++        NSCalendarsWriteOnlyAccessUsageDescription: `Commands you run in ${usageAppName} may need to add events to your calendars.`,
++        NSScreenCaptureUsageDescription: `${usageAppName} captures the active window when you use the window capture shortcut.`,
++        NSCameraUsageDescription: `${usageAppName} lets commands run by terminals and coding agents use the camera.`,
++        NSMicrophoneUsageDescription: `${usageAppName} lets commands run by terminals and coding agents use the microphone.`,
++        NSAppleEventsUsageDescription: `${usageAppName} lets commands run by terminals and coding agents control other apps.`,
++        NSSpeechRecognitionUsageDescription: `${usageAppName} transcribes your dictation on this Mac when you choose Apple Speech.`,
+         // macOS lists an app under Default web browser only when it opens web
+         // pages as documents as well as http and https links (see protocols).
+         CFBundleDocumentTypes: [
+@@ -3038,7 +3063,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
        ...(macPasskeySigning
          ? {
              entitlements: macPasskeySigning.entitlementsPath,
@@ -93,7 +135,7 @@ index 7e07dc7bbd..93dc8fa4da 100644
            }
          : {}),
      };
-@@ -3047,7 +3082,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3047,7 +3074,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
    if (platform === "mac" && target === "dmg") {
      buildConfig.dmg = {
        // Finder caches DMG backgrounds by volume name; give each installer its own.
@@ -102,7 +144,7 @@ index 7e07dc7bbd..93dc8fa4da 100644
        background: `dmg/dmg-background-${updateChannel}.png`,
        window: {
          width: 640,
-@@ -3093,7 +3128,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3093,7 +3120,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
      if (buildConfig.publish) {
        buildConfig.appImage = {
          artifactName:
@@ -113,7 +155,7 @@ index 7e07dc7bbd..93dc8fa4da 100644
        };
      }
      buildConfig.deb = {
-@@ -4134,10 +4171,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4134,10 +4163,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
    const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
    yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
  
@@ -128,7 +170,7 @@ index 7e07dc7bbd..93dc8fa4da 100644
            catch: MacPasskeySigningConfigurationResolutionError.fromCause,
          })
        : undefined;
-@@ -4150,9 +4189,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4150,9 +4181,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
          ),
        }
      : undefined;
@@ -142,7 +184,7 @@ index 7e07dc7bbd..93dc8fa4da 100644
    let macWebAuthn: MacWebAuthnEntitlements | undefined;
    if (macPasskeySigning && macEntitlementsPath) {
      if (!(yield* fs.exists(macPasskeySigning.provisioningProfilePath))) {
-@@ -4171,6 +4211,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4171,6 +4203,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
        macEntitlementsPath,
        renderMacPasskeyEntitlements(macPasskeySigning, macWebAuthn),
      );
@@ -151,7 +193,7 @@ index 7e07dc7bbd..93dc8fa4da 100644
    }
  
    const stageDependencies =
-@@ -4213,10 +4255,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4213,10 +4247,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
        options.signed,
        options.mockUpdates,
        options.mockUpdateServerPort,
@@ -166,7 +208,7 @@ index 7e07dc7bbd..93dc8fa4da 100644
            }
          : undefined,
        bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
-@@ -4382,9 +4426,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4382,9 +4418,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
    }
  
    if (options.platform === "win") {

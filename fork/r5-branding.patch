@@ -1,0 +1,446 @@
+diff --git a/apps/desktop/src/app/DesktopEnvironment.ts b/apps/desktop/src/app/DesktopEnvironment.ts
+index ea6ca8851c..9f07935974 100644
+--- a/apps/desktop/src/app/DesktopEnvironment.ts
++++ b/apps/desktop/src/app/DesktopEnvironment.ts
+@@ -88,7 +88,7 @@ export class DesktopEnvironment extends Context.Service<
+   }
+ >()("@t3tools/desktop/app/DesktopEnvironment") {}
+ 
+-const APP_BASE_NAME = "T3 Code";
++const APP_BASE_NAME = "R5 Code";
+ 
+ function resolveDesktopAppStageLabel(input: {
+   readonly isDevelopment: boolean;
+diff --git a/apps/server/src/cloud/cliAuthHtml.ts b/apps/server/src/cloud/cliAuthHtml.ts
+index 69d3b471ae..b82b24d9f4 100644
+--- a/apps/server/src/cloud/cliAuthHtml.ts
++++ b/apps/server/src/cloud/cliAuthHtml.ts
+@@ -7,9 +7,9 @@ function resolveLoopbackAuthorizationStage(): LoopbackAuthorizationStage {
+ }
+ 
+ const stageBrands = {
+-  dev: "T3 Code (Dev)",
+-  nightly: "T3 Code (Nightly)",
+-  latest: "T3 Code",
++  dev: "R5 Code (Dev)",
++  nightly: "R5 Code (Nightly)",
++  latest: "R5 Code",
+ } as const satisfies Record<LoopbackAuthorizationStage, string>;
+ 
+ export function renderLoopbackAuthorizationCompleteHtml(
+@@ -79,8 +79,9 @@ export function renderLoopbackAuthorizationCompleteHtml(
+       }
+       .stage-nightly {
+         background:
+-          radial-gradient(22rem 8rem at 78% 18%, rgba(81, 101, 216, 0.42), transparent 58%),
+-          linear-gradient(145deg, #07152f 0%, #151443 52%, #32155b 100%);
++          radial-gradient(24rem 9rem at 26% 78%, rgba(72, 238, 208, 0.36), transparent 62%),
++          radial-gradient(24rem 8rem at 74% 28%, rgba(220, 86, 180, 0.34), transparent 60%),
++          linear-gradient(145deg, #080e28 0%, #101338 52%, #24164f 100%);
+       }
+       .stage-nightly::before {
+         content: "";
+diff --git a/apps/web/index.html b/apps/web/index.html
+index 2326e0f1f3..b6992f3c66 100644
+--- a/apps/web/index.html
++++ b/apps/web/index.html
+@@ -735,13 +735,13 @@
+       if (desktopDisplayName) document.title = desktopDisplayName;
+     </script>
+     <!-- vite.config.ts stamps the web build's channel into this title. -->
+-    <title>T3 Code</title>
++    <title>R5 Code</title>
+   </head>
+   <body>
+     <div id="root">
+       <div id="boot-shell">
+-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
+-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
++        <div id="boot-shell-card" aria-label="R5 Code splash screen">
++          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="R5 Code" />
+           <div id="boot-shell-progress" hidden>
+             <p id="boot-shell-progress-title">Finishing update</p>
+             <div id="boot-shell-progress-track" aria-hidden="true">
+@@ -753,7 +753,7 @@
+               ><span id="boot-shell-progress-elapsed" aria-hidden="true"></span>
+             </p>
+             <p id="boot-shell-progress-hint" hidden>
+-              This step can take a while with a lot of chat history. T3 Code opens when it's done.
++              This step can take a while with a lot of chat history. R5 Code opens when it's done.
+             </p>
+           </div>
+         </div>
+diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
+index 26d1c2e0d3..2a2d3075b6 100644
+--- a/apps/web/public/manifest.webmanifest
++++ b/apps/web/public/manifest.webmanifest
+@@ -1,7 +1,7 @@
+ {
+   "id": "/",
+-  "name": "T3 Code",
+-  "short_name": "T3 Code",
++  "name": "R5 Code",
++  "short_name": "R5 Code",
+   "start_url": "/",
+   "scope": "/",
+   "display": "standalone",
+diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
+index bf5b76f0dd..b85f2debbf 100644
+--- a/apps/web/src/branding.ts
++++ b/apps/web/src/branding.ts
+@@ -19,7 +19,7 @@ const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLower
+ export const HOSTED_APP_CHANNEL =
+   hostedAppChannel === "latest" || hostedAppChannel === "nightly" ? hostedAppChannel : null;
+ export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
+-export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "T3 Code";
++export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "R5 Code";
+ export const APP_STAGE_LABEL =
+   injectedDesktopAppBranding?.stageLabel ??
+   resolveWebAppStageLabel({
+diff --git a/apps/web/src/components/SidebarStageBackdrop.tsx b/apps/web/src/components/SidebarStageBackdrop.tsx
+index 8f77de8e0e..fb11d5ac8e 100644
+--- a/apps/web/src/components/SidebarStageBackdrop.tsx
++++ b/apps/web/src/components/SidebarStageBackdrop.tsx
+@@ -104,11 +104,16 @@ const NIGHTLY_SPARKLES: ReadonlyArray<{ x: number; y: number }> = [
+ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
+   const idPrefix = useId().replaceAll(":", "");
+   const skyId = `${idPrefix}-stage-night-sky`;
+-  const glowId = `${idPrefix}-stage-night-glow`;
+-  const cloudId = `${idPrefix}-stage-night-cloud`;
++  const glowCyanId = `${idPrefix}-stage-night-glow-cyan`;
++  const glowMagentaId = `${idPrefix}-stage-night-glow-magenta`;
++  const auroraAId = `${idPrefix}-stage-night-aurora-a`;
++  const auroraBId = `${idPrefix}-stage-night-aurora-b`;
+   const softId = `${idPrefix}-stage-night-soft`;
++  const ribbonSoftId = `${idPrefix}-stage-night-ribbon-soft`;
+   const starsId = `${idPrefix}-stage-night-stars`;
+   const glowsId = `${idPrefix}-stage-night-glows`;
++  const curtainsSoftId = `${idPrefix}-stage-night-curtains-soft`;
++  const curtainsRibId = `${idPrefix}-stage-night-curtains-rib`;
+ 
+   return (
+     <svg
+@@ -134,14 +139,14 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
+           <stop offset="1" style={{ stopColor: "var(--stage-night-top)" }} />
+         </linearGradient>
+         <radialGradient
+-          id={glowId}
++          id={glowCyanId}
+           cx="0"
+           cy="0"
+           r="1"
+-          gradientTransform="translate(216 18) rotate(137) scale(120 84)"
++          gradientTransform="translate(216 32) rotate(137) scale(140 84)"
+           gradientUnits="userSpaceOnUse"
+         >
+-          <stop style={{ stopColor: "var(--stage-night-glow-highlight)" }} stopOpacity="0.4" />
++          <stop style={{ stopColor: "var(--stage-night-glow-highlight)" }} stopOpacity="0.34" />
+           <stop
+             offset="0.5"
+             style={{ stopColor: "var(--stage-night-glow-secondary)" }}
+@@ -149,17 +154,78 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
+           />
+           <stop offset="1" style={{ stopColor: "var(--stage-night-bottom)" }} stopOpacity="0" />
+         </radialGradient>
+-        <linearGradient id={cloudId} x1="0" y1="60" x2="288" y2="96" gradientUnits="userSpaceOnUse">
+-          <stop style={{ stopColor: "var(--stage-night-highlight)" }} stopOpacity="0.5" />
++        <radialGradient
++          id={glowMagentaId}
++          cx="0"
++          cy="0"
++          r="1"
++          gradientTransform="translate(510 26) rotate(145) scale(130 78)"
++          gradientUnits="userSpaceOnUse"
++        >
++          <stop style={{ stopColor: "var(--stage-night-tertiary)" }} stopOpacity="0.28" />
+           <stop
+-            offset="0.52"
++            offset="0.5"
++            style={{ stopColor: "var(--stage-night-secondary)" }}
++            stopOpacity="0.14"
++          />
++          <stop offset="1" style={{ stopColor: "var(--stage-night-bottom)" }} stopOpacity="0" />
++        </radialGradient>
++        <linearGradient id={auroraAId} x1="0" y1="0" x2="384" y2="0" gradientUnits="userSpaceOnUse">
++          <stop
++            offset="0"
++            style={{ stopColor: "var(--stage-night-tertiary)" }}
++            stopOpacity="0.48"
++          />
++          <stop
++            offset="0.35"
++            style={{ stopColor: "var(--stage-night-secondary)" }}
++            stopOpacity="0.52"
++          />
++          <stop
++            offset="0.7"
++            style={{ stopColor: "var(--stage-night-highlight)" }}
++            stopOpacity="0.46"
++          />
++          <stop
++            offset="1"
++            style={{ stopColor: "var(--stage-night-tertiary)" }}
++            stopOpacity="0.48"
++          />
++        </linearGradient>
++        <linearGradient id={auroraBId} x1="0" y1="0" x2="384" y2="0" gradientUnits="userSpaceOnUse">
++          <stop
++            offset="0"
++            style={{ stopColor: "var(--stage-night-highlight)" }}
++            stopOpacity="0.60"
++          />
++          <stop
++            offset="0.35"
++            style={{ stopColor: "var(--stage-night-glow-highlight)" }}
++            stopOpacity="0.52"
++          />
++          <stop
++            offset="0.68"
+             style={{ stopColor: "var(--stage-night-secondary)" }}
+-            stopOpacity="0.62"
++            stopOpacity="0.54"
++          />
++          <stop
++            offset="1"
++            style={{ stopColor: "var(--stage-night-highlight)" }}
++            stopOpacity="0.60"
+           />
+-          <stop offset="1" style={{ stopColor: "var(--stage-night-tertiary)" }} stopOpacity="0.5" />
+         </linearGradient>
+-        <filter id={softId} x="-24" y="-24" width="336" height="144" filterUnits="userSpaceOnUse">
+-          <feGaussianBlur stdDeviation="4" />
++        <filter id={softId} x="-48" y="-24" width="1632" height="144" filterUnits="userSpaceOnUse">
++          <feGaussianBlur stdDeviation="6.5" />
++        </filter>
++        <filter
++          id={ribbonSoftId}
++          x="-48"
++          y="-24"
++          width="1632"
++          height="144"
++          filterUnits="userSpaceOnUse"
++        >
++          <feGaussianBlur stdDeviation="2.5" />
+         </filter>
+         <pattern id={starsId} width="288" height="96" patternUnits="userSpaceOnUse">
+           <g style={{ fill: "var(--stage-night-line)" }}>
+@@ -188,27 +254,56 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
+           </g>
+         </pattern>
+         <pattern id={glowsId} width="640" height="96" patternUnits="userSpaceOnUse">
+-          <rect width="640" height="96" fill={`url(#${glowId})`} />
++          <rect width="640" height="96" fill={`url(#${glowCyanId})`} />
++          <rect width="640" height="96" fill={`url(#${glowMagentaId})`} />
++        </pattern>
++        <pattern id={curtainsSoftId} width="384" height="96" patternUnits="userSpaceOnUse">
++          <path
++            d="M0.0 82.0 L12.0 81.4 L24.0 80.5 L36.0 79.3 L48.0 77.8 L60.0 76.2 L72.0 74.7 L84.0 73.5 L96.0 72.9 L108.0 72.9 L120.0 73.6 L132.0 75.0 L144.0 77.1 L156.0 79.6 L168.0 82.3 L180.0 85.0 L192.0 87.4 L204.0 89.3 L216.0 90.5 L228.0 91.0 L240.0 90.7 L252.0 89.9 L264.0 88.7 L276.0 87.2 L288.0 85.8 L300.0 84.5 L312.0 83.4 L324.0 82.7 L336.0 82.4 L348.0 82.3 L360.0 82.2 L372.0 82.2 L384.0 82.0 L384.0 38.6 L372.0 39.1 L360.0 39.3 L348.0 39.3 L336.0 39.3 L324.0 39.4 L312.0 39.7 L300.0 40.3 L288.0 41.2 L276.0 42.5 L264.0 43.9 L252.0 45.3 L240.0 46.6 L228.0 47.6 L216.0 48.1 L204.0 48.0 L192.0 47.2 L180.0 45.9 L168.0 44.0 L156.0 41.8 L144.0 39.5 L132.0 37.2 L120.0 35.3 L108.0 33.8 L96.0 32.9 L84.0 32.6 L72.0 32.8 L60.0 33.6 L48.0 34.6 L36.0 35.8 L24.0 36.9 L12.0 37.9 L0.0 38.6 Z"
++            fill={`url(#${auroraAId})`}
++          />
++          <path
++            d="M0.0 85.5 L12.0 85.6 L24.0 85.5 L36.0 85.2 L48.0 84.8 L60.0 84.2 L72.0 83.7 L84.0 83.5 L96.0 83.7 L108.0 84.4 L120.0 85.6 L132.0 87.5 L144.0 89.8 L156.0 92.4 L168.0 95.1 L180.0 97.5 L192.0 99.5 L204.0 100.9 L216.0 101.5 L228.0 101.2 L240.0 100.1 L252.0 98.4 L264.0 96.2 L276.0 93.7 L288.0 91.3 L300.0 89.1 L312.0 87.4 L324.0 86.1 L336.0 85.3 L348.0 85.0 L360.0 85.0 L372.0 85.2 L384.0 85.5 L384.0 42.8 L372.0 42.4 L360.0 42.0 L348.0 41.5 L336.0 41.3 L324.0 41.4 L312.0 42.0 L300.0 43.0 L288.0 44.5 L276.0 46.4 L264.0 48.4 L252.0 50.5 L240.0 52.4 L228.0 53.8 L216.0 54.7 L204.0 55.0 L192.0 54.6 L180.0 53.5 L168.0 51.9 L156.0 50.0 L144.0 48.0 L132.0 46.0 L120.0 44.3 L108.0 43.0 L96.0 42.1 L84.0 41.7 L72.0 41.7 L60.0 42.0 L48.0 42.4 L36.0 42.7 L24.0 43.0 L12.0 43.0 L0.0 42.8 Z"
++            fill={`url(#${auroraBId})`}
++          />
++        </pattern>
++        <pattern id={curtainsRibId} width="384" height="96" patternUnits="userSpaceOnUse">
++          <path
++            d="M0.0 57.1 L12.0 56.4 L24.0 55.3 L36.0 54.1 L48.0 52.8 L60.0 51.5 L72.0 50.5 L84.0 49.9 L96.0 49.9 L108.0 50.5 L120.0 51.7 L132.0 53.4 L144.0 55.6 L156.0 58.0 L168.0 60.5 L180.0 62.7 L192.0 64.4 L204.0 65.6 L216.0 66.2 L228.0 66.2 L240.0 65.6 L252.0 64.5 L264.0 63.2 L276.0 61.9 L288.0 60.6 L300.0 59.5 L312.0 58.8 L324.0 58.3 L336.0 58.0 L348.0 57.9 L360.0 57.8 L372.0 57.6 L384.0 57.1"
++            stroke={`url(#${auroraAId})`}
++            strokeWidth="3.2"
++            fill="none"
++            strokeOpacity="0.65"
++          />
++          <path
++            d="M0.0 69.8 L12.0 70.0 L24.0 70.0 L36.0 69.7 L48.0 69.2 L60.0 68.7 L72.0 68.3 L84.0 68.1 L96.0 68.3 L108.0 69.1 L120.0 70.5 L132.0 72.4 L144.0 74.6 L156.0 77.2 L168.0 79.7 L180.0 81.9 L192.0 83.6 L204.0 84.7 L216.0 85.0 L228.0 84.4 L240.0 83.1 L252.0 81.2 L264.0 78.9 L276.0 76.5 L288.0 74.2 L300.0 72.2 L312.0 70.6 L324.0 69.5 L336.0 69.0 L348.0 68.9 L360.0 69.1 L372.0 69.5 L384.0 69.8"
++            stroke={`url(#${auroraBId})`}
++            strokeWidth="3.8"
++            fill="none"
++            strokeOpacity="0.82"
++          />
+         </pattern>
+       </defs>
+ 
+       <rect width="100%" height="96" fill={`url(#${skyId})`} />
+       <rect width="100%" height="96" fill={`url(#${glowsId})`} />
++      <rect
++        x="-48"
++        y="0"
++        width="1632"
++        height="96"
++        fill={`url(#${curtainsSoftId})`}
++        filter={`url(#${softId})`}
++      />
++      <rect
++        x="-48"
++        y="0"
++        width="1632"
++        height="96"
++        fill={`url(#${curtainsRibId})`}
++        filter={`url(#${ribbonSoftId})`}
++      />
+       <rect width="100%" height="96" fill={`url(#${starsId})`} />
+-
+-      <g filter={`url(#${softId})`}>
+-        <path
+-          d="M-12 88C-12 74 0 63 14 63C18 50 30 41 44 41C58 41 70 49 74 62C79 57 86 54 94 54C110 54 123 66 124 82C132 83 138 88 141 96H-12V88Z"
+-          fill={`url(#${cloudId})`}
+-        />
+-      </g>
+-      <g filter={`url(#${softId})`}>
+-        <path
+-          d="M150 96C151 84 161 75 173 75C176 64 186 57 198 57C210 57 220 64 223 75C231 75 238 80 241 87C250 87 257 91 260 96H150Z"
+-          fill={`url(#${cloudId})`}
+-          fillOpacity="0.8"
+-        />
+-      </g>
+     </svg>
+   );
+ }
+diff --git a/apps/web/src/components/T3Wordmark.tsx b/apps/web/src/components/T3Wordmark.tsx
+index d0882a5dd6..61519f36be 100644
+--- a/apps/web/src/components/T3Wordmark.tsx
++++ b/apps/web/src/components/T3Wordmark.tsx
+@@ -2,9 +2,9 @@ import type { SVGProps } from "react";
+ 
+ export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
+   return (
+-    <svg {...props} viewBox="15.5309 37 94.3941 56.96" xmlns="http://www.w3.org/2000/svg">
++    <svg {...props} viewBox="0 0 93.8667 57.5028" xmlns="http://www.w3.org/2000/svg">
+       <path
+-        d="M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z"
++        d="M29.977 56.000L17.876 33.774L13.288 33.774L13.288 56.000L0.000 56.000L0.000 0.000L21.356 0.000Q25.390 0.000 29.226 0.831Q33.062 1.661 36.107 3.638Q39.153 5.616 40.972 8.859Q42.791 12.102 42.791 16.927Q42.791 22.621 39.706 26.497Q36.621 30.373 31.164 32.034L45.797 56.000ZM29.424 17.164Q29.424 15.186 28.593 13.960Q27.763 12.734 26.458 12.062Q25.153 11.390 23.531 11.153Q21.910 10.915 20.407 10.915L13.209 10.915L13.209 23.966L19.616 23.966Q21.277 23.966 23.017 23.689Q24.757 23.412 26.181 22.701Q27.605 21.989 28.514 20.644Q29.424 19.299 29.424 17.164ZM93.867 37.492Q93.867 42.633 92.047 46.390Q90.228 50.147 87.183 52.599Q84.138 55.051 80.262 56.277Q76.386 57.503 72.273 57.503Q68.477 57.503 65.036 56.514Q61.595 55.525 58.788 53.706Q55.980 51.887 53.963 49.237Q51.946 46.588 50.997 43.266L63.098 39.548Q63.968 42.475 66.381 44.373Q68.793 46.271 72.115 46.271Q75.516 46.271 78.008 44.215Q80.499 42.158 80.499 38.124Q80.499 35.672 79.471 34.011Q78.443 32.350 76.821 31.362Q75.200 30.373 73.144 29.977Q71.087 29.582 69.031 29.582Q66.025 29.582 62.189 30.254Q58.353 30.927 55.347 32.034L56.692 0.000L91.019 0.000L91.019 11.390L68.477 11.390L68.002 20.249Q69.268 19.932 70.810 19.814Q72.353 19.695 73.618 19.695Q77.810 19.695 81.528 20.802Q85.245 21.910 87.974 24.164Q90.703 26.418 92.285 29.740Q93.867 33.062 93.867 37.492Z"
+         fill="currentColor"
+       />
+     </svg>
+diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+index 83285b43c8..59b39b9c6d 100644
+--- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
++++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+@@ -53,7 +53,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+   return (
+     <>
+       <div className="relative min-w-0 px-1 py-0.5">
+-        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
++        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
++        <MessageAuthorHeading>R5 Code</MessageAuthorHeading>
+         <div
+           data-thread-find-text="true"
+           ref={readAloudHighlightRoot(readAloudId)}
+@@ -161,7 +162,8 @@ export function SentMessageTimelineRow({
+ 
+   return (
+     <div className="min-w-0 px-1 py-0.5">
+-      <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
++      {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
++      <MessageAuthorHeading>R5 Code</MessageAuthorHeading>
+       {/* Sent messages have no message id; citations name their turn item instead. */}
+       <AssistantCitationSource
+         messageId={MessageId.make(row.id)}
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+index 28c7d064bf..b828043393 100644
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -175,7 +175,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+   const gt = useGT();
+   return (
+     <Link
+-      aria-label={gt`T3 Code home`}
++      aria-label={gt`R5 Code home`}
+       className={cn(
+         "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+         onBackdrop ? "text-white" : "text-foreground",
+@@ -190,7 +190,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+   return (
+     <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
+-      <T3Wordmark aria-label="T3" className="h-[1cap] w-auto shrink-0" />
++      <T3Wordmark aria-label="R5" className="h-[1cap] w-auto shrink-0" />
+       <span
+         className={cn(
+           "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
+diff --git a/apps/web/src/components/sidebar/UpdateEverythingDialog.tsx b/apps/web/src/components/sidebar/UpdateEverythingDialog.tsx
+index 832d55cf22..2806c2f51d 100644
+--- a/apps/web/src/components/sidebar/UpdateEverythingDialog.tsx
++++ b/apps/web/src/components/sidebar/UpdateEverythingDialog.tsx
+@@ -166,7 +166,9 @@ function UpdateEverythingDialogContent({
+               </T>
+             ) : (
+               <>
+-                T3 Code <span className="font-mono text-xs">{version}</span>
++                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
++                {"R5 Code "}
++                <span className="font-mono text-xs">{version}</span>
+               </>
+             )}
+             {version !== null && providerCount > 0 ? " · " : null}
+@@ -206,7 +208,8 @@ function UpdateEverythingDialogContent({
+                   <span role="columnheader">
+                     <T>Machine</T>
+                   </span>
+-                  <span role="columnheader">T3 Code</span>
++                  {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
++                  <span role="columnheader">R5 Code</span>
+                   <span role="columnheader">
+                     <T>Providers</T>
+                   </span>
+diff --git a/apps/web/src/components/ui/standalone-page.tsx b/apps/web/src/components/ui/standalone-page.tsx
+index 987c4c09a9..b2fa733454 100644
+--- a/apps/web/src/components/ui/standalone-page.tsx
++++ b/apps/web/src/components/ui/standalone-page.tsx
+@@ -23,7 +23,8 @@ export function StandalonePageHeader({
+   return (
+     <>
+       <div className="flex items-baseline justify-between gap-3 text-muted-foreground">
+-        <span className="flex items-baseline gap-1.5" role="img" aria-label="T3 Code">
++        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name */}
++        <span className="flex items-baseline gap-1.5" role="img" aria-label="R5 Code">
+           <T3Wordmark className="h-3 w-auto shrink-0 text-foreground" aria-hidden />
+           {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+           <span className="text-lg font-medium tracking-tight">Code</span>
+diff --git a/apps/web/src/index.css b/apps/web/src/index.css
+index e0ca98ea70..a07c9e03df 100644
+--- a/apps/web/src/index.css
++++ b/apps/web/src/index.css
+@@ -785,19 +785,19 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
+     --stage-art-celeste-secondary: oklch(0.827395 0.126071 211.26);
+     --stage-art-violet-highlight: oklch(0.895381 0.053248 286.447);
+     --stage-art-grid-line: oklch(0.966822 0.01757 239.99);
+-    --stage-night-base-top: oklch(0.283792 0.117327 297.201);
+-    --stage-night-base-mid: oklch(0.227147 0.086086 277.99);
+-    --stage-night-base-bottom: oklch(0.200528 0.055699 261.216);
++    --stage-night-base-top: oklch(0.245 0.095 288);
++    --stage-night-base-mid: oklch(0.195 0.075 274);
++    --stage-night-base-bottom: oklch(0.155 0.052 260);
+     --stage-night-top: var(--stage-night-base-top);
+     --stage-night-mid: var(--stage-night-base-mid);
+     --stage-night-bottom: var(--stage-night-base-bottom);
+-    --stage-night-highlight: oklch(0.707246 0.157418 252.091);
+-    --stage-night-secondary: oklch(0.600473 0.182225 277.296);
+-    --stage-night-tertiary: oklch(0.62583 0.210886 305.994);
+-    --stage-night-line: oklch(0.938794 0.029114 273.103);
+-    --stage-night-glow-highlight: oklch(0.553749 0.176543 271.958);
+-    --stage-night-glow-secondary: oklch(0.345571 0.117466 273.568);
+-    --stage-night-sparkle: oklch(0.880867 0.057747 269.011);
++    --stage-night-highlight: oklch(0.84 0.145 178);
++    --stage-night-secondary: oklch(0.67 0.165 282);
++    --stage-night-tertiary: oklch(0.68 0.215 332);
++    --stage-night-line: oklch(0.95 0.025 205);
++    --stage-night-glow-highlight: oklch(0.76 0.14 186);
++    --stage-night-glow-secondary: oklch(0.54 0.19 318);
++    --stage-night-sparkle: oklch(0.9 0.065 182);
+ 
+     @variant dark {
+       --stage-art-top: oklch(0.581473 0.149124 256.9);
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index 92164f0f8b..85002f0452 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -382,7 +382,7 @@ function bootstrapTitlePlugin(): Plugin {
+         hostedAppChannel: configuredHostedAppChannel,
+         development,
+       });
+-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
++      const title = formatAppDisplayName({ baseName: "R5 Code", stageLabel });
+       return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+     },
+   };
