@@ -17,6 +17,8 @@ import {
 import type {
   BackgroundBooleanState,
   EnvironmentId,
+  HostBatterySnapshot,
+  HostResourcesSnapshot,
   ResourceAttributionEntry,
   ResourceTelemetryAggregate,
   ResourceTelemetryHistoryBucket,
@@ -30,7 +32,8 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { RegistryContext } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import {
   isAtomCommandInterrupted,
@@ -76,6 +79,53 @@ const HISTORY_WINDOWS = [
   { windowMs: 30 * 60_000, bucketMs: 60_000 },
   { windowMs: 60 * 60_000, bucketMs: 2 * 60_000 },
 ] as const;
+
+const IDLE_HOST_RESOURCES_ATOM = Atom.make(
+  AsyncResult.initial<HostResourcesSnapshot, never>(),
+).pipe(Atom.withLabel("diagnostics:host-resources:idle"));
+
+function formatDiagnosticsBatteryMinutes(gt: ReturnType<typeof useGT>, minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hours > 0 && mins > 0) return gt`${{ hours }}h ${{ minutes: mins }}m`;
+  if (hours > 0) return gt`${{ hours }}h`;
+  return gt`${{ minutes: mins }}m`;
+}
+
+function formatDiagnosticsBattery(
+  gt: ReturnType<typeof useGT>,
+  battery: HostBatterySnapshot,
+): string {
+  const remaining =
+    battery.timeRemainingMinutes != null && battery.timeRemainingMinutes > 0
+      ? formatDiagnosticsBatteryMinutes(gt, battery.timeRemainingMinutes)
+      : null;
+  switch (battery.state) {
+    case "charging":
+      return remaining !== null
+        ? gt`${{ percent: battery.percent }}% · Charging · ${{ time: remaining }} left`
+        : gt`${{ percent: battery.percent }}% · Charging`;
+    case "full":
+      return gt`${{ percent: battery.percent }}% · Charged`;
+    case "not-charging":
+      return gt`${{ percent: battery.percent }}% · Not charging`;
+    case "discharging":
+      return remaining !== null
+        ? gt`${{ percent: battery.percent }}% · Discharging · ${{ time: remaining }} left`
+        : gt`${{ percent: battery.percent }}% · Discharging`;
+    case "unknown":
+      return `${battery.percent}%`;
+  }
+}
+
+function diagnosticsBatteryToneClass(battery: HostBatterySnapshot): string | undefined {
+  if (battery.onAcPower || battery.state === "charging" || battery.state === "full") {
+    return undefined;
+  }
+  if (battery.percent <= 10) return "text-destructive";
+  if (battery.percent <= 20) return "text-warning-foreground";
+  return undefined;
+}
 
 function formatRate(value: number): string {
   return `${formatBytes(value)}/s`;
@@ -916,6 +966,13 @@ function ResourceTelemetryDiagnosticsBody({
   const [isRetrying, setIsRetrying] = useState(false);
   const snapshot = telemetry.data;
   const allT3 = snapshot?.groups.allT3;
+  const hostResourcesResult = useAtomValue(
+    environmentId !== null
+      ? serverEnvironment.liveHostResources({ environmentId, input: {} })
+      : IDLE_HOST_RESOURCES_ATOM,
+  );
+  const hostBattery =
+    hostResourcesResult._tag === "Success" ? (hostResourcesResult.value.battery ?? null) : null;
 
   const signalProcess = async (process: ResourceTelemetryProcess, signal: ServerProcessSignal) => {
     const targetEnvironmentId = environmentId;
@@ -1239,12 +1296,27 @@ function ResourceTelemetryDiagnosticsBody({
               <>
                 <DetailRow
                   label={gt`Power source`}
-                  value={booleanStateLabel(
-                    snapshot.power.onBattery,
-                    { true: gt`Battery`, false: gt`External power` },
-                    messages,
-                  )}
+                  value={
+                    snapshot.power.onBattery !== "unknown"
+                      ? booleanStateLabel(
+                          snapshot.power.onBattery,
+                          { true: gt`Battery`, false: gt`External power` },
+                          messages,
+                        )
+                      : hostBattery !== null
+                        ? hostBattery.onAcPower
+                          ? gt`External power`
+                          : gt`Battery`
+                        : gt`Unknown`
+                  }
                 />
+                {hostBattery !== null ? (
+                  <DetailRow
+                    label={gt({ context: "host power state" })`Battery`}
+                    value={formatDiagnosticsBattery(gt, hostBattery)}
+                    valueClassName={diagnosticsBatteryToneClass(hostBattery)}
+                  />
+                ) : null}
                 <DetailRow
                   label={gt`Low power mode`}
                   value={booleanStateLabel(
@@ -1290,6 +1362,23 @@ function ResourceTelemetryDiagnosticsBody({
                       : undefined
                   }
                 />
+              </>
+            ) : hostBattery !== null ? (
+              <>
+                <DetailRow
+                  label={gt`Power source`}
+                  value={hostBattery.onAcPower ? gt`External power` : gt`Battery`}
+                />
+                <DetailRow
+                  label={gt({ context: "host power state" })`Battery`}
+                  value={formatDiagnosticsBattery(gt, hostBattery)}
+                  valueClassName={diagnosticsBatteryToneClass(hostBattery)}
+                />
+                <p className="mt-3 text-2xs leading-relaxed text-muted-foreground/70">
+                  <T>
+                    Idle, lock, and thermal state are supplied by the desktop host when connected.
+                  </T>
+                </p>
               </>
             ) : (
               <div className="rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-5">

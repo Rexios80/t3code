@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, HostPressureLevel, HostResourcesSnapshot } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  HostBatterySnapshot,
+  HostPressureLevel,
+  HostResourcesSnapshot,
+} from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT, plural, part } from "gt-react";
 import { use, useState, useSyncExternalStore } from "react";
@@ -34,6 +39,94 @@ const readServerDocumentVisible = () => true;
 
 const toneOf = (level: HostPressureLevel | undefined): UsageTone =>
   level === "severe" ? "error" : level === "elevated" ? "warning" : null;
+
+function batteryLevelFromSnapshot(battery: HostBatterySnapshot): HostPressureLevel {
+  if (battery.onAcPower || battery.state === "charging" || battery.state === "full") return "none";
+  if (battery.percent <= 10) return "severe";
+  if (battery.percent <= 20) return "elevated";
+  return "none";
+}
+
+function formatBatteryMinutes(gt: ReturnType<typeof useGT>, minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hours > 0 && mins > 0) return gt`${{ hours }}h ${{ minutes: mins }}m`;
+  if (hours > 0) return gt`${{ hours }}h`;
+  return gt`${{ minutes: mins }}m`;
+}
+
+function formatBatteryValue(gt: ReturnType<typeof useGT>, battery: HostBatterySnapshot): string {
+  if (battery.state === "charging") return gt`${{ percent: battery.percent }}% · Charging`;
+  if (battery.state === "full") return gt`${{ percent: battery.percent }}% · Charged`;
+  return `${battery.percent}%`;
+}
+
+function BatteryTooltip({
+  battery,
+  batteryLevel,
+}: {
+  readonly battery: HostBatterySnapshot;
+  readonly batteryLevel: HostPressureLevel;
+}) {
+  const gt = useGT();
+  const hasWarning = batteryLevel === "severe" || batteryLevel === "elevated";
+  const remaining =
+    battery.timeRemainingMinutes != null && battery.timeRemainingMinutes > 0
+      ? formatBatteryMinutes(gt, battery.timeRemainingMinutes)
+      : null;
+
+  let summaryHeadline: string;
+  switch (battery.state) {
+    case "charging":
+      summaryHeadline =
+        remaining !== null ? gt`Charging · ${{ time: remaining }} until full` : gt`Charging`;
+      break;
+    case "full":
+      summaryHeadline = gt`Fully charged`;
+      break;
+    case "not-charging":
+      summaryHeadline = gt`Plugged in · Not charging`;
+      break;
+    case "discharging":
+      summaryHeadline =
+        remaining !== null ? gt`On battery · ${{ time: remaining }} remaining` : gt`On battery`;
+      break;
+    case "unknown":
+      summaryHeadline = battery.onAcPower ? gt`Plugged in` : gt`On battery`;
+      break;
+  }
+
+  return (
+    <>
+      {batteryLevel === "severe" ? (
+        <>
+          <span className="text-error-foreground">
+            {gt`Critically low battery · ${{ percent: battery.percent }}%`}
+          </span>
+          <span className="text-muted-foreground">
+            {gt`Plug in the machine so running agents are not interrupted.`}
+          </span>
+        </>
+      ) : batteryLevel === "elevated" ? (
+        <span className="text-warning-foreground">
+          {gt`Running low on battery · ${{ percent: battery.percent }}%`}
+        </span>
+      ) : null}
+      <div
+        className={
+          hasWarning
+            ? "mt-1.5 flex flex-col gap-0.5 border-t border-border/60 pt-1.5"
+            : "flex flex-col gap-0.5"
+        }
+      >
+        <span className="text-foreground">{summaryHeadline}</span>
+        <span className="text-muted-foreground">
+          {battery.onAcPower ? gt`External power` : gt`Battery power`}
+        </span>
+      </div>
+    </>
+  );
+}
 
 function DiskTooltip({
   storage,
@@ -177,6 +270,9 @@ export function ThreadDetailsMachineLoad({
   const cpuTone = toneOf(pressure?.cpu);
   const ioTone = toneOf(pressure?.io);
   const ioDetail = gt`Some tasks are waiting for disk reads or writes.`;
+  const battery = snapshot.battery ?? null;
+  const batteryLevel =
+    battery === null ? "none" : (pressure?.battery ?? batteryLevelFromSnapshot(battery));
   return (
     <ThreadDetailsSection
       headingId="thread-details-machine-load-heading"
@@ -254,6 +350,16 @@ export function ThreadDetailsMachineLoad({
             }
             description={[ioDetail]}
             tooltip={ioDetail}
+          />
+        ) : null}
+        {battery !== null ? (
+          <UsageRow
+            label={gt({ context: "machine load row label" })`Battery`}
+            fill={battery.percent}
+            tone={toneOf(batteryLevel)}
+            muted
+            value={formatBatteryValue(gt, battery)}
+            tooltip={<BatteryTooltip battery={battery} batteryLevel={batteryLevel} />}
           />
         ) : null}
       </div>

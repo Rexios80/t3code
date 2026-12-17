@@ -1,4 +1,12 @@
 {
+  "031007abce6ceb78": [["count"], " machines are low on battery"],
+  "6e0e2ba5d2498143": "Low on battery",
+  "b093ef056c44d8f7": [["name"], " is low on battery"],
+  "bce639637fd9773f": "Battery is critically low and not charging. Plug it in so running agents are not interrupted.",
+  "880c55a3a41b53c8": [
+    ["percent"],
+    "% battery left and not charging. Plug it in so running agents are not interrupted."
+  ],
   "50b334d6f70f8d11": "Audio original",
   "e5b62c3f63ffccc9": "Adjunta la grabación sin transcribirla cuando el modelo admita audio.",
   "a412efdadf33bfca": "Este modelo admite audio. Puedes activar el audio original en los ajustes de voz.",

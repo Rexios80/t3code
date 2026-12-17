@@ -17,6 +17,8 @@ export function hostPressureSummary(strained: ReadonlyArray<ShownHostPressure>) 
       return msg`${{ count }} machines are low on memory`;
     case "disk":
       return msg`${{ count }} machines are almost out of disk space`;
+    case "battery":
+      return msg`${{ count }} machines are low on battery`;
     case "io":
       return msg`${{ count }} machines have disk I/O waits`;
     case "cpu":
@@ -32,6 +34,8 @@ export function hostPressureTitle(kind: HostPressureKind, name: string | null) {
       return name === null
         ? msg("Almost out of disk space")
         : msg`${{ name }} is almost out of disk space`;
+    case "battery":
+      return name === null ? msg("Low on battery") : msg`${{ name }} is low on battery`;
     case "io":
       return name === null ? msg("Disk I/O waits") : msg`Disk I/O waits on ${{ name }}`;
     case "cpu":
@@ -55,6 +59,12 @@ export function hostPressureExplanation(
       return pressure === null || pressure.diskFreeBytes === null
         ? msg("Agents fail once the disk is full. Remove worktrees you no longer need.")
         : msg`${{ free: formatBytes(pressure.diskFreeBytes) }} left where T3 Code keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need.`;
+    case "battery":
+      return pressure === null || pressure.batteryPercent == null
+        ? msg(
+            "Battery is critically low and not charging. Plug it in so running agents are not interrupted.",
+          )
+        : msg`${{ percent: pressure.batteryPercent }}% battery left and not charging. Plug it in so running agents are not interrupted.`;
     case "cpu":
       return msg("Some tasks are waiting for a free CPU.");
     case "io":
