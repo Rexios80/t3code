@@ -10,6 +10,7 @@ import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
+  buildApprovalReasonPrompt,
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
@@ -17,6 +18,7 @@ import {
   buildThreadTitlePrompt,
 } from "./textGenerationPrompts.ts";
 import {
+  sanitizeApprovalReason,
   sanitizeCommitSubject,
   sanitizePrTitle,
   sanitizeThreadTitle,
@@ -118,6 +120,18 @@ export const generatedThreadTitle = (raw: string) => {
         }),
       )
     : Effect.succeed(title);
+};
+
+export const generatedApprovalReason = (raw: string) => {
+  const reason = sanitizeApprovalReason(raw);
+  return reason.length === 0 || reason.toLowerCase() === "reason"
+    ? Effect.fail(
+        new TextGenerationError({
+          operation: "generateApprovalReason",
+          detail: "The model returned an empty or placeholder approval reason.",
+        }),
+      )
+    : Effect.succeed(reason);
 };
 
 export function fromRunner(
@@ -246,6 +260,27 @@ export function fromRunner(
     });
   });
 
+  const generateApprovalReason: ProviderTextGeneration["generateApprovalReason"] = Effect.fn(
+    `${name}.generateApprovalReason`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "generateApprovalReason",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      responseTimeout: input.responseTimeout,
+      ...buildApprovalReasonPrompt({
+        cwd: input.cwd,
+        requestKind: input.requestKind,
+        prompt: input.prompt,
+        appName: input.appName,
+        projectTitle: input.projectTitle,
+        threadTitle: input.threadTitle,
+        recentContext: input.recentContext,
+      }),
+    });
+    return { reason: yield* generatedApprovalReason(generated.reason) };
+  });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -253,5 +288,6 @@ export function fromRunner(
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateApprovalReason,
   } satisfies ProviderTextGeneration;
 }

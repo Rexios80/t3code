@@ -2480,6 +2480,7 @@
     ["count", "plural", { "few": ["… ", ["hidden"], " znaki w środku nie są wyświetlane."], "many": ["… ", ["hidden"], " znaków w środku nie jest wyświetlanych."], "one": ["… ", ["hidden"], " znak w środku nie jest wyświetlany."], "other": ["… ", ["hidden"], " znaków w środku nie jest wyświetlanych."] }],
     " Tekst kończy się na:"
   ],
+  "63e6be72b27f8f70": "Generowanie uzasadnienia…",
   "1da0581ed9634ac7": "To połączenie nie może odpowiadać na zatwierdzenia.",
   "a42873ec14e92426": [["count", "plural", { "one": [["count"], " question"], "other": [["count"], " questions"] }]],
   "65ad422d24f5314e": "Zaznacz wszystkie pasujące odpowiedzi",
@@ -7370,6 +7371,7 @@
   "f2114d3e53c54952": "Rozpocznij zadanie bez projektu",
   "7299e21472c048ce": "Brak pasujących projektów",
   "d99c1065f27bc4be": "Spróbuj innej nazwy projektu lub ścieżki obszaru roboczego.",
+  "f1e935eb4fdfc67e": "Generowanie uzasadnienia…",
   "a5060e6a344b5097": "Proces dostawcy dla tego żądania nie jest już dostępny. Przerwij lub uruchom ponownie, aby kontynuować.",
   "72eea7fa7943b0d7": "To połączenie nie może odpowiadać na zatwierdzenia.",
   "87b0fa38f9b4a6f9": "Zatrzymaj",

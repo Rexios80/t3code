@@ -20,6 +20,7 @@ import { ApprovalText } from "./ApprovalText";
 import { InlineButton } from "../ui/button";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
+import { Spinner } from "../ui/spinner";
 
 function ChildApproval({
   entry,
@@ -64,7 +65,16 @@ function ChildApproval({
           <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
         </p>
       ) : null}
-      {approval.reason ? <p className="mt-2 text-muted-foreground">{approval.reason}</p> : null}
+      {approval.reason ? (
+        <p className="mt-2 text-muted-foreground">{approval.reason}</p>
+      ) : approval.reasonGenerating ? (
+        <p className="mt-2 flex items-center gap-1.5 text-muted-foreground">
+          <Spinner aria-hidden size="xs" tone="muted" className="shrink-0" />
+          <span>
+            <T>Generating reason…</T>
+          </span>
+        </p>
+      ) : null}
       {approval.fullAccessOverride ? (
         <p className="mt-2 text-muted-foreground">
           {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
