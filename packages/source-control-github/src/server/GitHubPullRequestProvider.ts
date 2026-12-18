@@ -779,6 +779,18 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(fail("setLabels"))),
 
+    setAssignees: (input) =>
+      cli
+        .setAssignees({
+          cwd: input.cwd,
+          repository: input.repository,
+          host: input.host,
+          number: input.number,
+          assignees: input.assignees,
+          applied: input.applied,
+        })
+        .pipe(Effect.mapError(fail("setAssignees"))),
+
     runAction: (input) =>
       cli
         .runPullRequestAction({

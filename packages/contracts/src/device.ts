@@ -446,74 +446,93 @@ const DeviceTarget = {
   deviceId: DeviceId,
 };
 
-export const DeviceActionInput = Schema.Union([
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("setAppearance"),
-    value: DeviceAppearance,
-  }),
-  Schema.Struct({ ...DeviceTarget, type: Schema.Literal("setTextSize"), value: DeviceTextSize }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("setToggle"),
-    setting: Schema.Literals([
-      "reduceMotion",
-      "increaseContrast",
-      "reduceTransparency",
-      "showBorders",
-      "voiceOver",
-      "networkEnabled",
-    ]),
-    value: Schema.Boolean,
-  }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("setLiquidGlass"),
-    value: Schema.Literals(["clear", "tinted"]),
-  }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("setColorFilter"),
-    value: DeviceColorFilter,
-  }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("setOrientation"),
-    value: DeviceOrientation,
-  }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("setLocation"),
-    latitude: Schema.Number.check(Schema.isBetween({ minimum: -90, maximum: 90 })),
-    longitude: Schema.Number.check(Schema.isBetween({ minimum: -180, maximum: 180 })),
-  }),
-  Schema.Struct({ ...DeviceTarget, type: Schema.Literal("clearLocation") }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("setPermission"),
-    appId: TrimmedNonEmptyString,
-    permission: DevicePermission,
-    decision: Schema.Literals(["grant", "revoke", "reset"]),
-  }),
-  Schema.Struct({ ...DeviceTarget, type: Schema.Literal("openUrl"), url: TrimmedNonEmptyString }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("launchApp"),
-    appId: TrimmedNonEmptyString,
-  }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("terminateApp"),
-    appId: TrimmedNonEmptyString,
-  }),
-  Schema.Struct({ ...DeviceTarget, type: Schema.Literal("shake") }),
-  Schema.Struct({
-    ...DeviceTarget,
-    type: Schema.Literal("sendPush"),
-    appId: TrimmedNonEmptyString,
-    payload: Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]),
-  }),
-]);
+const DeviceOptionalTarget = {
+  deviceId: Schema.optional(
+    DeviceId.annotate({
+      description: "Device. Default: the last one opened here.",
+    }),
+  ),
+  hostId: Schema.optional(DeviceHostId),
+};
+
+const deviceActionMembers = <
+  Target extends {
+    readonly hostId: typeof DeviceOptionalTarget.hostId;
+    readonly deviceId: typeof DeviceId | typeof DeviceOptionalTarget.deviceId;
+  },
+>(
+  target: Target,
+) =>
+  [
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("setAppearance"),
+      value: DeviceAppearance,
+    }),
+    Schema.Struct({ ...target, type: Schema.Literal("setTextSize"), value: DeviceTextSize }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("setToggle"),
+      setting: Schema.Literals([
+        "reduceMotion",
+        "increaseContrast",
+        "reduceTransparency",
+        "showBorders",
+        "voiceOver",
+        "networkEnabled",
+      ]),
+      value: Schema.Boolean,
+    }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("setLiquidGlass"),
+      value: Schema.Literals(["clear", "tinted"]),
+    }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("setColorFilter"),
+      value: DeviceColorFilter,
+    }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("setOrientation"),
+      value: DeviceOrientation,
+    }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("setLocation"),
+      latitude: Schema.Number.check(Schema.isBetween({ minimum: -90, maximum: 90 })),
+      longitude: Schema.Number.check(Schema.isBetween({ minimum: -180, maximum: 180 })),
+    }),
+    Schema.Struct({ ...target, type: Schema.Literal("clearLocation") }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("setPermission"),
+      appId: TrimmedNonEmptyString,
+      permission: DevicePermission,
+      decision: Schema.Literals(["grant", "revoke", "reset"]),
+    }),
+    Schema.Struct({ ...target, type: Schema.Literal("openUrl"), url: TrimmedNonEmptyString }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("launchApp"),
+      appId: TrimmedNonEmptyString,
+    }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("terminateApp"),
+      appId: TrimmedNonEmptyString,
+    }),
+    Schema.Struct({ ...target, type: Schema.Literal("shake") }),
+    Schema.Struct({
+      ...target,
+      type: Schema.Literal("sendPush"),
+      appId: TrimmedNonEmptyString,
+      payload: Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]),
+    }),
+  ] as const;
+
+export const DeviceActionInput = Schema.Union(deviceActionMembers(DeviceTarget));
 export type DeviceActionInput = typeof DeviceActionInput.Type;
 export type DeviceActionType = DeviceActionInput["type"];
 
@@ -671,15 +690,42 @@ export const DeviceToolOpenResult = Schema.Struct({
 });
 export type DeviceToolOpenResult = typeof DeviceToolOpenResult.Type;
 
-export const DeviceToolTargetInput = Schema.Struct({
-  deviceId: Schema.optional(
-    DeviceId.annotate({
-      description: "Device. Default: the last one opened here.",
+export const DeviceToolTargetInput = Schema.Struct(DeviceOptionalTarget);
+export type DeviceToolTargetInput = typeof DeviceToolTargetInput.Type;
+
+export const DeviceToolExecInput = Schema.Struct({
+  ...DeviceOptionalTarget,
+  args: Schema.Array(Schema.String).check(Schema.isMinLength(1)).annotate({
+    description:
+      'Arguments passed to `agent-device` (bound target/session flags are added automatically), e.g. `["snapshot", "-i"]` or `["batch", "--steps", "[...]", "--on-error", "stop"]`.',
+  }),
+  cwd: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "Working directory for relative paths (e.g. `install`). Defaults to the thread workspace.",
     }),
   ),
-  hostId: Schema.optional(DeviceHostId),
+  timeoutMs: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })).annotate({
+      description: "Timeout in milliseconds (default 120000, max 300000).",
+    }),
+  ),
 });
-export type DeviceToolTargetInput = typeof DeviceToolTargetInput.Type;
+export type DeviceToolExecInput = typeof DeviceToolExecInput.Type;
+
+export const DeviceToolExecResult = Schema.Struct({
+  device: DeviceSummary,
+  exitCode: Schema.NullOr(Schema.Int),
+  timedOut: Schema.Boolean,
+  stdout: Schema.String,
+  stderr: Schema.String,
+  stdoutTruncated: Schema.Boolean,
+  stderrTruncated: Schema.Boolean,
+});
+export type DeviceToolExecResult = typeof DeviceToolExecResult.Type;
+
+export const DeviceToolActionInput = Schema.Union(deviceActionMembers(DeviceOptionalTarget));
+export type DeviceToolActionInput = typeof DeviceToolActionInput.Type;
 
 export const DeviceToolScreenshotResult = Schema.Struct({
   device: DeviceSummary,

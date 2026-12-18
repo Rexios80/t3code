@@ -1,4 +1,6 @@
 import {
+  WorktreeMcpExecInput,
+  WorktreeMcpExecResult,
   WorktreeMcpFailure,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -84,8 +86,42 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const GitExecTool = Tool.make("t3_git_exec", {
+  description:
+    'Run a non-interactive `git` command in this thread\'s checkout/worktree without shelling out (e.g. `["add", "file.ts"]`, `["commit", "-m", "msg"]`, `["fetch", "origin", "main"]`, `["rebase", "origin/main"]`, `["push", "--force-with-lease"]`). Blocks destructive operations (`reset --hard`, `clean`, `branch -D`, `push --force`, remote deletes, tag pushes), arbitrary remote URLs, and pushes to protected/default branches.',
+  parameters: WorktreeMcpExecInput,
+  success: WorktreeMcpExecResult,
+  failure: WorktreeToolFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Run git command")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GitStackTool = Tool.make("t3_git_stack", {
+  description:
+    'Run a non-interactive `gh stack` command in this thread\'s checkout/worktree (e.g. `["view", "--json"]`, `["rebase", "--upstack"]`, `["submit", "--auto"]`, `["push"]`, `["sync", "--prune"]`, `["checkout", "<branch>"]`). Excludes `merge` (use `pull_request_merge`) and `--force`.',
+  parameters: WorktreeMcpExecInput,
+  success: WorktreeMcpExecResult,
+  failure: WorktreeToolFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Run gh stack command")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const WorktreeToolkit = Toolkit.make(
   WorktreeHandoffTool,
   WorktreeStatusTool,
   WorktreeListTool,
+  GitExecTool,
+  GitStackTool,
 );

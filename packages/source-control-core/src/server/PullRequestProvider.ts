@@ -705,6 +705,14 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
 
+  readonly setAssignees?: (
+    input: ProviderRepositoryRef & {
+      readonly number: number;
+      readonly assignees: ReadonlyArray<string>;
+      readonly applied: boolean;
+    },
+  ) => Effect.Effect<void, PullRequestProviderError>;
+
   readonly replyToThread: (
     input: ProviderRepositoryRef & {
       readonly number: number;

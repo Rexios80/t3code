@@ -1,7 +1,11 @@
 import {
+  DeviceDetail,
   OrchestratorMcpFailure,
+  DeviceToolActionInput,
   DeviceToolCloseInput,
   DeviceToolError,
+  DeviceToolExecInput,
+  DeviceToolExecResult,
   DeviceToolListResult,
   DeviceToolOpenInput,
   DeviceToolOpenResult,
@@ -70,9 +74,54 @@ const DeviceOpenTool = Tool.make("device_open", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const DeviceExecTool = Tool.make("device_exec", {
+  description:
+    'Run an `agent-device` command against an open device in this thread without shelling out. Bound target and session flags are added automatically. Prefer `batch` (e.g. `["batch", "--steps", "[...]", "--on-error", "stop"]`) and `fill` for multi-step UI flows.',
+  parameters: DeviceToolExecInput,
+  success: DeviceToolExecResult,
+  failure: DeviceToolFailure,
+  dependencies: [...dependencies, FileSystem.FileSystem, Path.Path, ProjectService.ProjectService],
+})
+  .annotate(Tool.Title, "Run device command")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DeviceDetailTool = Tool.make("device_detail", {
+  description:
+    "Read the open device's foreground app and current settings (appearance, textSize, accessibility toggles, colorFilter, liquidGlass, network, location).",
+  parameters: DeviceToolTargetInput,
+  success: DeviceDetail,
+  failure: DeviceToolFailure,
+  dependencies,
+})
+  .annotate(Tool.Title, "Inspect device details")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DeviceActionTool = Tool.make("device_action", {
+  description:
+    "Perform a typed action on an open device (appearance, textSize, toggles like voiceOver/reduceMotion/networkEnabled, liquidGlass, colorFilter, orientation, location, app permissions, openUrl, launchApp, terminateApp, shake, sendPush) without needing an `agent-device` session.",
+  parameters: DeviceToolActionInput,
+  success: DeviceDetail,
+  failure: DeviceToolFailure,
+  dependencies,
+})
+  .annotate(Tool.Title, "Perform device action")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const DeviceScreenshotTool = Tool.make("device_screenshot", {
   description:
-    "Get a PNG of an open device's screen. For taps and text, use the `agent-device` CLI.",
+    "Get a PNG of an open device's screen. For taps, typing, snapshots, and recordings, use `device_exec`.",
   parameters: DeviceToolTargetInput,
   success: DeviceToolScreenshotResult,
   failure: DeviceToolFailure,
@@ -100,13 +149,23 @@ const DeviceCloseTool = Tool.make("device_close", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const DeviceStandardToolkit = Toolkit.make(DeviceListTool, DeviceOpenTool, DeviceCloseTool);
+export const DeviceStandardToolkit = Toolkit.make(
+  DeviceListTool,
+  DeviceOpenTool,
+  DeviceExecTool,
+  DeviceDetailTool,
+  DeviceActionTool,
+  DeviceCloseTool,
+);
 
 export const DeviceScreenshotToolkit = Toolkit.make(DeviceScreenshotTool);
 
 export const DeviceToolkit = Toolkit.make(
   DeviceListTool,
   DeviceOpenTool,
+  DeviceExecTool,
+  DeviceDetailTool,
+  DeviceActionTool,
   DeviceScreenshotTool,
   DeviceCloseTool,
 );

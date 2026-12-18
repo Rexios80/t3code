@@ -66,6 +66,7 @@ import {
   type PullRequestReviewerCandidatesInput,
   type PullRequestReviewerRequestInput,
   type PullRequestLabelCandidateList,
+  type PullRequestAssigneeChangeInput,
   type PullRequestLabelChangeInput,
   type PullRequestSetFilesViewedInput,
   type PullRequestState,
@@ -344,6 +345,9 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<PullRequestLabelCandidateList, PullRequestError>;
     readonly setLabels: (
       input: PullRequestLabelChangeInput,
+    ) => Effect.Effect<void, PullRequestError>;
+    readonly setAssignees: (
+      input: PullRequestAssigneeChangeInput,
     ) => Effect.Effect<void, PullRequestError>;
     readonly invalidate: (
       input: PullRequestInvalidateInput,
@@ -763,6 +767,9 @@ function withRateLimitBackoff(
       ? {}
       : { listLabelCandidates: interactive("listLabelCandidates", api.listLabelCandidates) }),
     ...(api.setLabels === undefined ? {} : { setLabels: interactive("setLabels", api.setLabels) }),
+    ...(api.setAssignees === undefined
+      ? {}
+      : { setAssignees: interactive("setAssignees", api.setAssignees) }),
     ...(api.listRepositoryLabels === undefined
       ? {}
       : { listRepositoryLabels: interactive("listRepositoryLabels", api.listRepositoryLabels) }),
@@ -3249,6 +3256,40 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const setAssignees: PullRequestService["Service"]["setAssignees"] = (input) =>
+    requireProject(input).pipe(
+      Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
+        const change = project.api.setAssignees;
+        if (change === undefined) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "setAssignees",
+              detail: "This host cannot change the assignees on a change request.",
+            }),
+          );
+        }
+        return viewerPermissionsOf(project, input, "setAssignees").pipe(
+          Effect.flatMap((viewer): Effect.Effect<void, PullRequestError> =>
+            viewer.labels === false
+              ? Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "setAssignees",
+                    detail: "You do not have permission to change assignees on this pull request.",
+                  }),
+                )
+              : change({
+                  cwd: project.project.workspaceRoot,
+                  repository: project.repository,
+                  host: project.host,
+                  number: input.number,
+                  assignees: input.assignees,
+                  applied: input.applied,
+                }).pipe(Effect.mapError(toPullRequestError("setAssignees"))),
+          ),
+        );
+      }),
+    );
+
   /**
    * The line counts for rows already on the page, which the listing left out because on GitHub
    * they cost more than everything else on the row put together.
@@ -5080,6 +5121,7 @@ const make = Effect.gen(function* () {
     requestReviewers: invalidatedByMutation(requestReviewers),
     labelCandidates,
     setLabels: invalidatedByMutation(setLabels),
+    setAssignees: invalidatedByMutation(setAssignees),
     invalidate,
   });
 });

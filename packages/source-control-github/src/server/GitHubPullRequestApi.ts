@@ -865,6 +865,15 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly applied: boolean;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
 
+    readonly setAssignees: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+      readonly assignees: ReadonlyArray<string>;
+      readonly applied: boolean;
+    }) => Effect.Effect<void, GitHubPullRequestApiError>;
+
     readonly readCheckLogs: (input: {
       readonly host: string;
       readonly repository: string;
@@ -2961,6 +2970,24 @@ export const make = Effect.gen(function* () {
           }),
         { concurrency: 1, discard: true },
       );
+    }),
+
+    setAssignees: Effect.fn("GitHubPullRequestApi.setAssignees")(function* (input) {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      const needsViewer = input.assignees.some((login) => login.trim().toLowerCase() === "@me");
+      const viewer = needsViewer
+        ? (yield* getRoutingIdentity({ cwd: input.cwd, host: input.host })).viewer
+        : undefined;
+      const assignees = input.assignees.map((login) =>
+        login.trim().toLowerCase() === "@me" && viewer !== undefined ? viewer : login.trim(),
+      );
+      yield* api.rest({
+        host: input.host,
+        operation: "setAssignees",
+        method: input.applied ? "POST" : "DELETE",
+        path: `repos/${owner}/${name}/issues/${input.number}/assignees`,
+        body: { assignees },
+      });
     }),
 
     runPullRequestAction: Effect.fn("GitHubPullRequestApi.runPullRequestAction")(function (input) {

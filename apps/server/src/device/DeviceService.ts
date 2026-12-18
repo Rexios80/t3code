@@ -17,6 +17,7 @@ import {
   type DeviceSession,
   type DeviceShutdownInput,
   type DeviceSummary,
+  type DeviceToolExecResult,
   type DeviceEasAccount,
   DeviceEasAccountError,
   type DeviceEasAccountInput,
@@ -54,6 +55,7 @@ import {
   agentDeviceSession,
   writeAgentDeviceConfig,
 } from "./AgentDeviceTarget.ts";
+import { agentDeviceExecEnv, prepareAgentDeviceExecArgs } from "./agentDeviceExec.ts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -251,6 +253,15 @@ export class DeviceService extends Context.Service<
       readonly hostId?: DeviceHostId | undefined;
       readonly deviceId: DeviceId;
     }) => Effect.Effect<DeviceScreenshot, DeviceError>;
+    /** Runs `agent-device` in-process against a thread's open device session. */
+    readonly agentExec: (input: {
+      readonly threadId: ThreadId;
+      readonly hostId: DeviceHostId;
+      readonly deviceId: DeviceId;
+      readonly args: ReadonlyArray<string>;
+      readonly cwd?: string | undefined;
+      readonly timeoutMs?: number | undefined;
+    }) => Effect.Effect<DeviceToolExecResult, DeviceError>;
     /**
      * The device an id names in the last listing. Ids are unique per host, not across hosts (an
      * Android AVD name can exist on two), so a hostId decides, and without one it must be on a
@@ -318,6 +329,21 @@ interface ServiceState {
 }
 
 export interface AgentDeviceLaunchers {
+  readonly exec?: (input: {
+    readonly args: ReadonlyArray<string>;
+    readonly cwd?: string | undefined;
+    readonly timeoutMs: number;
+  }) => Effect.Effect<
+    {
+      readonly exitCode: number | null;
+      readonly timedOut: boolean;
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly stdoutTruncated: boolean;
+      readonly stderrTruncated: boolean;
+    },
+    DeviceError
+  >;
   readonly bind: (input: {
     readonly session: string;
     readonly targetArgs: ReadonlyArray<string>;
@@ -1404,6 +1430,105 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     );
   });
 
+  const agentTarget: DeviceService["Service"]["agentTarget"] = Effect.fn(
+    "DeviceService.agentTarget",
+  )(function* (input) {
+    const host = yield* resolveHost(input.hostId);
+    const ready = yield* agentReadinessIfSupported(input.hostId);
+    if (!ready)
+      return yield* new DeviceHostUnavailableError({
+        hostId: host.id,
+        hostLabel: host.label,
+        reason:
+          "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
+      });
+    const { configPath, agentDeviceId, boundSession, installDirectory } =
+      yield* lifecycleLock.withPermit(
+        Effect.gen(function* () {
+          if (hosts.get(host.id) !== host)
+            return yield* new DeviceHostUnavailableError({
+              hostId: host.id,
+              hostLabel: host.label,
+              reason: "Host configuration changed. Retry the operation.",
+            });
+          if (ready.devices.agentEndpoint) {
+            const endpoint = yield* ready.devices.agentEndpoint(input.deviceId);
+            return {
+              configPath: yield* configureAgent(input.hostId, endpoint, input.deviceId),
+              agentDeviceId: endpoint.agentDeviceId,
+              boundSession: endpoint.session,
+              installDirectory: endpoint.installDirectory,
+            };
+          }
+          if (!ready.agentDevice)
+            return yield* new DeviceHostUnavailableError({
+              hostId: host.id,
+              hostLabel: host.label,
+              reason: "This host has no agent-device daemon.",
+            });
+          return {
+            configPath: yield* configureAgent(input.hostId, ready.agentDevice),
+            agentDeviceId: input.deviceId,
+            boundSession: undefined,
+            installDirectory: undefined,
+          };
+        }),
+      );
+    const ownSession = yield* agentDeviceSession(input.threadId, input.hostId, input.deviceId).pipe(
+      Effect.provideService(Digest.Digest, digest),
+    );
+    if (boundSession) hostSessionLaunchers.add(ownSession);
+    const session = boundSession ?? ownSession;
+    return {
+      agentDeviceId,
+      session,
+      args: ["--config", configPath, "--session", session],
+      installDirectory,
+    };
+  });
+
+  const agentExec: DeviceService["Service"]["agentExec"] = Effect.fn("DeviceService.agentExec")(
+    function* (input) {
+      if (!launchers?.exec)
+        return yield* new DeviceHostUnavailableError({
+          hostId: input.hostId,
+          reason: "Agent device execution is unavailable in this device service.",
+        });
+      const { state } = yield* SynchronizedRef.get(stateRef);
+      const session = state.sessions.find(
+        (live) =>
+          live.threadId === input.threadId &&
+          live.hostId === input.hostId &&
+          live.deviceId === input.deviceId,
+      );
+      if (!session)
+        return yield* new DeviceNotFoundError({ hostId: input.hostId, deviceId: input.deviceId });
+      const device = findDevice(state, input.hostId, input.deviceId);
+      if (!device)
+        return yield* new DeviceNotFoundError({ hostId: input.hostId, deviceId: input.deviceId });
+      const agent = yield* agentTarget({
+        threadId: input.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
+      const targetArgs = [
+        ...(agent.agentDeviceId === null
+          ? []
+          : device.platform === "ios"
+            ? ["--platform", "ios", "--udid", agent.agentDeviceId]
+            : ["--platform", "android", "--serial", agent.agentDeviceId]),
+        ...agent.args,
+      ];
+      const commandArgs = prepareAgentDeviceExecArgs(input.args, targetArgs);
+      const result = yield* launchers.exec({
+        args: commandArgs,
+        cwd: input.cwd ?? agent.installDirectory,
+        timeoutMs: input.timeoutMs ?? 120_000,
+      });
+      return { device, ...result };
+    },
+  );
+
   // Sessions live in memory, so this removes every launcher a previous run left behind.
   yield* pruneLaunchers;
 
@@ -1440,62 +1565,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           }),
         );
       }),
-      agentTarget: Effect.fn("DeviceService.agentTarget")(function* (input) {
-        const host = yield* resolveHost(input.hostId);
-        const ready = yield* agentReadinessIfSupported(input.hostId);
-        if (!ready)
-          return yield* new DeviceHostUnavailableError({
-            hostId: host.id,
-            hostLabel: host.label,
-            reason:
-              "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
-          });
-        const { configPath, agentDeviceId, boundSession, installDirectory } =
-          yield* lifecycleLock.withPermit(
-            Effect.gen(function* () {
-              if (hosts.get(host.id) !== host)
-                return yield* new DeviceHostUnavailableError({
-                  hostId: host.id,
-                  hostLabel: host.label,
-                  reason: "Host configuration changed. Retry the operation.",
-                });
-              if (ready.devices.agentEndpoint) {
-                const endpoint = yield* ready.devices.agentEndpoint(input.deviceId);
-                return {
-                  configPath: yield* configureAgent(input.hostId, endpoint, input.deviceId),
-                  agentDeviceId: endpoint.agentDeviceId,
-                  boundSession: endpoint.session,
-                  installDirectory: endpoint.installDirectory,
-                };
-              }
-              if (!ready.agentDevice)
-                return yield* new DeviceHostUnavailableError({
-                  hostId: host.id,
-                  hostLabel: host.label,
-                  reason: "This host has no agent-device daemon.",
-                });
-              return {
-                configPath: yield* configureAgent(input.hostId, ready.agentDevice),
-                agentDeviceId: input.deviceId,
-                boundSession: undefined,
-                installDirectory: undefined,
-              };
-            }),
-          );
-        const ownSession = yield* agentDeviceSession(
-          input.threadId,
-          input.hostId,
-          input.deviceId,
-        ).pipe(Effect.provideService(Digest.Digest, digest));
-        if (boundSession) hostSessionLaunchers.add(ownSession);
-        const session = boundSession ?? ownSession;
-        return {
-          agentDeviceId,
-          session,
-          args: ["--config", configPath, "--session", session],
-          installDirectory,
-        };
-      }),
+      agentTarget,
       agentLauncher: Effect.fn("DeviceService.agentLauncher")(function* ({
         targetArgs,
         ...target
@@ -1541,6 +1611,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       detail,
       action,
       screenshot,
+      agentExec,
       locateDevice,
       locateSession,
       readiness,
@@ -1646,6 +1717,53 @@ export const make = Effect.gen(function* () {
     ),
   );
   const launchers: AgentDeviceLaunchers = {
+    exec: Effect.fn("DeviceService.execAgentDevice")(
+      function* (input) {
+        const node = yield* resolveNodeExecutable("Device automation").pipe(
+          Effect.mapError(
+            (cause) =>
+              new DeviceHostUnavailableError({
+                hostId: LOCAL_DEVICE_HOST_ID,
+                hostLabel: LOCAL_DEVICE_HOST_LABEL,
+                reason: nodeRuntimeUnavailableMessage("Device automation"),
+                cause,
+              }),
+          ),
+        );
+        const entryPath = yield* agentCli;
+        const result = yield* runner
+          .run({
+            command: node,
+            args: [entryPath, ...input.args],
+            ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+            env: agentDeviceExecEnv(process.env),
+            timeout: `${input.timeoutMs} millis`,
+            timeoutBehavior: "timedOutResult",
+            maxOutputBytes: 512 * 1024,
+            outputMode: "truncate",
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new DeviceOperationError({
+                  operation: "agent-device",
+                  reason: "command_failed",
+                  cause,
+                }),
+            ),
+          );
+        return {
+          exitCode: result.code === null ? null : Number(result.code),
+          timedOut: result.timedOut,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          stdoutTruncated: result.stdoutTruncated,
+          stderrTruncated: result.stderrTruncated,
+        };
+      },
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    ),
     bind: Effect.fn("DeviceService.bindLauncher")(
       function* (input) {
         const entryPath = yield* agentCli;
