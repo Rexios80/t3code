@@ -57,7 +57,9 @@ import {
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -86,6 +88,7 @@ import * as Exit from "effect/Exit";
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
 
 export const DEVICE_HUB_ROUTE_PREFIX = "/api/device-hub";
+const IDLE_SHUTDOWN_DELAY = Duration.minutes(15);
 
 const isSshCommandError = Schema.is(SshCommandError);
 
@@ -357,6 +360,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     ),
   installTool?: (tool: "hub" | "agent") => Effect.Effect<unknown, DeviceError>,
   launchers?: AgentDeviceLaunchers,
+  idleShutdown?: {
+    readonly scope: Scope.Scope;
+    readonly delay?: Duration.Input | undefined;
+  },
 ) {
   const settings = yield* ServerSettings.ServerSettingsService;
   const digest = yield* Digest.Digest;
@@ -418,6 +425,23 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         ),
       );
   });
+  const deviceKey = (hostId: DeviceHostId, deviceId: DeviceId) => `${hostId}\u0000${deviceId}`;
+  // Tracks virtual simulators/emulators booted by T3 Code so unused ones can be shut down after an idle delay.
+  const bootedByService = new Map<
+    string,
+    {
+      readonly hostId: DeviceHostId;
+      readonly deviceId: DeviceId;
+      readonly platform: DevicePlatform;
+    }
+  >();
+  const openingDevices = new Map<string, number>();
+  const idleTimers = idleShutdown
+    ? yield* FiberMap.make<string>().pipe(Effect.provideService(Scope.Scope, idleShutdown.scope))
+    : undefined;
+  const idleShutdownDelay = idleShutdown?.delay ?? IDLE_SHUTDOWN_DELAY;
+  const cancelIdleShutdown = (key: string) =>
+    idleTimers ? FiberMap.remove(idleTimers, key) : Effect.void;
   // Binding and pruning read sessions under the lock, so neither acts on a session list the other has outdated.
   // A retired session's agent-device session ends before its launcher goes, and a reopen of the same
   // device waits for the lock, so the close cannot end the reopened session.
@@ -789,6 +813,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         yield* Effect.forEach(hosts.values(), (host) => host.stop, { discard: true });
         failedListings.clear();
         discoveryDetails.clear();
+        bootedByService.clear();
+        if (idleTimers) yield* FiberMap.clear(idleTimers);
       }
       yield* publish((state) => ({
         ...state,
@@ -1030,7 +1056,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       const known =
         fixedId && input.boot !== false ? findDevice(state, host.id, input.deviceId) : undefined;
       if (!known) state = yield* refresh(ready);
-      let device = known ?? findDeviceOrBootedAvd(state, host.id, input.deviceId, input.platform);
+      const initialDevice =
+        known ?? findDeviceOrBootedAvd(state, host.id, input.deviceId, input.platform);
       // A device that was not listed again may be gone; say so rather than how starting it failed.
       const orMissing = (error: DeviceError): Effect.Effect<never, DeviceError> =>
         known
@@ -1043,134 +1070,170 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               ),
             )
           : Effect.fail(error);
-      if (!device) {
+      if (!initialDevice) {
         return yield* missingAfterRefresh(state, host.id, input.deviceId, input.platform);
       }
-      // Hosts that route their own streams never encode emulator video with serve-emu's ffmpeg.
-      if (device.platform === "android" && !device.physical && !ready.upstream) {
-        // Resolve the override on the device host the way its hub does.
-        const encoders = yield* ready.run(ready.nodePath, [
-          "-e",
-          `const { spawnSync } = require("node:child_process");
+      const trackedKeys = new Set<string>();
+      const trackOpening = (key: string) => {
+        if (trackedKeys.has(key)) return;
+        trackedKeys.add(key);
+        openingDevices.set(key, (openingDevices.get(key) ?? 0) + 1);
+      };
+      const initialKey = deviceKey(host.id, initialDevice.id);
+      trackOpening(initialKey);
+      yield* cancelIdleShutdown(initialKey);
+      return yield* Effect.gen(function* () {
+        let device = initialDevice;
+        // Hosts that route their own streams never encode emulator video with serve-emu's ffmpeg.
+        if (device.platform === "android" && !device.physical && !ready.upstream) {
+          // Resolve the override on the device host the way its hub does.
+          const encoders = yield* ready.run(ready.nodePath, [
+            "-e",
+            `const { spawnSync } = require("node:child_process");
   const result = spawnSync(process.env.SERVE_EMU_FFMPEG?.trim() || "ffmpeg", ["-hide_banner", "-encoders"], {
     stdio: "inherit", timeout: 10000, killSignal: "SIGKILL",
   });
   process.exitCode = result.error ? 1 : (result.status ?? 1);`,
-        ]);
-        if (encoders.code !== 0) {
-          return yield* new DevicePlatformUnavailableError({
-            hostId: host.id,
-            platform: "android",
-            reason:
-              "Android emulator video needs working ffmpeg with the libx264 encoder. Install it on the device host's PATH or set SERVE_EMU_FFMPEG there, then retry opening the emulator. After changing PATH or SERVE_EMU_FFMPEG, turn device support off and on for SSH hosts, or restart the local environment server.",
-          });
-        }
-        if (!/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test(`${encoders.stdout}\n${encoders.stderr}`)) {
-          return yield* new DevicePlatformUnavailableError({
-            hostId: host.id,
-            platform: "android",
-            reason:
-              "Android emulator video needs the libx264 encoder. Install an ffmpeg build that includes libx264 on the device host, then retry opening the emulator. After changing PATH or SERVE_EMU_FFMPEG, turn device support off and on for SSH hosts, or restart the local environment server.",
-          });
-        }
-      }
-      if (!device.booted && input.boot !== false) {
-        const booting = { ...device, threadId: input.threadId };
-        yield* publish((current) => ({
-          ...current,
-          bootingDevices: [
-            ...(current.bootingDevices ?? []).filter(
-              (entry) => entry.hostId !== booting.hostId || entry.id !== booting.id,
-            ),
-            booting,
-          ],
-        }));
-        const bootedId = yield* ready.devices.boot(device, context).pipe(
-          Effect.catch(orMissing),
-          Effect.ensuring(
-            publish((current) => ({
-              ...current,
-              bootingDevices: (current.bootingDevices ?? []).filter(
-                (entry) => entry.hostId !== booting.hostId || entry.id !== booting.id,
-              ),
-            })),
-          ),
-        );
-        if (fixedId) {
-          yield* publish((current) => ({
-            ...current,
-            devices: current.devices.map((entry) =>
-              entry.hostId === host.id && entry.id === booting.id
-                ? { ...entry, booted: true }
-                : entry,
-            ),
-          }));
-        } else {
-          state = yield* refresh(ready);
-          const bootedPlatform = device.platform;
-          const status = state.hostStatuses[host.id];
-          // Retained entries predate the boot, so only a complete listing confirms the booted device.
-          device = status?.incompletePlatforms?.includes(bootedPlatform)
-            ? undefined
-            : bootedPlatform === "android" && status?.androidDiscoveryIncomplete === true
-              ? findDevice(state, host.id, bootedId)
-              : (findDevice(state, host.id, bootedId) ?? findDevice(state, host.id, device.id));
-          if (!device) {
-            return yield* missingAfterRefresh(state, host.id, bootedId, bootedPlatform);
+          ]);
+          if (encoders.code !== 0) {
+            return yield* new DevicePlatformUnavailableError({
+              hostId: host.id,
+              platform: "android",
+              reason:
+                "Android emulator video needs working ffmpeg with the libx264 encoder. Install it on the device host's PATH or set SERVE_EMU_FFMPEG there, then retry opening the emulator. After changing PATH or SERVE_EMU_FFMPEG, turn device support off and on for SSH hosts, or restart the local environment server.",
+            });
+          }
+          if (!/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test(`${encoders.stdout}\n${encoders.stderr}`)) {
+            return yield* new DevicePlatformUnavailableError({
+              hostId: host.id,
+              platform: "android",
+              reason:
+                "Android emulator video needs the libx264 encoder. Install an ffmpeg build that includes libx264 on the device host, then retry opening the emulator. After changing PATH or SERVE_EMU_FFMPEG, turn device support off and on for SSH hosts, or restart the local environment server.",
+            });
           }
         }
-      } else if (device.booted) {
-        yield* ready.devices.attach(device).pipe(Effect.catch(orMissing));
-      }
-      if (hosts.get(host.id) !== host)
-        return yield* new DeviceHostUnavailableError({
-          hostId: host.id,
-          hostLabel: host.label,
-          reason: "Host configuration changed. Retry the operation.",
-        });
-      const openedAt = DateTime.formatIso(yield* DateTime.now);
-      const session: DeviceSession = {
-        threadId: input.threadId,
-        hostId: host.id,
-        deviceId: device.id,
-        ...(device.id === input.deviceId ? {} : { openedAs: input.deviceId }),
-        platform: device.platform,
-        openedAt,
-      };
-      yield* lifecycleLock.withPermit(
-        Effect.gen(function* () {
-          if (!(yield* readDeviceSettings).enabled)
-            return yield* new DeviceHostUnavailableError({
+        if (!device.booted && input.boot !== false) {
+          const booting = { ...device, threadId: input.threadId };
+          yield* publish((current) => ({
+            ...current,
+            bootingDevices: [
+              ...(current.bootingDevices ?? []).filter(
+                (entry) => entry.hostId !== booting.hostId || entry.id !== booting.id,
+              ),
+              booting,
+            ],
+          }));
+          const bootedId = yield* ready.devices.boot(device, context).pipe(
+            Effect.catch(orMissing),
+            Effect.ensuring(
+              publish((current) => ({
+                ...current,
+                bootingDevices: (current.bootingDevices ?? []).filter(
+                  (entry) => entry.hostId !== booting.hostId || entry.id !== booting.id,
+                ),
+              })),
+            ),
+          );
+          const bootedKey = deviceKey(host.id, bootedId);
+          trackOpening(bootedKey);
+          yield* cancelIdleShutdown(bootedKey);
+          if (!device.physical) {
+            bootedByService.set(bootedKey, {
               hostId: host.id,
-              hostLabel: host.label,
-              reason: "Device support was turned off while the device was opening.",
+              deviceId: bootedId,
+              platform: device.platform,
             });
-          if (hosts.get(host.id) !== host)
-            return yield* new DeviceHostUnavailableError({
-              hostId: host.id,
-              hostLabel: host.label,
-              reason: "Host configuration changed. Retry the operation.",
-            });
-          yield* publish((current) => {
-            const replaced = current.sessions.find(
-              (existing) =>
-                existing.threadId === session.threadId &&
-                existing.hostId === session.hostId &&
-                existing.deviceId === session.deviceId,
-            );
-            // Reopening by the booted id keeps the id the device was first opened as.
-            const openedAs = session.openedAs ?? replaced?.openedAs;
-            return {
+          }
+          if (fixedId) {
+            yield* publish((current) => ({
               ...current,
-              sessions: [
-                ...current.sessions.filter((existing) => existing !== replaced),
-                openedAs === undefined ? session : { ...session, openedAs },
-              ],
-            };
+              devices: current.devices.map((entry) =>
+                entry.hostId === host.id && entry.id === booting.id
+                  ? { ...entry, booted: true }
+                  : entry,
+              ),
+            }));
+          } else {
+            state = yield* refresh(ready);
+            const bootedPlatform = device.platform;
+            const status = state.hostStatuses[host.id];
+            // Retained entries predate the boot, so only a complete listing confirms the booted device.
+            const refreshedDevice = status?.incompletePlatforms?.includes(bootedPlatform)
+              ? undefined
+              : bootedPlatform === "android" && status?.androidDiscoveryIncomplete === true
+                ? findDevice(state, host.id, bootedId)
+                : (findDevice(state, host.id, bootedId) ?? findDevice(state, host.id, device.id));
+            if (!refreshedDevice) {
+              return yield* missingAfterRefresh(state, host.id, bootedId, bootedPlatform);
+            }
+            device = refreshedDevice;
+          }
+        } else if (device.booted) {
+          yield* ready.devices.attach(device).pipe(Effect.catch(orMissing));
+        }
+        if (hosts.get(host.id) !== host)
+          return yield* new DeviceHostUnavailableError({
+            hostId: host.id,
+            hostLabel: host.label,
+            reason: "Host configuration changed. Retry the operation.",
           });
-        }),
+        const openedAt = DateTime.formatIso(yield* DateTime.now);
+        const session: DeviceSession = {
+          threadId: input.threadId,
+          hostId: host.id,
+          deviceId: device.id,
+          ...(device.id === input.deviceId ? {} : { openedAs: input.deviceId }),
+          platform: device.platform,
+          openedAt,
+        };
+        yield* lifecycleLock.withPermit(
+          Effect.gen(function* () {
+            if (!(yield* readDeviceSettings).enabled)
+              return yield* new DeviceHostUnavailableError({
+                hostId: host.id,
+                hostLabel: host.label,
+                reason: "Device support was turned off while the device was opening.",
+              });
+            if (hosts.get(host.id) !== host)
+              return yield* new DeviceHostUnavailableError({
+                hostId: host.id,
+                hostLabel: host.label,
+                reason: "Host configuration changed. Retry the operation.",
+              });
+            yield* cancelIdleShutdown(deviceKey(host.id, session.deviceId));
+            yield* publish((current) => {
+              const replaced = current.sessions.find(
+                (existing) =>
+                  existing.threadId === session.threadId &&
+                  existing.hostId === session.hostId &&
+                  existing.deviceId === session.deviceId,
+              );
+              // Reopening by the booted id keeps the id the device was first opened as.
+              const openedAs = session.openedAs ?? replaced?.openedAs;
+              return {
+                ...current,
+                sessions: [
+                  ...current.sessions.filter((existing) => existing !== replaced),
+                  openedAs === undefined ? session : { ...session, openedAs },
+                ],
+              };
+            });
+          }),
+        );
+        return session;
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            for (const key of trackedKeys) {
+              const remaining = (openingDevices.get(key) ?? 1) - 1;
+              if (remaining <= 0) openingDevices.delete(key);
+              else openingDevices.set(key, remaining);
+              const entry = bootedByService.get(key);
+              if (entry) yield* scheduleIdleShutdownIfUnused(entry.hostId, entry.deviceId);
+            }
+          }),
+        ),
       );
-      return session;
     },
   );
 
@@ -1209,6 +1272,87 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       Effect.onExitIf(Exit.isSuccess, () => Effect.asVoid(retire)),
     );
   });
+
+  const shutdownIdleDevice = (entry: {
+    readonly hostId: DeviceHostId;
+    readonly deviceId: DeviceId;
+    readonly platform: DevicePlatform;
+  }) =>
+    Effect.sleep(idleShutdownDelay).pipe(
+      Effect.andThen(
+        lifecycleLock.withPermit(
+          Effect.gen(function* () {
+            const key = deviceKey(entry.hostId, entry.deviceId);
+            if (!bootedByService.has(key) || (openingDevices.get(key) ?? 0) > 0) return null;
+            if (!(yield* readDeviceSettings).enabled) {
+              bootedByService.delete(key);
+              return null;
+            }
+            const { state } = yield* SynchronizedRef.get(stateRef);
+            if (
+              state.sessions.some(
+                (session) => session.hostId === entry.hostId && session.deviceId === entry.deviceId,
+              )
+            ) {
+              return null;
+            }
+            const host = hosts.get(entry.hostId);
+            if (!host) {
+              bootedByService.delete(key);
+              return null;
+            }
+            const current = yield* host.current;
+            if (!current) return null;
+            const device = findDevice(state, entry.hostId, entry.deviceId);
+            if (!device || !device.booted || device.physical) {
+              bootedByService.delete(key);
+              return null;
+            }
+            const ready: DeviceReadiness = { hostId: host.id, ...current };
+            yield* Effect.logInfo("Shutting down idle simulator booted by T3 Code", {
+              hostId: entry.hostId,
+              deviceId: entry.deviceId,
+              platform: entry.platform,
+            });
+            yield* shutdownDevice(ready, entry.deviceId, entry.platform);
+            bootedByService.delete(key);
+            return ready;
+          }),
+        ),
+      ),
+      Effect.flatMap((ready) =>
+        ready ? refreshAfterShutdown(ready, entry.platform) : Effect.void,
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not shut down idle simulator", {
+          hostId: entry.hostId,
+          deviceId: entry.deviceId,
+          cause,
+        }),
+      ),
+    );
+
+  const scheduleIdleShutdownIfUnused = Effect.fn("DeviceService.scheduleIdleShutdownIfUnused")(
+    function* (hostId: DeviceHostId, deviceId: DeviceId) {
+      if (!idleTimers) return;
+      const key = deviceKey(hostId, deviceId);
+      const entry = bootedByService.get(key);
+      if (!entry || (openingDevices.get(key) ?? 0) > 0) return;
+      const { state } = yield* SynchronizedRef.get(stateRef);
+      if (
+        state.sessions.some((session) => session.hostId === hostId && session.deviceId === deviceId)
+      ) {
+        return;
+      }
+      const device = findDevice(state, hostId, deviceId);
+      if (device && (!device.booted || device.physical)) {
+        bootedByService.delete(key);
+        return;
+      }
+      if (yield* FiberMap.has(idleTimers, key)) return;
+      yield* FiberMap.run(idleTimers, key, shutdownIdleDevice(entry));
+    },
+  );
 
   const close: DeviceService["Service"]["close"] = Effect.fn("DeviceService.close")(
     function* (input) {
@@ -1274,6 +1418,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               const deviceSessions = ending.filter(
                 (entry) => entry.hostId === session.hostId && entry.deviceId === session.deviceId,
               );
+              const key = deviceKey(session.hostId, session.deviceId);
+              bootedByService.delete(key);
+              yield* cancelIdleShutdown(key);
               yield* shutdownDevice(ready, session.deviceId, session.platform, deviceSessions);
             }
           } else {
@@ -1281,6 +1428,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               ...current,
               sessions: current.sessions.filter((session) => !ending.includes(session)),
             }));
+            for (const session of ending) {
+              yield* scheduleIdleShutdownIfUnused(session.hostId, session.deviceId);
+            }
           }
           return closing;
         }),
@@ -1304,6 +1454,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const shutdown: DeviceService["Service"]["shutdown"] = Effect.fn("DeviceService.shutdown")(
     function* (input) {
       const host = yield* resolveHost(input.hostId);
+      const key = deviceKey(host.id, input.deviceId);
+      bootedByService.delete(key);
+      yield* cancelIdleShutdown(key);
       yield* publish((current) => ({
         ...current,
         sessions: current.sessions.filter(
@@ -1413,6 +1566,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           ...current,
           sessions: current.sessions.filter((session) => session !== claim),
         }));
+        yield* scheduleIdleShutdownIfUnused(claim.hostId, claim.deviceId);
         return true;
       }),
     );
@@ -1675,6 +1829,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       for (const id of discoveryDetails.keys()) {
         if (!unchanged(id)) discoveryDetails.delete(id);
       }
+      for (const [key, entry] of bootedByService) {
+        if (!unchanged(entry.hostId)) {
+          bootedByService.delete(key);
+          yield* cancelIdleShutdown(key);
+        }
+      }
       yield* publish((state) => ({
         ...state,
         hosts: summaries,
@@ -1867,6 +2027,7 @@ export const make = Effect.gen(function* () {
         ),
       ),
     launchers,
+    { scope, delay: IDLE_SHUTDOWN_DELAY },
   );
   const hostContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof SshDeviceHost.make>>>();

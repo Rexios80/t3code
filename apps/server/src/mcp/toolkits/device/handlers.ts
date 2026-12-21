@@ -6,6 +6,7 @@ import {
   type DeviceId,
   type DevicePlatform,
   type DeviceServiceState,
+  type DeviceSession,
   type DeviceSummary,
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
@@ -188,11 +189,13 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
     readonly hosts: ReadonlyArray<DeviceHostSummary>;
     readonly hostStatuses: DeviceServiceState["hostStatuses"];
     readonly devices: ReadonlyArray<DeviceSummary>;
+    readonly sessions: ReadonlyArray<DeviceSession>;
   },
   input: {
     readonly deviceId?: DeviceId | undefined;
     readonly platform?: DevicePlatform | undefined;
     readonly hostId?: DeviceHostId | undefined;
+    readonly threadId?: ThreadId | undefined;
   },
 ): Effect.fn.Return<DeviceSummary, DeviceToolUnavailableError, DeviceService.DeviceService> {
   if (input.deviceId !== undefined) {
@@ -232,13 +235,37 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
             : `No ${input.platform} devices were found on host ${hostId}. Call device_list to see why.`,
     });
   }
+  const ownOpenIds = new Set(
+    state.sessions
+      .filter((session) => session.hostId === hostId && session.threadId === input.threadId)
+      .map((session) => session.deviceId),
+  );
+  const otherOpenIds = new Set(
+    state.sessions
+      .filter((session) => session.hostId === hostId && session.threadId !== input.threadId)
+      .map((session) => session.deviceId),
+  );
+  const choosePreferred = (pool: ReadonlyArray<DeviceSummary>) =>
+    pool.find((device) => device.booted && ownOpenIds.has(device.id)) ??
+    pool.find((device) => device.booted && !otherOpenIds.has(device.id)) ??
+    pool.find((device) => device.booted) ??
+    pool.find((device) => ownOpenIds.has(device.id)) ??
+    pool[0]!;
   const platforms = new Set(candidates.map((device) => device.platform));
   if (input.platform === undefined && platforms.size > 1) {
+    const ownBooted = candidates.filter((device) => device.booted && ownOpenIds.has(device.id));
+    if (new Set(ownBooted.map((device) => device.platform)).size === 1) {
+      return ownBooted[0]!;
+    }
+    const booted = candidates.filter((device) => device.booted);
+    if (new Set(booted.map((device) => device.platform)).size === 1) {
+      return choosePreferred(booted);
+    }
     return yield* new DeviceToolUnavailableError({
       reason: "Both iOS and Android devices are available; pass platform or deviceId.",
     });
   }
-  return candidates.find((device) => device.booted) ?? candidates[0]!;
+  return choosePreferred(candidates);
 });
 
 /**
@@ -314,9 +341,10 @@ const handlers = {
           Object.entries(state.hostStatuses).filter(([id]) => !hostId || id === hostId),
         ),
         hosts: hostId ? state.hosts.filter((host) => host.id === hostId) : state.hosts,
-        devices: hostId
+        devices: (hostId
           ? state.devices.filter((device) => device.hostId === hostId)
-          : state.devices,
+          : state.devices
+        ).toSorted((a, b) => Number(b.booted) - Number(a.booted)),
         open,
       };
     }).pipe(Effect.mapError(toolError)),
@@ -338,7 +366,11 @@ const handlers = {
         });
       }
       const hostId = yield* resolveHostId(state.hosts, input.hostId);
-      const target = yield* pickDevice(state, { ...input, hostId });
+      const target = yield* pickDevice(state, {
+        ...input,
+        hostId,
+        threadId: scope.thread.threadId,
+      });
       // Resolve consent and agent connectivity before booting or registering a session.
       if (!(yield* devices.agentReadinessIfSupported(target.hostId))) {
         return yield* new DeviceToolUnavailableError({
