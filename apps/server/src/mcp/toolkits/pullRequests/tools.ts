@@ -878,7 +878,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
 
 const UpdatePullRequestTool = Tool.make("pull_request_update", {
   description:
-    "Edit a PR's title, body, labels or reviewers, close or reopen it, or set ready (false: draft).",
+    "Edit a PR's title, body, labels, assignees or reviewers, close or reopen it, or set ready (false: draft).",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     title: Schema.optional(TrimmedNonEmptyString),
@@ -887,6 +887,12 @@ const UpdatePullRequestTool = Tool.make("pull_request_update", {
     state: Schema.optional(Schema.Literals(["open", "closed"])),
     addLabels: Schema.optional(UpdateNames),
     removeLabels: Schema.optional(UpdateNames),
+    addAssignees: Schema.optional(
+      UpdateNames.annotate({ description: "Logins (or `@me` for the signed-in user)." }),
+    ),
+    removeAssignees: Schema.optional(
+      UpdateNames.annotate({ description: "Logins (or `@me` for the signed-in user)." }),
+    ),
     requestReviewers: Schema.optional(UpdateNames.annotate({ description: "Logins or org/team." })),
   }),
   success: Schema.Struct(PullRequestIdentity),

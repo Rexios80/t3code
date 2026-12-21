@@ -4,6 +4,8 @@ import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import {
   WorktreeMcpFailure,
   type WorktreeMcpContinuationStatus,
+  type WorktreeMcpExecInput,
+  type WorktreeMcpExecResult,
   type WorktreeMcpHandoffInput,
   type WorktreeMcpHandoffResult,
   type WorktreeMcpSetupScriptStatus,
@@ -17,9 +19,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -29,6 +33,14 @@ import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
+import {
+  extractGitSubcommand,
+  isMutatingGitStackSubcommand,
+  isMutatingGitSubcommand,
+  requiresPullRequestCapabilityForStack,
+  validateGitExecArgs,
+  validateGitStackArgs,
+} from "./worktreeGitExec.ts";
 
 export class WorktreeMcpService extends Context.Service<
   WorktreeMcpService,
@@ -47,6 +59,14 @@ export class WorktreeMcpService extends Context.Service<
         readonly workspaceRoot: string;
       },
     ) => Effect.Effect<VcsListRefsResult, GitCommandError | PlatformError.PlatformError>;
+    readonly gitExec: (
+      scope: McpInvocationScope,
+      input: WorktreeMcpExecInput,
+    ) => Effect.Effect<WorktreeMcpExecResult, WorktreeMcpFailure>;
+    readonly gitStack: (
+      scope: McpInvocationScope,
+      input: WorktreeMcpExecInput,
+    ) => Effect.Effect<WorktreeMcpExecResult, WorktreeMcpFailure>;
   }
 >()("t3/mcp/WorktreeMcpService") {}
 
@@ -70,6 +90,8 @@ const asOperationFailed = (prefix: string) =>
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const processRunner = yield* ProcessRunner.ProcessRunner;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -585,7 +607,235 @@ const make = Effect.gen(function* () {
     return yield* gitWorkflow.listRefs({ ...refs, cwd: workspaceRoot });
   });
 
-  return WorktreeMcpService.of({ handoff, status, listRefs });
+  const resolveCheckoutCwd = Effect.fn("WorktreeMcpService.resolveCheckoutCwd")(function* (
+    scope: McpThreadInvocationScope,
+    requestedCwd?: string | undefined,
+  ) {
+    const projection = yield* loadThread(scope);
+    const project = yield* loadProject(scope, projection.thread.projectId);
+    const { worktreePath } = projection.thread;
+    const baseCwd =
+      worktreePath !== null &&
+      (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)))
+        ? worktreePath
+        : project.workspaceRoot;
+    const resolvedBase = yield* fileSystem
+      .realPath(baseCwd)
+      .pipe(Effect.orElseSucceed(() => path.resolve(baseCwd)));
+    if (requestedCwd === undefined) return resolvedBase;
+    const candidateTarget = path.resolve(resolvedBase, requestedCwd);
+    const resolvedTarget = yield* fileSystem
+      .realPath(candidateTarget)
+      .pipe(
+        Effect.mapError(() =>
+          failure(
+            "invalid_request",
+            `Requested cwd '${requestedCwd}' does not exist inside this thread's checkout.`,
+          ),
+        ),
+      );
+    const relative = path.relative(resolvedBase, resolvedTarget);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      return yield* failure(
+        "invalid_request",
+        `Requested cwd '${requestedCwd}' is outside this thread's checkout ('${resolvedBase}').`,
+      );
+    }
+    return resolvedTarget;
+  });
+
+  const allowRepositoryHooks = Effect.fn("WorktreeMcpService.allowRepositoryHooks")(function* (
+    scope: McpThreadInvocationScope,
+  ) {
+    return yield* loadThread(scope).pipe(
+      Effect.map(
+        ({ thread }) =>
+          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+          "permitted",
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+  });
+
+  const buildSafeGitEnv = (
+    extra: Record<string, string>,
+    allowHooks: boolean,
+  ): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+    delete env.GIT_EXTERNAL_DIFF;
+    const existingCount = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10);
+    let count = Number.isFinite(existingCount) && existingCount > 0 ? existingCount : 0;
+    const appendConfig = (key: string, value: string) => {
+      env[`GIT_CONFIG_KEY_${count}`] = key;
+      env[`GIT_CONFIG_VALUE_${count}`] = value;
+      count++;
+    };
+    appendConfig("protocol.ext.allow", "never");
+    if (!allowHooks) {
+      appendConfig("core.hooksPath", "/dev/null");
+    }
+    env.GIT_CONFIG_COUNT = String(count);
+    return env;
+  };
+
+  const readGitOutputLines = (cwd: string, args: ReadonlyArray<string>) =>
+    processRunner
+      .run({
+        command: "git",
+        args,
+        cwd,
+        env: buildSafeGitEnv({ GIT_TERMINAL_PROMPT: "0" }, false),
+        timeout: "10 seconds",
+        timeoutBehavior: "timedOutResult",
+        maxOutputBytes: 64 * 1024,
+        outputMode: "truncate",
+      })
+      .pipe(
+        Effect.map((result) =>
+          result.code === 0 && !result.timedOut
+            ? result.stdout
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .filter((line) => line.length > 0)
+            : [],
+        ),
+        Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+      );
+
+  const readGitSafetyContext = Effect.fn("WorktreeMcpService.readGitSafetyContext")(function* (
+    cwd: string,
+  ) {
+    const [currentBranch, remotes, remoteHeads, upstreamLines] = yield* Effect.all([
+      gitWorkflow.currentBranch(cwd).pipe(Effect.orElseSucceed(() => null)),
+      readGitOutputLines(cwd, ["remote"]),
+      readGitOutputLines(cwd, ["for-each-ref", "--format=%(symref:short)", "refs/remotes/*/HEAD"]),
+      readGitOutputLines(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+    ]);
+    const configuredRemotes = new Set(remotes);
+    const stripRemotePrefix = (ref: string): string => {
+      const slash = ref.indexOf("/");
+      return slash > 0 && configuredRemotes.has(ref.slice(0, slash)) ? ref.slice(slash + 1) : ref;
+    };
+    const protectedBranches = new Set<string>(["main", "master"]);
+    for (const head of remoteHeads) {
+      const branch = stripRemotePrefix(head);
+      if (branch.length > 0) protectedBranches.add(branch);
+    }
+    const rawUpstream = upstreamLines[0];
+    const upstreamBranch = rawUpstream === undefined ? null : stripRemotePrefix(rawUpstream);
+    return {
+      currentBranch,
+      upstreamBranch,
+      configuredRemotes,
+      protectedBranches,
+    };
+  });
+
+  const runWorktreeCommand = Effect.fn("WorktreeMcpService.runWorktreeCommand")(function* (input: {
+    readonly command: string;
+    readonly args: ReadonlyArray<string>;
+    readonly cwd: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly timeoutMs: number;
+    readonly mutating: boolean;
+  }): Effect.fn.Return<WorktreeMcpExecResult, WorktreeMcpFailure> {
+    const result = yield* processRunner
+      .run({
+        command: input.command,
+        args: input.args,
+        cwd: input.cwd,
+        env: input.env,
+        timeout: `${input.timeoutMs} millis`,
+        timeoutBehavior: "timedOutResult",
+        maxOutputBytes: 512 * 1024,
+        outputMode: "truncate",
+      })
+      .pipe(asOperationFailed(`Failed running ${input.command}`));
+    if (input.mutating) {
+      yield* gitWorkflow.invalidateStatus(input.cwd);
+      yield* vcsStatusBroadcaster.refreshAfterCheckout(input.cwd).pipe(Effect.ignore);
+    }
+    return {
+      cwd: input.cwd,
+      exitCode: result.code === null ? null : Number(result.code),
+      timedOut: result.timedOut,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      stdoutTruncated: result.stdoutTruncated,
+      stderrTruncated: result.stderrTruncated,
+    };
+  });
+
+  const gitExec: WorktreeMcpService["Service"]["gitExec"] = Effect.fn("WorktreeMcpService.gitExec")(
+    function* (callerScope, input) {
+      yield* requireCapability(callerScope);
+      const scope = yield* requireThreadScope(callerScope);
+      const cwd = yield* resolveCheckoutCwd(scope, input.cwd);
+      const [safetyContext, allowHooks] = yield* Effect.all([
+        readGitSafetyContext(cwd),
+        allowRepositoryHooks(scope),
+      ]);
+      const invalid = validateGitExecArgs(input.args, safetyContext);
+      if (invalid !== undefined) {
+        return yield* failure("invalid_request", invalid);
+      }
+      const { subcommand } = extractGitSubcommand(input.args);
+      return yield* runWorktreeCommand({
+        command: "git",
+        args: input.args,
+        cwd,
+        env: buildSafeGitEnv(
+          {
+            GIT_TERMINAL_PROMPT: "0",
+            GIT_EDITOR: "true",
+          },
+          allowHooks,
+        ),
+        timeoutMs: input.timeoutMs ?? 120_000,
+        mutating: isMutatingGitSubcommand(subcommand),
+      });
+    },
+  );
+
+  const gitStack: WorktreeMcpService["Service"]["gitStack"] = Effect.fn(
+    "WorktreeMcpService.gitStack",
+  )(function* (callerScope, input) {
+    yield* requireCapability(callerScope);
+    const scope = yield* requireThreadScope(callerScope);
+    const invalid = validateGitStackArgs(input.args);
+    if (invalid !== undefined) {
+      return yield* failure("invalid_request", invalid);
+    }
+    if (
+      requiresPullRequestCapabilityForStack(input.args) &&
+      !callerScope.capabilities.has("pull-requests")
+    ) {
+      return yield* failure(
+        "capability_denied",
+        "This MCP credential does not grant pull-request capabilities required for remote `gh stack` mutations.",
+      );
+    }
+    const cwd = yield* resolveCheckoutCwd(scope, input.cwd);
+    const allowHooks = yield* allowRepositoryHooks(scope);
+    return yield* runWorktreeCommand({
+      command: "gh",
+      args: ["stack", ...input.args],
+      cwd,
+      env: buildSafeGitEnv(
+        {
+          GH_PROMPT_DISABLED: "1",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_EDITOR: "true",
+          NO_COLOR: "1",
+        },
+        allowHooks,
+      ),
+      timeoutMs: input.timeoutMs ?? 120_000,
+      mutating: isMutatingGitStackSubcommand(input.args),
+    });
+  });
+
+  return WorktreeMcpService.of({ handoff, status, listRefs, gitExec, gitStack });
 });
 
 export const layer: Layer.Layer<
@@ -593,6 +843,8 @@ export const layer: Layer.Layer<
   never,
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
+  | Path.Path
+  | ProcessRunner.ProcessRunner
   | ThreadManagementService.ThreadManagementService
   | ProjectService.ProjectService
   | ServerSettings.ServerSettingsService

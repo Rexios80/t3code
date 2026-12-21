@@ -1668,10 +1668,13 @@ const make = Effect.gen(function* () {
           input.state === undefined &&
           input.addLabels === undefined &&
           input.removeLabels === undefined &&
+          input.addAssignees === undefined &&
+          input.removeAssignees === undefined &&
           input.requestReviewers === undefined
         ) {
           return yield* new PullRequestNothingToDoError({
-            detail: "Pass title, body, ready, state, addLabels, removeLabels, or requestReviewers.",
+            detail:
+              "Pass title, body, ready, state, addLabels, removeLabels, addAssignees, removeAssignees, or requestReviewers.",
           });
         }
         const { target, ref } = yield* locate(input);
@@ -1691,6 +1694,16 @@ const make = Effect.gen(function* () {
           if (labels !== undefined) {
             yield* pullRequests
               .setLabels({ ...ref, labels, applied })
+              .pipe(Effect.mapError(forgeFailure));
+          }
+        }
+        for (const [assignees, applied] of [
+          [input.addAssignees, true],
+          [input.removeAssignees, false],
+        ] as const) {
+          if (assignees !== undefined) {
+            yield* pullRequests
+              .setAssignees({ ...ref, assignees, applied })
               .pipe(Effect.mapError(forgeFailure));
           }
         }

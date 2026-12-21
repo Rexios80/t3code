@@ -10,12 +10,16 @@ import {
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
 } from "@t3tools/contracts/device";
+import * as NodeOS from "node:os";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
+import { validateAgentDeviceExecArgs } from "../../../device/agentDeviceExec.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -287,6 +291,37 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
   return holders;
 });
 
+const resolveOpenSession = Effect.fn("handlers.resolveOpenSession")(function* (input: {
+  readonly threadId: ThreadId;
+  readonly hostId?: string | undefined;
+  readonly deviceId?: DeviceId | undefined;
+}) {
+  const devices = yield* DeviceService.DeviceService;
+  const hostId =
+    input.hostId === undefined
+      ? undefined
+      : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
+  const target =
+    input.deviceId === undefined
+      ? (yield* devices.sessionsForThread(input.threadId)).findLast(
+          (session) => hostId === undefined || session.hostId === hostId,
+        )
+      : Option.getOrUndefined(
+          yield* devices
+            .locateSession({ threadId: input.threadId, deviceId: input.deviceId, hostId })
+            .pipe(mapLocateErrors),
+        );
+  if (!target) {
+    return yield* new DeviceToolUnavailableError({
+      reason:
+        input.deviceId === undefined
+          ? "No device is open in this thread. Call device_open first."
+          : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
+    });
+  }
+  return target;
+});
+
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 
 const handlers = {
@@ -405,6 +440,7 @@ const handlers = {
                   : `Threads ${holders.join(", ")} also have this device open and may be driving it. If a command fails with DEVICE_IN_USE, open another device from device_list or wait for those threads.`,
               ]
             : []),
+          'Prefer calling the `device_exec` MCP tool (e.g. `args: ["open", "<bundle-or-package-id>", "--relaunch"]`, `args: ["snapshot", "-i"]`, or `args: ["batch", "--steps", "[...]", "--on-error", "stop"]`) instead of running the CLI in a shell; use `device_detail` and `device_action` for device settings and actions.',
           agentDeviceQuickStart(
             device,
             [],
@@ -423,33 +459,117 @@ const handlers = {
       };
     }).pipe(Effect.mapError(toolError)),
   ),
+  device_exec: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireDeviceAccess;
+      const validation = validateAgentDeviceExecArgs(input.args);
+      if (validation.error !== undefined) {
+        return yield* new DeviceToolUnavailableError({ reason: validation.error });
+      }
+      const fs = yield* FileSystem.FileSystem;
+      const pathService = yield* Path.Path;
+      const workspaceRoot = yield* threadWorkspaceRoot(scope.thread.threadId);
+      const resolvedWorkspace =
+        workspaceRoot === undefined
+          ? undefined
+          : yield* resolveExistingRealPath(fs, pathService, workspaceRoot);
+
+      let cwd = resolvedWorkspace;
+      if (input.cwd !== undefined) {
+        if (resolvedWorkspace === undefined) {
+          return yield* new DeviceToolUnavailableError({
+            reason: "Cannot set `cwd` on `device_exec` when this thread has no workspace.",
+          });
+        }
+        const candidateCwd = pathService.resolve(resolvedWorkspace, input.cwd);
+        const resolvedCwd = yield* fs.realPath(candidateCwd).pipe(Effect.option);
+        if (
+          Option.isNone(resolvedCwd) ||
+          !isPathWithinRoot(pathService, resolvedCwd.value, resolvedWorkspace)
+        ) {
+          return yield* new DeviceToolUnavailableError({
+            reason: `Requested cwd '${input.cwd}' must exist inside this thread's workspace.`,
+          });
+        }
+        cwd = resolvedCwd.value;
+      }
+
+      if (validation.hostPaths.length > 0) {
+        const tempRoots = [NodeOS.tmpdir(), "/tmp"];
+        const allowedRoots: Array<string> = [];
+        if (resolvedWorkspace !== undefined) allowedRoots.push(resolvedWorkspace);
+        for (const root of tempRoots) {
+          const resolved = yield* resolveExistingRealPath(fs, pathService, root);
+          if (!allowedRoots.includes(resolved)) allowedRoots.push(resolved);
+        }
+        const baseForRelative = cwd ?? resolvedWorkspace ?? NodeOS.tmpdir();
+        for (const rawPath of validation.hostPaths) {
+          const resolvedTarget = yield* resolveExistingRealPath(
+            fs,
+            pathService,
+            pathService.resolve(baseForRelative, rawPath),
+          );
+          if (!allowedRoots.some((root) => isPathWithinRoot(pathService, resolvedTarget, root))) {
+            return yield* new DeviceToolUnavailableError({
+              reason: `Host path '${rawPath}' must stay inside this thread's workspace or the system temp directory.`,
+            });
+          }
+        }
+      }
+
+      const devices = yield* DeviceService.DeviceService;
+      const target = yield* resolveOpenSession({
+        threadId: scope.thread.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
+      return yield* devices.agentExec({
+        threadId: scope.thread.threadId,
+        hostId: target.hostId,
+        deviceId: target.deviceId,
+        args: input.args,
+        ...(cwd === undefined ? {} : { cwd }),
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      });
+    }).pipe(Effect.mapError(toolError)),
+  ),
+  device_detail: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireDeviceAccess;
+      const devices = yield* DeviceService.DeviceService;
+      const target = yield* resolveOpenSession({
+        threadId: scope.thread.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
+      return yield* devices.detail({ hostId: target.hostId, deviceId: target.deviceId });
+    }).pipe(Effect.mapError(toolError)),
+  ),
+  device_action: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireDeviceAccess;
+      const devices = yield* DeviceService.DeviceService;
+      const target = yield* resolveOpenSession({
+        threadId: scope.thread.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
+      return yield* devices.action({
+        ...input,
+        hostId: target.hostId,
+        deviceId: target.deviceId,
+      });
+    }).pipe(Effect.mapError(toolError)),
+  ),
   device_screenshot: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
-      const threadId = scope.thread.threadId;
-      const hostId =
-        input.hostId === undefined
-          ? undefined
-          : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
-      const target =
-        input.deviceId === undefined
-          ? (yield* devices.sessionsForThread(threadId)).findLast(
-              (session) => hostId === undefined || session.hostId === hostId,
-            )
-          : Option.getOrUndefined(
-              yield* devices
-                .locateSession({ threadId, deviceId: input.deviceId, hostId })
-                .pipe(mapLocateErrors),
-            );
-      if (!target) {
-        return yield* new DeviceToolUnavailableError({
-          reason:
-            input.deviceId === undefined
-              ? "No device is open in this thread. Call device_open first."
-              : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
-        });
-      }
+      const target = yield* resolveOpenSession({
+        threadId: scope.thread.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
       const shot = yield* devices.screenshot(target);
       return {
         device: shot.device,
@@ -487,6 +607,32 @@ const handlers = {
     }).pipe(Effect.mapError(toolError)),
   ),
 } satisfies McpToolAccess.Handlers<typeof DeviceToolkit.tools>;
+
+function isPathWithinRoot(pathService: Path.Path, candidate: string, root: string): boolean {
+  const relative = pathService.relative(root, candidate);
+  return relative === "" || (!relative.startsWith("..") && !pathService.isAbsolute(relative));
+}
+
+const resolveExistingRealPath = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  pathService: Path.Path,
+  targetPath: string,
+) {
+  let cursor = pathService.resolve(targetPath);
+  const tail: Array<string> = [];
+  while (true) {
+    const resolved = yield* fs.realPath(cursor).pipe(Effect.option);
+    if (Option.isSome(resolved)) {
+      return tail.length === 0
+        ? resolved.value
+        : pathService.join(resolved.value, ...tail.toReversed());
+    }
+    const parent = pathService.dirname(cursor);
+    if (parent === cursor) return pathService.resolve(targetPath);
+    tail.push(pathService.basename(cursor));
+    cursor = parent;
+  }
+});
 
 function pngDimensions(png: Uint8Array): { width: number; height: number } {
   if (png.length < 24) return { width: 0, height: 0 };

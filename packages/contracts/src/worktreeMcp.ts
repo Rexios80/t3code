@@ -80,6 +80,35 @@ export const WorktreeMcpStatusResult = Schema.Struct({
 });
 export type WorktreeMcpStatusResult = typeof WorktreeMcpStatusResult.Type;
 
+export const WorktreeMcpExecInput = Schema.Struct({
+  args: Schema.Array(Schema.String).check(Schema.isMinLength(1)).annotate({
+    description: "Arguments passed directly to the command (no shell).",
+  }),
+  cwd: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "Working directory inside this thread's checkout. Defaults to the thread's worktree or project root.",
+    }),
+  ),
+  timeoutMs: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 300_000 })).annotate({
+      description: "Timeout in milliseconds (default 120000, max 300000).",
+    }),
+  ),
+});
+export type WorktreeMcpExecInput = typeof WorktreeMcpExecInput.Type;
+
+export const WorktreeMcpExecResult = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  exitCode: Schema.NullOr(Schema.Int),
+  timedOut: Schema.Boolean,
+  stdout: Schema.String,
+  stderr: Schema.String,
+  stdoutTruncated: Schema.Boolean,
+  stderrTruncated: Schema.Boolean,
+});
+export type WorktreeMcpExecResult = typeof WorktreeMcpExecResult.Type;
+
 export class WorktreeMcpFailure extends Schema.TaggedError<WorktreeMcpFailure>()(
   "WorktreeMcpFailure",
   {

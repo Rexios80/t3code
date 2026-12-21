@@ -293,6 +293,91 @@ const make = Effect.gen(function* () {
         return identityOf(target);
       }),
     ),
+    update_issue: McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        if (
+          input.labels !== undefined &&
+          (input.addLabels !== undefined || input.removeLabels !== undefined)
+        ) {
+          return yield* new IssueOperationError({
+            operation: "update",
+            detail: "Pass either `labels` or `addLabels`/`removeLabels`, not both.",
+          });
+        }
+        if (
+          input.assignees !== undefined &&
+          (input.addAssignees !== undefined || input.removeAssignees !== undefined)
+        ) {
+          return yield* new IssueOperationError({
+            operation: "update",
+            detail: "Pass either `assignees` or `addAssignees`/`removeAssignees`, not both.",
+          });
+        }
+        const target = yield* resolveTarget(input);
+        const ref = refOf(target);
+        const needsExisting =
+          input.addLabels !== undefined ||
+          input.removeLabels !== undefined ||
+          input.addAssignees !== undefined ||
+          input.removeAssignees !== undefined;
+        const current = needsExisting ? yield* readIssue(target) : undefined;
+
+        let labels = input.labels;
+        if (
+          current !== undefined &&
+          (input.addLabels !== undefined || input.removeLabels !== undefined)
+        ) {
+          const removeSet = new Set((input.removeLabels ?? []).map((name) => name.toLowerCase()));
+          const next = current.labels
+            .map((label) => label.name)
+            .filter((name) => !removeSet.has(name.toLowerCase()));
+          const seen = new Set(next.map((name) => name.toLowerCase()));
+          for (const added of input.addLabels ?? []) {
+            if (!seen.has(added.toLowerCase())) {
+              seen.add(added.toLowerCase());
+              next.push(added);
+            }
+          }
+          labels = next;
+        }
+
+        let assignees = input.assignees;
+        if (
+          current !== undefined &&
+          (input.addAssignees !== undefined || input.removeAssignees !== undefined)
+        ) {
+          const rawDelta = [...(input.addAssignees ?? []), ...(input.removeAssignees ?? [])];
+          const viewer = rawDelta.some((login) => login.trim().toLowerCase() === "@me")
+            ? yield* issues.viewerLogin(ref)
+            : undefined;
+          const resolveLogin = (login: string) =>
+            login.trim().toLowerCase() === "@me" && viewer !== undefined ? viewer : login.trim();
+          const removeSet = new Set(
+            (input.removeAssignees ?? []).map((login) => resolveLogin(login).toLowerCase()),
+          );
+          const next = current.assignees
+            .map((actor) => actor.login)
+            .filter((login) => !removeSet.has(login.toLowerCase()));
+          const seen = new Set(next.map((login) => login.toLowerCase()));
+          for (const added of (input.addAssignees ?? []).map(resolveLogin)) {
+            if (!seen.has(added.toLowerCase())) {
+              seen.add(added.toLowerCase());
+              next.push(added);
+            }
+          }
+          assignees = next;
+        }
+
+        yield* issues.update({
+          ...ref,
+          ...(input.title === undefined ? {} : { title: input.title }),
+          ...(input.body === undefined ? {} : { body: input.body }),
+          ...(labels === undefined ? {} : { labels }),
+          ...(assignees === undefined ? {} : { assignees }),
+        });
+        return identityOf(target);
+      }),
+    ),
     link_issue: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(input.threadId);
