@@ -265,11 +265,11 @@ jobs:
           )"
 
             local existing_issue
-            existing_issue="$(gh issue list --repo "$GITHUB_REPOSITORY" --label fork-sync --state open --limit 1 --json number --jq '.[0].number // empty')"
+            existing_issue="$(gh issue list --repo "$GITHUB_REPOSITORY" --label fork-sync --state open --limit 1 --json number --jq '.[0].number // empty' || true)"
             if [[ -n "$existing_issue" ]]; then
-              gh issue edit "$existing_issue" --repo "$GITHUB_REPOSITORY" --title "$issue_title" --body "$issue_body"
+              gh issue edit "$existing_issue" --repo "$GITHUB_REPOSITORY" --title "$issue_title" --body "$issue_body" || true
             else
-              gh issue create --repo "$GITHUB_REPOSITORY" --label fork-sync --title "$issue_title" --body "$issue_body"
+              gh issue create --repo "$GITHUB_REPOSITORY" --label fork-sync --title "$issue_title" --body "$issue_body" || true
             fi
           }
 
@@ -683,8 +683,9 @@ jobs:
         run: |
           set -euo pipefail
           release_url="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')"
-          for issue_num in $(gh issue list --repo "$GITHUB_REPOSITORY" --label fork-sync --state open --json number --jq '.[].number'); do
+          open_issues="$(gh issue list --repo "$GITHUB_REPOSITORY" --label fork-sync --state open --json number --jq '.[].number' || true)"
+          for issue_num in $open_issues; do
             gh issue close "$issue_num" \
               --repo "$GITHUB_REPOSITORY" \
-              --comment "Resolved automatically by successful unofficial nightly release ${TAG}: ${release_url}"
+              --comment "Resolved automatically by successful unofficial nightly release ${TAG}: ${release_url}" || true
           done

@@ -1,8 +1,8 @@
 diff --git a/apps/desktop/src/app/DesktopEnvironment.ts b/apps/desktop/src/app/DesktopEnvironment.ts
-index ea6ca8851c..9f07935974 100644
+index abe35a2491..90e6f74d00 100644
 --- a/apps/desktop/src/app/DesktopEnvironment.ts
 +++ b/apps/desktop/src/app/DesktopEnvironment.ts
-@@ -88,7 +88,7 @@ export class DesktopEnvironment extends Context.Service<
+@@ -89,7 +89,7 @@ export class DesktopEnvironment extends Context.Service<
    }
  >()("@t3tools/desktop/app/DesktopEnvironment") {}
  
@@ -11,24 +11,11 @@ index ea6ca8851c..9f07935974 100644
  
  function resolveDesktopAppStageLabel(input: {
    readonly isDevelopment: boolean;
-diff --git a/apps/server/src/cloud/cliAuthHtml.ts b/apps/server/src/cloud/cliAuthHtml.ts
-index 69d3b471ae..b82b24d9f4 100644
---- a/apps/server/src/cloud/cliAuthHtml.ts
-+++ b/apps/server/src/cloud/cliAuthHtml.ts
-@@ -7,9 +7,9 @@ function resolveLoopbackAuthorizationStage(): LoopbackAuthorizationStage {
- }
- 
- const stageBrands = {
--  dev: "T3 Code (Dev)",
--  nightly: "T3 Code (Nightly)",
--  latest: "T3 Code",
-+  dev: "R5 Code (Dev)",
-+  nightly: "R5 Code (Nightly)",
-+  latest: "R5 Code",
- } as const satisfies Record<LoopbackAuthorizationStage, string>;
- 
- export function renderLoopbackAuthorizationCompleteHtml(
-@@ -79,8 +79,9 @@ export function renderLoopbackAuthorizationCompleteHtml(
+diff --git a/apps/server/src/cloud/cliAuth.raw.html b/apps/server/src/cloud/cliAuth.raw.html
+index c920ae971c..1987d75daf 100644
+--- a/apps/server/src/cloud/cliAuth.raw.html
++++ b/apps/server/src/cloud/cliAuth.raw.html
+@@ -65,8 +65,9 @@
        }
        .stage-nightly {
          background:
@@ -40,6 +27,23 @@ index 69d3b471ae..b82b24d9f4 100644
        }
        .stage-nightly::before {
          content: "";
+diff --git a/apps/server/src/cloud/cliAuthHtml.ts b/apps/server/src/cloud/cliAuthHtml.ts
+index 576883efb3..cb3e744135 100644
+--- a/apps/server/src/cloud/cliAuthHtml.ts
++++ b/apps/server/src/cloud/cliAuthHtml.ts
+@@ -11,9 +11,9 @@ function resolveLoopbackAuthorizationStage(): LoopbackAuthorizationStage {
+ const template = rawAsset("cloud/cliAuth.raw.html");
+ 
+ const stageBrands = {
+-  dev: "T3 Code (Dev)",
+-  nightly: "T3 Code (Nightly)",
+-  latest: "T3 Code",
++  dev: "R5 Code (Dev)",
++  nightly: "R5 Code (Nightly)",
++  latest: "R5 Code",
+ } as const satisfies Record<LoopbackAuthorizationStage, string>;
+ 
+ export function renderLoopbackAuthorizationCompleteHtml(
 diff --git a/apps/web/index.html b/apps/web/index.html
 index 2326e0f1f3..b6992f3c66 100644
 --- a/apps/web/index.html
@@ -98,10 +102,10 @@ index bf5b76f0dd..b85f2debbf 100644
    injectedDesktopAppBranding?.stageLabel ??
    resolveWebAppStageLabel({
 diff --git a/apps/web/src/components/SidebarStageBackdrop.tsx b/apps/web/src/components/SidebarStageBackdrop.tsx
-index 8f77de8e0e..fb11d5ac8e 100644
+index 0228ca7871..34375027e9 100644
 --- a/apps/web/src/components/SidebarStageBackdrop.tsx
 +++ b/apps/web/src/components/SidebarStageBackdrop.tsx
-@@ -104,11 +104,16 @@ const NIGHTLY_SPARKLES: ReadonlyArray<{ x: number; y: number }> = [
+@@ -106,11 +106,16 @@ const NIGHTLY_SPARKLES: ReadonlyArray<{ x: number; y: number }> = [
  function NightlySkyArt({ compact = false }: { compact?: boolean }) {
    const idPrefix = useId().replaceAll(":", "");
    const skyId = `${idPrefix}-stage-night-sky`;
@@ -120,7 +124,7 @@ index 8f77de8e0e..fb11d5ac8e 100644
  
    return (
      <svg
-@@ -134,14 +139,14 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
+@@ -136,14 +141,14 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
            <stop offset="1" style={{ stopColor: "var(--stage-night-top)" }} />
          </linearGradient>
          <radialGradient
@@ -138,7 +142,7 @@ index 8f77de8e0e..fb11d5ac8e 100644
            <stop
              offset="0.5"
              style={{ stopColor: "var(--stage-night-glow-secondary)" }}
-@@ -149,17 +154,78 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
+@@ -151,17 +156,78 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
            />
            <stop offset="1" style={{ stopColor: "var(--stage-night-bottom)" }} stopOpacity="0" />
          </radialGradient>
@@ -224,7 +228,7 @@ index 8f77de8e0e..fb11d5ac8e 100644
          </filter>
          <pattern id={starsId} width="288" height="96" patternUnits="userSpaceOnUse">
            <g style={{ fill: "var(--stage-night-line)" }}>
-@@ -188,27 +254,56 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
+@@ -190,27 +256,56 @@ function NightlySkyArt({ compact = false }: { compact?: boolean }) {
            </g>
          </pattern>
          <pattern id={glowsId} width="640" height="96" patternUnits="userSpaceOnUse">
@@ -313,10 +317,10 @@ index d0882a5dd6..61519f36be 100644
        />
      </svg>
 diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-index 83285b43c8..59b39b9c6d 100644
+index 16b27a21a3..c8b44781dd 100644
 --- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
 +++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-@@ -53,7 +53,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+@@ -51,7 +51,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
    return (
      <>
        <div className="relative min-w-0 px-1 py-0.5">
@@ -337,11 +341,11 @@ index 83285b43c8..59b39b9c6d 100644
        <AssistantCitationSource
          messageId={MessageId.make(row.id)}
 diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
-index 28c7d064bf..b828043393 100644
+index a98b2330dc..7f6ebd42a7 100644
 --- a/apps/web/src/components/sidebar/SidebarChrome.tsx
 +++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
-@@ -175,7 +175,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
-   const gt = useGT();
+@@ -177,7 +177,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+   const router = useRouter();
    return (
      <Link
 -      aria-label={gt`T3 Code home`}
@@ -349,7 +353,7 @@ index 28c7d064bf..b828043393 100644
        className={cn(
          "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
          onBackdrop ? "text-white" : "text-foreground",
-@@ -190,7 +190,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+@@ -198,7 +198,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
  function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
    return (
      <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
@@ -398,10 +402,10 @@ index 987c4c09a9..b2fa733454 100644
            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
            <span className="text-lg font-medium tracking-tight">Code</span>
 diff --git a/apps/web/src/index.css b/apps/web/src/index.css
-index e0ca98ea70..a07c9e03df 100644
+index ef4e76fd53..7cc7c61a81 100644
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -785,19 +785,19 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
+@@ -803,19 +803,19 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
      --stage-art-celeste-secondary: oklch(0.827395 0.126071 211.26);
      --stage-art-violet-highlight: oklch(0.895381 0.053248 286.447);
      --stage-art-grid-line: oklch(0.966822 0.01757 239.99);
@@ -432,10 +436,10 @@ index e0ca98ea70..a07c9e03df 100644
      @variant dark {
        --stage-art-top: oklch(0.581473 0.149124 256.9);
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
-index 92164f0f8b..85002f0452 100644
+index 04c47e1b22..c63610ef7c 100644
 --- a/apps/web/vite.config.ts
 +++ b/apps/web/vite.config.ts
-@@ -382,7 +382,7 @@ function bootstrapTitlePlugin(): Plugin {
+@@ -394,7 +394,7 @@ function bootstrapTitlePlugin(): Plugin {
          hostedAppChannel: configuredHostedAppChannel,
          development,
        });
