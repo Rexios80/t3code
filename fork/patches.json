@@ -11,11 +11,6 @@
       "pr": 57970
     },
     {
-      "branch": "t3/stable-agent-device-wrapper-path",
-      "description": "Stable agent-device wrapper path in device_open",
-      "pr": 57967
-    },
-    {
       "branch": "t3/add-environment-sleep-button",
       "description": "Button to put an environment to sleep"
     },
@@ -26,6 +21,14 @@
     {
       "branch": "t3/speed-up-agent-device",
       "description": "MCP tools for agent-device, worktree git/stack, PR assignees, and issue updates"
+    },
+    {
+      "branch": "t3/global-agents-md-fallback",
+      "description": "Inject ~/.agents/AGENTS.md for Cursor provider"
+    },
+    {
+      "branch": "t3/device-open-prefer-booted",
+      "description": "Prefer already-booted simulators in device_open and auto-shutdown idle virtual devices"
     }
   ]
 }
