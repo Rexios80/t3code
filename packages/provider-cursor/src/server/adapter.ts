@@ -952,6 +952,7 @@ interface ActiveCursorTurn {
   readonly prompt: string | undefined;
   readonly message: string | SDKUserMessage;
   readonly runtimeInstructions: string | undefined;
+  readonly globalInstructions: string | undefined;
   compacted: boolean;
   interrupted: boolean;
   finalized: boolean;
@@ -966,6 +967,35 @@ type CursorTurnUsage = NonNullable<Extract<InteractionUpdate, { type: "turn-ende
 
 const CURSOR_BACKGROUND_WAIT_INSTRUCTIONS =
   'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId or pid>"]` (as strings) before you end your turn. It returns at once, and T3 wakes you when the shell exits. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.';
+
+const GLOBAL_AGENTS_MD_MAX_BYTES = 32 * 1024;
+
+const readCursorGlobalAgentInstructions = Effect.fn("CursorAdapter.readGlobalAgentInstructions")(
+  function* (
+    fileSystem: FileSystem.FileSystem,
+    path: Path.Path,
+    environment: NodeJS.ProcessEnv,
+    homeDirectory: string,
+  ) {
+    const userHome = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homeDirectory;
+    if (!userHome) return undefined;
+    const instructionsPath = path.join(userHome, ".agents", "AGENTS.md");
+    const info = yield* fileSystem.stat(instructionsPath);
+    if (info.type !== "File" || Number(info.size) <= 0) return undefined;
+    const chunks = yield* Stream.runCollect(
+      fileSystem.stream(instructionsPath, { bytesToRead: GLOBAL_AGENTS_MD_MAX_BYTES + 1 }),
+    );
+    const bytes = Buffer.concat(chunks);
+    const content = (
+      bytes.length > GLOBAL_AGENTS_MD_MAX_BYTES
+        ? new TextDecoder().decode(bytes.subarray(0, GLOBAL_AGENTS_MD_MAX_BYTES), { stream: true })
+        : new TextDecoder().decode(bytes)
+    ).trim();
+    if (content.length === 0) return undefined;
+    return `<user_global_instructions source="~/.agents/AGENTS.md">\n${content}\n</user_global_instructions>`;
+  },
+  Effect.orElseSucceed(() => undefined),
+);
 
 const BACKGROUND_SHELL_DETAIL_COMMAND_MAX_LENGTH = 200;
 
@@ -1024,6 +1054,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
   const platform = yield* HostProcess.Platform;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
@@ -1060,6 +1091,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly browser: boolean;
           readonly backgroundWait: boolean;
           readonly runtime: string | undefined;
+          readonly globalInstructions: string | undefined;
         } | null>(null);
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
         const blockedMcpServers = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -1070,6 +1102,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly text: string;
           readonly message: string | SDKUserMessage;
           readonly runtimeInstructions: string | undefined;
+          readonly globalInstructions: string | undefined;
         } | null>(null);
         // A native resume's own run may stop before it checkpoints; the request is still in history.
         const resumedAgent = yield* Ref.make<string | null>(null);
@@ -2554,10 +2587,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   browser: false,
                   backgroundWait: false,
                   runtime: undefined,
+                  globalInstructions: undefined,
                 });
                 yield* Ref.update(interruptedPrompt, (current) =>
                   current?.agent === context.run.agentId
-                    ? { ...current, runtimeInstructions: undefined }
+                    ? { ...current, runtimeInstructions: undefined, globalInstructions: undefined }
                     : current,
                 );
               }
@@ -2757,14 +2791,24 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   ...(promptDropped ? { promptDropped: true as const } : {}),
                 },
           );
-          if (input.context.runtimeInstructions !== undefined) {
-            const deliveredRuntime =
-              input.status === "completed" && !input.context.compacted
-                ? input.context.runtimeInstructions
-                : undefined;
+          if (
+            input.context.runtimeInstructions !== undefined ||
+            input.context.globalInstructions !== undefined
+          ) {
+            const kept = input.status === "completed" && !input.context.compacted;
             yield* Ref.update(told, (current) =>
               current?.agent === input.context.run.agentId
-                ? { ...current, runtime: deliveredRuntime }
+                ? {
+                    ...current,
+                    ...(input.context.runtimeInstructions === undefined
+                      ? {}
+                      : { runtime: kept ? input.context.runtimeInstructions : undefined }),
+                    ...(input.context.globalInstructions === undefined
+                      ? {}
+                      : {
+                          globalInstructions: kept ? input.context.globalInstructions : undefined,
+                        }),
+                  }
                 : current,
             );
           }
@@ -2777,6 +2821,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               runtimeInstructions: input.context.compacted
                 ? undefined
                 : input.context.runtimeInstructions,
+              globalInstructions: input.context.compacted
+                ? undefined
+                : input.context.globalInstructions,
             });
           }
           yield* Ref.update(activeTurn, (current) =>
@@ -2961,12 +3008,18 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             readonly browser: boolean;
             readonly backgroundWait: boolean;
             readonly runtime: string | undefined;
+            readonly globalInstructions: string | undefined;
           },
           interrupted: string | undefined,
         ) {
           const rawText = turnInput.message.text;
           if (rawText.trim() === "/compress" && turnInput.message.attachments.length === 0) {
-            return { message: "/compress", prompt: undefined, runtimeInstructions: undefined };
+            return {
+              message: "/compress",
+              prompt: undefined,
+              runtimeInstructions: undefined,
+              globalInstructions: undefined,
+            };
           }
           const newText = t3OrchestrationPrompt({
             prompt: yield* providerMessageTextWithAttachmentPaths({
@@ -3026,6 +3079,14 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               detail: "Grok Build turn requires non-empty text or attachments.",
             });
           }
+          const globalInstructions = yield* readCursorGlobalAgentInstructions(
+            fileSystem,
+            path,
+            adapterOptions.environment,
+            homeDirectory,
+          );
+          const sendGlobalInstructions =
+            globalInstructions !== undefined && delivered.globalInstructions !== globalInstructions;
           const runtimeInstructions = buildRuntimeInstructions({
             agentFeedback: mcpServers === undefined ? "off" : (turnInput.agentFeedback ?? "off"),
             harness: "Cursor",
@@ -3037,15 +3098,16 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           });
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
-          const text = sendRuntimeInstructions
-            ? userText.length === 0
-              ? runtimeInstructions
-              : `${userText}\n\n${runtimeInstructions}`
-            : userText;
+          const text = [
+            ...(sendGlobalInstructions ? [globalInstructions] : []),
+            ...(userText.length === 0 ? [] : [userText]),
+            ...(sendRuntimeInstructions ? [runtimeInstructions] : []),
+          ].join("\n\n");
           return {
             message: images.length === 0 ? text : ({ text, images } satisfies SDKUserMessage),
             prompt: userText,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
+            globalInstructions: sendGlobalInstructions ? globalInstructions : undefined,
           };
         });
 
@@ -3081,6 +3143,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     browser: false,
                     backgroundWait: false,
                     runtime: undefined,
+                    globalInstructions: undefined,
                   };
             const interrupted = yield* Ref.get(interruptedPrompt);
             const runCheckpointed = (runId?: string) =>
@@ -3121,7 +3184,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               const hasBrowserTools =
                 mcpServers !== undefined && mcpSession?.capabilities?.has("preview") === true;
               // A replay resends the stopped request as written, T3 instructions included.
-              const { message, prompt, runtimeInstructions } =
+              const { message, prompt, runtimeInstructions, globalInstructions } =
                 resume === "native"
                   ? {
                       message: "",
@@ -3130,12 +3193,17 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                         interrupted?.agent === agent.nativeThreadId
                           ? interrupted.runtimeInstructions
                           : undefined,
+                      globalInstructions:
+                        interrupted?.agent === agent.nativeThreadId
+                          ? interrupted.globalInstructions
+                          : undefined,
                     }
                   : resume === "replay"
                     ? {
                         message: dropped!.message,
                         prompt: dropped!.text,
                         runtimeInstructions: dropped!.runtimeInstructions,
+                        globalInstructions: dropped!.globalInstructions,
                       }
                     : yield* resolveUserMessage(
                         turnInput,
@@ -3189,6 +3257,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 message,
                 prompt,
                 runtimeInstructions,
+                globalInstructions,
                 compacted,
               };
             });
@@ -3203,6 +3272,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               message,
               prompt,
               runtimeInstructions,
+              globalInstructions,
               compacted,
             } = yield* sendWithout(skipped).pipe(
               Effect.catch((error) => {
@@ -3243,6 +3313,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
                 runtime: compacted ? undefined : delivered.runtime,
+                globalInstructions: compacted ? undefined : delivered.globalInstructions,
               });
             }
             if (!compacted && resume !== "native") {
@@ -3278,6 +3349,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               prompt,
               message,
               runtimeInstructions,
+              globalInstructions,
               compacted,
               interrupted: false,
               finalized: false,
@@ -3799,6 +3871,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     browser: false,
                     backgroundWait: false,
                     runtime: undefined,
+                    globalInstructions: undefined,
                   }),
                   Ref.set(interruptedPrompt, null),
                   Ref.set(resumedAgent, null),
