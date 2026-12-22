@@ -29,6 +29,10 @@
     {
       "branch": "t3/device-open-prefer-booted",
       "description": "Prefer already-booted simulators in device_open and auto-shutdown idle virtual devices"
+    },
+    {
+      "branch": "t3/fix-acp-push-hook-approval",
+      "description": "Surface push-hook approval prompts directly in T3 Code UI for ACP providers"
     }
   ]
 }
