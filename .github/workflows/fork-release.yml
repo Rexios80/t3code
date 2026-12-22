@@ -226,51 +226,246 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
           RUN_STARTED_AT: ${{ github.run_started_at }}
           RUN_NUMBER: ${{ github.run_number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          T3_FORK_SYNC_WEBHOOK_URL: ${{ secrets.T3_FORK_SYNC_WEBHOOK_URL }}
+          T3_FORK_SYNC_WEBHOOK_SECRET: ${{ secrets.T3_FORK_SYNC_WEBHOOK_SECRET }}
         run: |
           set -euo pipefail
 
           state_file="$RUNNER_TEMP/patches-state.json"
+          conflicts_file="$RUNNER_TEMP/conflicts.json"
+          printf '[]\n' > "$conflicts_file"
           upstream_repo="$(jq -r '.upstreamRepo' "$state_file")"
           upstream_tag="$(jq -r '.upstreamTag' "$state_file")"
           upstream_sha="$(jq -r '.upstreamSha' "$state_file")"
           fingerprint="$(jq -r '.fingerprint' "$state_file")"
 
-          report_sync_conflict() {
+          record_sync_conflict() {
             local failing_patch="$1"
-            local detail="$2"
+            local kind="$2"
+            local detail="$3"
             local status_out
             status_out="$(git -C "$work" status --short || true)"
+            local files_json
+            files_json="$(git -C "$work" diff --name-only --diff-filter=U | jq -R . | jq -s .)"
 
-            if ! gh label list --repo "$GITHUB_REPOSITORY" --search fork-sync --json name -q '.[] | select(.name=="fork-sync") | .name' | grep -qx "fork-sync"; then
-              gh label create fork-sync --repo "$GITHUB_REPOSITORY" --color D93F0B --description "Automated fork patch rebase conflict"
-            fi
+            echo "::error::Conflict while applying ${failing_patch}: ${detail}"
+            jq \
+              --arg target "$failing_patch" \
+              --arg kind "$kind" \
+              --arg detail "$detail" \
+              --arg status "$status_out" \
+              --argjson files "$files_json" \
+              '. + [{target: $target, kind: $kind, detail: $detail, files: $files, status: $status}]' \
+              "$conflicts_file" > "${conflicts_file}.tmp"
+            mv "${conflicts_file}.tmp" "$conflicts_file"
+          }
 
-            local issue_title="Fork nightly sync conflict on ${upstream_tag}"
-            local issue_body
-            issue_body="$(cat <<EOF
-          Automated fork release preparation failed to apply patches onto upstream nightly \`${upstream_tag}\` (\`${upstream_sha}\`).
+          rollback_worktree() {
+            local rev="$1"
+            git -C "$work" cherry-pick --abort 2>/dev/null || true
+            git -C "$work" reset --hard "$rev"
+            git -C "$work" clean -fd
+          }
 
-          - **Conflicting patch:** \`${failing_patch}\`
-          - **Detail:** ${detail}
-          - **Workflow run:** ${RUN_URL}
+          report_sync_conflicts() {
+            node - "$state_file" "$conflicts_file" <<'EOF'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const { execFileSync } = require("node:child_process");
 
-          ### Working tree status
-          \`\`\`
-          ${status_out:-<clean>}
-          \`\`\`
+          const [statePath, conflictsPath] = process.argv.slice(2);
+          const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+          const conflicts = JSON.parse(fs.readFileSync(conflictsPath, "utf8"));
+          const repo = process.env.GITHUB_REPOSITORY;
+          const runUrl = process.env.RUN_URL;
+          const runId = process.env.RUN_ID || "";
+          const eventName = process.env.EVENT_NAME || "";
+
+          const runGh = (args) => {
+            try {
+              return execFileSync("gh", args, { encoding: "utf8" }).trim();
+            } catch (error) {
+              console.warn(`gh ${args[0]} ${args[1] ?? ""} failed: ${error.message}`);
+              return "";
+            }
+          };
+
+          const existingLabel = runGh([
+            "label",
+            "list",
+            "--repo",
+            repo,
+            "--search",
+            "fork-sync",
+            "--json",
+            "name",
+            "-q",
+            '.[] | select(.name=="fork-sync") | .name',
+          ]);
+          if (existingLabel !== "fork-sync") {
+            runGh([
+              "label",
+              "create",
+              "fork-sync",
+              "--repo",
+              repo,
+              "--color",
+              "D93F0B",
+              "--description",
+              "Automated fork patch rebase conflict",
+            ]);
+          }
+
+          const issueTitle = `Fork nightly sync conflict on ${state.upstreamTag}`;
+          const conflictSections = conflicts
+            .map((conflict) => {
+              const filesLine =
+                conflict.files.length > 0
+                  ? `- **Conflicted files:** ${conflict.files.map((f) => `\`${f}\``).join(", ")}`
+                  : "- **Conflicted files:** none reported";
+              return [
+                `### \`${conflict.target}\` (${conflict.kind})`,
+                `- **Detail:** ${conflict.detail}`,
+                filesLine,
+                "",
+                "<details><summary>Working tree status</summary>",
+                "",
+                "```",
+                conflict.status || "<clean>",
+                "```",
+                "</details>",
+              ].join("\n");
+            })
+            .join("\n\n");
+
+          const issueBody = [
+            `Automated fork release preparation failed to apply ${conflicts.length} patch(es) onto upstream nightly \`${state.upstreamTag}\` (\`${state.upstreamSha}\`).`,
+            "",
+            `- **Conflicting patches:** ${conflicts.map((c) => `\`${c.target}\``).join(", ")}`,
+            `- **Workflow run:** ${runUrl}`,
+            "",
+            conflictSections,
+            "",
+          ].join("\n");
+
+          let issueNumber = null;
+          let issueUrl = null;
+          const existingIssueRaw = runGh([
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--label",
+            "fork-sync",
+            "--state",
+            "open",
+            "--limit",
+            "1",
+            "--json",
+            "number,url",
+          ]);
+          if (existingIssueRaw) {
+            const parsed = JSON.parse(existingIssueRaw);
+            if (parsed[0]) {
+              issueNumber = parsed[0].number;
+              issueUrl = parsed[0].url;
+            }
+          }
+
+          if (issueNumber !== null) {
+            runGh([
+              "issue",
+              "edit",
+              String(issueNumber),
+              "--repo",
+              repo,
+              "--title",
+              issueTitle,
+              "--body",
+              issueBody,
+            ]);
+          } else {
+            const createdUrl = runGh([
+              "issue",
+              "create",
+              "--repo",
+              repo,
+              "--label",
+              "fork-sync",
+              "--title",
+              issueTitle,
+              "--body",
+              issueBody,
+            ]);
+            if (createdUrl) {
+              issueUrl = createdUrl;
+              const match = /\/issues\/(\d+)$/.exec(createdUrl);
+              if (match) issueNumber = Number(match[1]);
+            }
+          }
+
+          if (issueUrl) {
+            console.log(`Reported fork-sync conflict issue: ${issueUrl}`);
+          }
+
+          async function notifyWebhook() {
+            const webhookUrl = (process.env.T3_FORK_SYNC_WEBHOOK_URL || "").trim();
+            if (!webhookUrl) {
+              console.log("T3_FORK_SYNC_WEBHOOK_URL is not configured; skipping webhook notification.");
+              return;
+            }
+
+            const payload = {
+              event: "fork_sync_conflict",
+              repository: repo,
+              upstreamRepo: state.upstreamRepo,
+              upstreamTag: state.upstreamTag,
+              upstreamSha: state.upstreamSha,
+              fingerprint: state.fingerprint,
+              dedupeKey: eventName === "workflow_dispatch" && runId ? `${state.fingerprint}:${runId}` : state.fingerprint,
+              runId,
+              runUrl,
+              issueNumber,
+              issueUrl,
+              conflictingTargets: conflicts.map((c) => c.target).join(", "),
+              conflicts,
+            };
+
+            const body = JSON.stringify(payload);
+            const headers = { "content-type": "application/json" };
+            const secret = (process.env.T3_FORK_SYNC_WEBHOOK_SECRET || "").trim();
+            if (secret) {
+              const digest = crypto.createHmac("sha256", secret).update(body, "utf8").digest("hex");
+              headers["x-t3-signature-256"] = `sha256=${digest}`;
+            }
+
+            try {
+              const res = await fetch(webhookUrl, {
+                method: "POST",
+                headers,
+                body,
+                signal: AbortSignal.timeout(30_000),
+              });
+              const text = await res.text();
+              if (!res.ok) {
+                console.warn(`T3 conflict webhook returned HTTP ${res.status}: ${text.slice(0, 300)}`);
+              } else {
+                console.log(`Dispatched T3 conflict webhook (HTTP ${res.status}): ${text.slice(0, 300)}`);
+              }
+            } catch (error) {
+              console.warn(`Failed to dispatch T3 conflict webhook: ${error.message}`);
+            }
+          }
+
+          notifyWebhook().catch((error) => {
+            console.warn(`Unexpected error dispatching T3 conflict webhook: ${error.message}`);
+          });
           EOF
-          )"
-
-            local existing_issue
-            existing_issue="$(gh issue list --repo "$GITHUB_REPOSITORY" --label fork-sync --state open --limit 1 --json number --jq '.[0].number // empty' || true)"
-            if [[ -n "$existing_issue" ]]; then
-              gh issue edit "$existing_issue" --repo "$GITHUB_REPOSITORY" --title "$issue_title" --body "$issue_body" || true
-            else
-              gh issue create --repo "$GITHUB_REPOSITORY" --label fork-sync --title "$issue_title" --body "$issue_body" || true
-            fi
           }
 
           work="$RUNNER_TEMP/fork-work"
@@ -291,7 +486,7 @@ jobs:
             for branch in "${active_branches[@]}"; do
               fetch_specs+=("+refs/heads/${branch}:refs/remotes/origin/${branch}")
             done
-            git -C "$work" fetch --filter=blob:none --no-tags origin "${fetch_specs[@]}"
+            git -C "$work" fetch --no-tags origin "${fetch_specs[@]}"
           fi
 
           git -C "$work" -c advice.detachedHead=false checkout --detach "$upstream_sha"
@@ -306,6 +501,7 @@ jobs:
 
             branch_start="$(git -C "$work" rev-parse HEAD)"
             branch_applied=true
+            failed_detail=""
             for commit in "${commits[@]}"; do
               if git -C "$work" cherry-pick --empty=drop "$commit"; then
                 continue
@@ -327,8 +523,9 @@ jobs:
                 echo "::warning::Resolving test/eval-only conflict in ${branch} (${commit:0:12}) with -X theirs because branch base (${base:0:12}) is ahead of upstream nightly (${upstream_tag}): ${conflicted_files[*]}"
                 git -C "$work" cherry-pick --abort || true
                 if ! git -C "$work" cherry-pick --empty=drop -X theirs "$commit"; then
-                  report_sync_conflict "$branch" "Failed cherry-picking ${commit} (${base}..origin/${branch}) even with -X theirs onto ${upstream_tag}."
-                  exit 1
+                  branch_applied=false
+                  failed_detail="Failed cherry-picking ${commit} (${base}..origin/${branch}) even with -X theirs onto ${upstream_tag}."
+                  break
                 fi
               else
                 branch_applied=false
@@ -337,43 +534,43 @@ jobs:
             done
 
             if [[ "$branch_applied" != "true" ]]; then
-              if [[ -n "$(git -C "$work" rev-list --merges "${base}..refs/remotes/origin/${branch}")" ]]; then
+              if [[ -z "$failed_detail" && -n "$(git -C "$work" rev-list --merges "${base}..refs/remotes/origin/${branch}")" ]]; then
                 echo "Cherry-pick hit conflict in branch with merge commits (${branch}); retrying via resolved branch diff."
-                git -C "$work" cherry-pick --abort || true
-                git -C "$work" reset --hard "$branch_start"
+                rollback_worktree "$branch_start"
                 if ! (git -C "$work" diff --binary "${base}..refs/remotes/origin/${branch}" | git -C "$work" apply --3way); then
-                  report_sync_conflict "$branch" "Failed applying resolved diff (${base}..origin/${branch}) onto ${upstream_tag}."
-                  exit 1
+                  record_sync_conflict "$branch" "branch" "Failed applying resolved diff (${base}..origin/${branch}) onto ${upstream_tag}."
+                  rollback_worktree "$branch_start"
+                  continue
                 fi
                 git -C "$work" add -A
                 if ! git -C "$work" diff --cached --quiet; then
                   git -C "$work" commit -m "chore(fork): apply ${branch}"
                 fi
               else
-                report_sync_conflict "$branch" "Failed cherry-picking ${base}..origin/${branch} onto ${upstream_tag}."
-                exit 1
+                record_sync_conflict "$branch" "branch" "${failed_detail:-Failed cherry-picking ${base}..origin/${branch} onto ${upstream_tag}.}"
+                rollback_worktree "$branch_start"
+                continue
               fi
             fi
           done
 
-          patch_file="$PWD/fork/build-desktop-artifact.patch"
-          if ! git -C "$work" apply --3way "$patch_file"; then
-            report_sync_conflict "fork/build-desktop-artifact.patch" "Failed applying fork/build-desktop-artifact.patch onto ${upstream_tag}."
-            exit 1
-          fi
-          git -C "$work" add -A
-          if ! git -C "$work" diff --cached --quiet; then
-            git -C "$work" commit -m "chore(fork): apply build-desktop-artifact.patch"
-          fi
+          for rel_patch in "fork/build-desktop-artifact.patch" "fork/r5-branding.patch"; do
+            patch_start="$(git -C "$work" rev-parse HEAD)"
+            patch_file="$PWD/${rel_patch}"
+            if ! git -C "$work" apply --3way "$patch_file"; then
+              record_sync_conflict "$rel_patch" "patch" "Failed applying ${rel_patch} onto ${upstream_tag}."
+              rollback_worktree "$patch_start"
+              continue
+            fi
+            git -C "$work" add -A
+            if ! git -C "$work" diff --cached --quiet; then
+              git -C "$work" commit -m "chore(fork): apply $(basename "$rel_patch")"
+            fi
+          done
 
-          branding_patch_file="$PWD/fork/r5-branding.patch"
-          if ! git -C "$work" apply --3way "$branding_patch_file"; then
-            report_sync_conflict "fork/r5-branding.patch" "Failed applying fork/r5-branding.patch onto ${upstream_tag}."
+          if (( $(jq 'length' "$conflicts_file") > 0 )); then
+            report_sync_conflicts
             exit 1
-          fi
-          git -C "$work" add -A
-          if ! git -C "$work" diff --cached --quiet; then
-            git -C "$work" commit -m "chore(fork): apply r5-branding.patch"
           fi
 
           if git -C "$work" diff --name-only "$upstream_sha" HEAD | grep -q '^\.github/workflows/'; then
