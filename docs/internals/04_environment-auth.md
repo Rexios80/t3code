@@ -126,6 +126,10 @@ model.
   or one that is gone because the server restarted or the thread's session was replaced, pushes
   nothing: the tool fails saying T3 Code has no approval from the person, and the next call
   asks again. A decline or cancel in the reply pushes nothing whatever the app recorded.
+  ACP adapters (including Antigravity) register a direct approval handler on
+  `McpProviderSessions` per open session instead of relying on the ACP agent to relay MCP
+  elicitations, so `McpClientInput.askApproval` shows the same approval card directly in T3 Code
+  and waits for the person's decision in-process.
   For a client T3 Code shows no request for (an outside MCP client that declared elicitation,
   or a provider whose adapter does not pass on the person's answer), the client's reply is all
   there is and is taken as the person's answer.
