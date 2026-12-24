@@ -1254,7 +1254,7 @@ jobs:
           set -euo pipefail
           mkdir -p release-publish
           shopt -s nullglob
-          for pattern in "release/*.AppImage" "release/*.deb" "release/*.blockmap" "release/nightly-linux*.yml"; do
+          for pattern in "release/*.AppImage" "release/*.deb" "release/nightly-linux*.yml"; do
             for file in $pattern; do
               cp "$file" release-publish/
             done
@@ -1262,7 +1262,7 @@ jobs:
 
           ls -la release-publish
           compgen -G "release-publish/*.AppImage" >/dev/null
-          compgen -G "release-publish/*.blockmap" >/dev/null
+          compgen -G "release-publish/*.deb" >/dev/null
           compgen -G "release-publish/nightly-linux*.yml" >/dev/null
           test ! -f release-publish/builder-debug.yml
 
@@ -1310,6 +1310,7 @@ jobs:
           compgen -G "release-assets/*.dmg" >/dev/null
           compgen -G "release-assets/*.zip" >/dev/null
           compgen -G "release-assets/*.AppImage" >/dev/null
+          compgen -G "release-assets/*.deb" >/dev/null
           compgen -G "release-assets/*.blockmap" >/dev/null
           test -f release-assets/nightly-mac.yml
           compgen -G "release-assets/nightly-linux*.yml" >/dev/null
