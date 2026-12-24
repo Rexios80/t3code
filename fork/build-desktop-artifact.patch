@@ -1,8 +1,8 @@
 diff --git a/scripts/build-desktop-artifact.ts b/scripts/build-desktop-artifact.ts
-index c2668e68dd..c1deb2d4c8 100644
+index 00e99af3426..b789dd02266 100644
 --- a/scripts/build-desktop-artifact.ts
 +++ b/scripts/build-desktop-artifact.ts
-@@ -1319,7 +1319,7 @@ export function resolveMacPasskeySigningConfiguration(
+@@ -1339,7 +1339,7 @@ export function resolveMacPasskeySigningConfiguration(
    }
  
    return {
@@ -11,7 +11,7 @@ index c2668e68dd..c1deb2d4c8 100644
      teamId,
      rpDomains: uniqueRpDomains,
      provisioningProfilePath,
-@@ -1433,6 +1433,26 @@ ${associatedDomains}
+@@ -1453,6 +1453,26 @@ ${associatedDomains}
  `;
  }
  
@@ -38,7 +38,7 @@ index c2668e68dd..c1deb2d4c8 100644
  export function resolveFffNativeDependencies(
    platform: typeof BuildPlatform.Type,
    arch: typeof BuildArch.Type,
-@@ -2901,7 +2921,9 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
+@@ -2937,7 +2957,9 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
    return `${trimmed.slice(0, versionSeparator)}/${trimmed.slice(versionSeparator + 1)}`;
  }
  
@@ -49,7 +49,7 @@ index c2668e68dd..c1deb2d4c8 100644
    return resolveDesktopUpdateChannel(version) === "nightly"
      ? "T3 Code (Nightly)"
      : (desktopPackageJson.productName ?? "T3 Code");
-@@ -2917,18 +2939,29 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -2953,18 +2975,29 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
    macPasskeySigning:
      | {
          readonly entitlementsPath: string;
@@ -83,7 +83,7 @@ index c2668e68dd..c1deb2d4c8 100644
      electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
      // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
      // binary as Node, and that mode still accepts inspector flags.
-@@ -2990,6 +3023,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3026,6 +3059,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
      const path = yield* Path.Path;
      const repoRoot = yield* RepoRoot;
      buildConfig.afterPack = path.join(repoRoot, "scripts/macos-after-pack.ts");
@@ -91,7 +91,7 @@ index c2668e68dd..c1deb2d4c8 100644
      buildConfig.mac = {
        target: target === "dmg" ? [target, "zip"] : [target],
        icon: "icon.icns",
-@@ -2997,24 +3031,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3033,24 +3067,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
        extendInfo: {
          // macOS 26 offers Messages/Mail codes in every text field unless opted out.
          NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
@@ -125,7 +125,7 @@ index c2668e68dd..c1deb2d4c8 100644
          // macOS lists an app under Default web browser only when it opens web
          // pages as documents as well as http and https links (see protocols).
          CFBundleDocumentTypes: [
-@@ -3041,7 +3066,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3077,7 +3102,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
        ...(macPasskeySigning
          ? {
              entitlements: macPasskeySigning.entitlementsPath,
@@ -136,7 +136,7 @@ index c2668e68dd..c1deb2d4c8 100644
            }
          : {}),
      };
-@@ -3050,7 +3077,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3086,7 +3113,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
    if (platform === "mac" && target === "dmg") {
      buildConfig.dmg = {
        // Finder caches DMG backgrounds by volume name; give each installer its own.
@@ -145,7 +145,7 @@ index c2668e68dd..c1deb2d4c8 100644
        background: `dmg/dmg-background-${updateChannel}.png`,
        window: {
          width: 640,
-@@ -3096,7 +3123,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
+@@ -3132,7 +3159,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
      if (buildConfig.publish) {
        buildConfig.appImage = {
          artifactName:
@@ -156,7 +156,7 @@ index c2668e68dd..c1deb2d4c8 100644
        };
      }
      buildConfig.deb = {
-@@ -4137,10 +4166,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4181,10 +4210,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
    const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
    yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
  
@@ -171,7 +171,7 @@ index c2668e68dd..c1deb2d4c8 100644
            catch: MacPasskeySigningConfigurationResolutionError.fromCause,
          })
        : undefined;
-@@ -4153,9 +4184,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4197,9 +4228,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
          ),
        }
      : undefined;
@@ -185,7 +185,7 @@ index c2668e68dd..c1deb2d4c8 100644
    let macWebAuthn: MacWebAuthnEntitlements | undefined;
    if (macPasskeySigning && macEntitlementsPath) {
      if (!(yield* fs.exists(macPasskeySigning.provisioningProfilePath))) {
-@@ -4174,6 +4206,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4218,6 +4250,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
        macEntitlementsPath,
        renderMacPasskeyEntitlements(macPasskeySigning, macWebAuthn),
      );
@@ -194,7 +194,7 @@ index c2668e68dd..c1deb2d4c8 100644
    }
  
    const stageDependencies =
-@@ -4216,10 +4250,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4260,10 +4294,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
        options.signed,
        options.mockUpdates,
        options.mockUpdateServerPort,
@@ -209,7 +209,7 @@ index c2668e68dd..c1deb2d4c8 100644
            }
          : undefined,
        bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
-@@ -4388,9 +4424,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
+@@ -4442,9 +4478,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
    }
  
    if (options.platform === "win") {
@@ -221,5 +221,5 @@ index c2668e68dd..c1deb2d4c8 100644
 -      appExecutableName: `${resolveDesktopProductName(appVersion)}.exe`,
 +      appExecutableName: `${resolveDesktopProductName(appVersion, Option.getOrUndefined(productNameOverride))}.exe`,
        targetArch: options.arch,
-       appVersion,
        expectWslRuntime: bundlesWslRuntime({
+         platform: options.platform,

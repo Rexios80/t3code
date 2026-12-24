@@ -476,6 +476,85 @@ jobs:
           git -C "$work" remote add upstream "https://github.com/${upstream_repo}.git"
           git -C "$work" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
+          i18n_merge_driver="$RUNNER_TEMP/merge-json-i18n.cjs"
+          cat <<'EOF' > "$i18n_merge_driver"
+          const fs = require("node:fs");
+
+          const [basePath, oursPath, theirsPath] = process.argv.slice(2);
+          const isPlainObject = (value) =>
+            typeof value === "object" && value !== null && !Array.isArray(value);
+
+          const deepEqual = (a, b) => {
+            if (Object.is(a, b)) return true;
+            if (Array.isArray(a) && Array.isArray(b)) {
+              return a.length === b.length && a.every((item, index) => deepEqual(item, b[index]));
+            }
+            if (isPlainObject(a) && isPlainObject(b)) {
+              const aKeys = Object.keys(a);
+              const bKeys = Object.keys(b);
+              if (aKeys.length !== bKeys.length) return false;
+              return aKeys.every((key) => Object.hasOwn(b, key) && deepEqual(a[key], b[key]));
+            }
+            return false;
+          };
+
+          let base;
+          let ours;
+          let theirs;
+          try {
+            base = JSON.parse(fs.readFileSync(basePath, "utf8"));
+            ours = JSON.parse(fs.readFileSync(oursPath, "utf8"));
+            theirs = JSON.parse(fs.readFileSync(theirsPath, "utf8"));
+          } catch {
+            process.exit(1);
+          }
+
+          if (!isPlainObject(base) || !isPlainObject(ours) || !isPlainObject(theirs)) {
+            process.exit(1);
+          }
+
+          const merged = { ...ours };
+          const allKeys = new Set([
+            ...Object.keys(base),
+            ...Object.keys(ours),
+            ...Object.keys(theirs),
+          ]);
+          const conflicts = [];
+
+          for (const key of allKeys) {
+            const inBase = Object.hasOwn(base, key);
+            const inOurs = Object.hasOwn(ours, key);
+            const inTheirs = Object.hasOwn(theirs, key);
+
+            const oursEqTheirs = inOurs === inTheirs && (!inOurs || deepEqual(ours[key], theirs[key]));
+            if (oursEqTheirs) continue;
+
+            const theirsEqBase = inTheirs === inBase && (!inTheirs || deepEqual(theirs[key], base[key]));
+            if (theirsEqBase) continue;
+
+            const oursEqBase = inOurs === inBase && (!inOurs || deepEqual(ours[key], base[key]));
+            if (oursEqBase) {
+              if (inTheirs) merged[key] = theirs[key];
+              else delete merged[key];
+              continue;
+            }
+
+            conflicts.push(key);
+          }
+
+          if (conflicts.length > 0) {
+            console.error(`i18n JSON merge conflict on key(s): ${conflicts.join(", ")}`);
+            process.exit(1);
+          }
+
+          fs.writeFileSync(oursPath, `${JSON.stringify(merged, null, 2)}\n`);
+          EOF
+
+          git -C "$work" config merge.json-i18n.name "3-way JSON object merge for i18n translations"
+          git -C "$work" config merge.json-i18n.driver "node \"$i18n_merge_driver\" %O %A %B"
+          mkdir -p "$work/.git/info"
+          printf '%s\n' 'apps/*/src/i18n/translations/*.json merge=json-i18n' >> "$work/.git/info/attributes"
+
           git -C "$work" fetch --filter=blob:none --no-tags upstream \
             "+refs/heads/main:refs/remotes/upstream/main" \
             "+refs/tags/${upstream_tag}:refs/tags/${upstream_tag}"
@@ -508,23 +587,32 @@ jobs:
               fi
 
               mapfile -t conflicted_files < <(git -C "$work" diff --name-only --diff-filter=U)
-              test_only=false
-              if (( ${#conflicted_files[@]} > 0 )) && [[ "$base" != "$upstream_sha" ]] && git -C "$work" merge-base --is-ancestor "$upstream_sha" "$base"; then
-                test_only=true
+              non_runtime_only=false
+              if (( ${#conflicted_files[@]} > 0 )); then
+                non_runtime_only=true
                 for file in "${conflicted_files[@]}"; do
-                  if [[ ! "$file" =~ (\.(test|spec)\.[cm]?[jt]sx?$|^evals/) ]]; then
-                    test_only=false
+                  if [[ ! "$file" =~ (\.(test|spec)\.[cm]?[jt]sx?$|^evals/|^apps/server/src/provider/agentContextBudget\.json$) ]]; then
+                    non_runtime_only=false
                     break
                   fi
                 done
               fi
 
-              if [[ "$test_only" == "true" ]]; then
-                echo "::warning::Resolving test/eval-only conflict in ${branch} (${commit:0:12}) with -X theirs because branch base (${base:0:12}) is ahead of upstream nightly (${upstream_tag}): ${conflicted_files[*]}"
-                git -C "$work" cherry-pick --abort || true
-                if ! git -C "$work" cherry-pick --empty=drop -X theirs "$commit"; then
+              if [[ "$non_runtime_only" == "true" ]]; then
+                echo "::warning::Auto-resolving non-runtime conflict(s) in ${branch} (${commit:0:12}) by keeping HEAD version: ${conflicted_files[*]}"
+                for file in "${conflicted_files[@]}"; do
+                  if git -C "$work" cat-file -e "HEAD:${file}" 2>/dev/null; then
+                    git -C "$work" checkout --ours -- "$file"
+                    git -C "$work" add -- "$file"
+                  else
+                    git -C "$work" rm -f -- "$file"
+                  fi
+                done
+                if git -C "$work" diff --cached --quiet; then
+                  git -C "$work" cherry-pick --skip
+                elif ! git -C "$work" -c core.editor=true cherry-pick --continue; then
                   branch_applied=false
-                  failed_detail="Failed cherry-picking ${commit} (${base}..origin/${branch}) even with -X theirs onto ${upstream_tag}."
+                  failed_detail="Failed continuing cherry-pick of ${commit} (${base}..origin/${branch}) after auto-resolving non-runtime conflicts onto ${upstream_tag}."
                   break
                 fi
               else
