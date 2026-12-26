@@ -1897,6 +1897,73 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             ]);
           }).pipe(Effect.provide(McpProviderSessions.layer)),
         );
+
+        it.effect(
+          "uses a thread's direct approval handler and refuses unconfirmed without blaming a decline",
+          () =>
+            Effect.gen(function* () {
+              const sessions = yield* McpProviderSessions.McpProviderSessions;
+              const seen: Array<{
+                readonly threadId: ThreadId;
+                readonly message: string;
+                readonly pushHooks: unknown;
+              }> = [];
+              let nextDecision: McpProviderSessions.T3ApprovalDecision = "accepted";
+              const handler: McpProviderSessions.T3ApprovalHandler = (request) =>
+                Effect.sync(() => {
+                  seen.push({
+                    threadId: request.threadId,
+                    message: request.message,
+                    pushHooks: request.pushHooks,
+                  });
+                  return nextDecision;
+                });
+              yield* sessions.registerApprovalHandler(THREAD_ID, handler);
+              const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                effect.pipe(
+                  Effect.provideService(McpClientInput.McpClientInput, {
+                    request: Ref.makeUnsafe<McpSchema.InputRequired | undefined>(undefined),
+                    sessions,
+                  }),
+                );
+
+              const acceptedGit = hooked(() => "digest-1");
+              const acceptedHarness = yield* makeHarness({
+                thread: lowerThread("auto"),
+                git: acceptedGit,
+              });
+              const created = yield* acceptedHarness
+                .call("pull_request_create", args)
+                .pipe(provide);
+              expect(created).toMatchObject({ number: 43, created: true });
+              expect(acceptedGit.attempts).toEqual([
+                { approvedDigest: null },
+                { approvedDigest: "digest-1" },
+              ]);
+              expect(seen).toEqual([
+                {
+                  threadId: THREAD_ID,
+                  message: QUESTION,
+                  pushHooks: { branch: "tools", files: [".husky/pre-push"], commands: [] },
+                },
+              ]);
+
+              nextDecision = "unconfirmed";
+              const unconfirmedGit = hooked(() => "digest-1");
+              const unconfirmedHarness = yield* makeHarness({
+                thread: lowerThread("auto"),
+                git: unconfirmedGit,
+              });
+              const unconfirmedError = yield* unconfirmedHarness
+                .call("pull_request_create", args)
+                .pipe(provide, Effect.flip);
+              expect(unconfirmedError).toMatchObject({
+                _tag: "PullRequestForgeError",
+                message: UNCONFIRMED,
+              });
+              expect(unconfirmedGit.attempts).toEqual([{ approvedDigest: null }]);
+            }).pipe(Effect.provide(McpProviderSessions.layer)),
+        );
       });
 
       it.effect("asks a client with a session over that session and waits for the answer", () =>

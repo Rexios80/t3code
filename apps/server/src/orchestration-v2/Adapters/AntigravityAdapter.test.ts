@@ -4031,3 +4031,175 @@ describe("AntigravityAdapter forwarded child tool calls", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 });
+
+describe("AntigravityAdapter direct push-hook approval", () => {
+  const pushHooks = {
+    branch: "feat/push-hooks",
+    files: [".git/hooks/pre-push"],
+    commands: [],
+  };
+  const question =
+    "Push feat/push-hooks and run this repository's hook file .git/hooks/pre-push (contents 12345678)?";
+
+  it.effect(
+    "surfaces the approval card and resolves accept/decline via McpProviderSessions with a distinct MCP credential id",
+    () =>
+      Effect.gen(function* () {
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const promptStarted = yield* Deferred.make<void>();
+        const releasePrompt = yield* Deferred.make<void>();
+        const agy = yield* openAgyHarness({
+          runtimeMode: "auto",
+          runtime: {
+            onPrompt: () =>
+              Deferred.succeed(promptStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releasePrompt)),
+                Effect.as(END_TURN),
+              ),
+          },
+        });
+        // Real runs issue an MCP credential UUID that differs from the orchestration ProviderSessionId.
+        const mcpCredentialId = "mcp-credential-antigravity-uuid";
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("env-antigravity-push-hooks"),
+          threadId: agy.threadId,
+          providerSessionId: mcpCredentialId,
+          providerInstanceId: agy.instanceId,
+          endpoint: "http://127.0.0.1/mcp",
+          authorizationHeader: "Bearer test-token",
+          browserToolsAvailable: false,
+        });
+
+        const turnFiber = yield* agy.thread.turn("open a PR").pipe(Effect.forkChild);
+        yield* Deferred.await(promptStarted);
+
+        const approveFiber = yield* mcpSessions
+          .askApproval(agy.threadId, {
+            providerSessionId: mcpCredentialId,
+            message: question,
+            pushHooks,
+            state: "12345678 1",
+          })
+          .pipe(Effect.forkChild);
+
+        const firstRequestEvent = yield* agy.harness.awaitEventOf(
+          "runtime_request.updated",
+          (event) =>
+            event.runtimeRequest.kind === "mcp-elicitation" &&
+            event.runtimeRequest.status === "pending",
+        );
+        assert.deepEqual(firstRequestEvent.runtimeRequest.responseCapability, {
+          type: "live",
+          providerSessionId: agy.harness.session.providerSessionId,
+        });
+
+        const approvalItemEvent = yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (event) =>
+            event.turnItem.type === "approval_request" &&
+            event.turnItem.requestId === firstRequestEvent.runtimeRequest.id,
+        );
+        assert.equal(approvalItemEvent.turnItem.type, "approval_request");
+        if (approvalItemEvent.turnItem.type === "approval_request") {
+          assert.equal(approvalItemEvent.turnItem.requestKind, "mcp-elicitation");
+          assert.equal(approvalItemEvent.turnItem.prompt, question);
+          assert.deepEqual(approvalItemEvent.turnItem.pushHooks, pushHooks);
+          assert.deepEqual(
+            approvalItemEvent.turnItem.options?.map((option) => option.decision),
+            ["cancel", "decline", "accept"],
+          );
+        }
+
+        yield* agy.harness.session.respondToRuntimeRequest({
+          requestId: firstRequestEvent.runtimeRequest.id,
+          decision: "accept",
+        });
+        assert.equal(yield* Fiber.join(approveFiber), "accepted");
+
+        const declineFiber = yield* mcpSessions
+          .askApproval(agy.threadId, {
+            providerSessionId: mcpCredentialId,
+            message: question,
+            pushHooks,
+            state: "12345678 2",
+          })
+          .pipe(Effect.forkChild);
+        const secondRequestEvent = yield* agy.harness.awaitEventOf(
+          "runtime_request.updated",
+          (event) =>
+            event.runtimeRequest.kind === "mcp-elicitation" &&
+            event.runtimeRequest.status === "pending" &&
+            event.runtimeRequest.id !== firstRequestEvent.runtimeRequest.id,
+        );
+        yield* agy.harness.session.respondToRuntimeRequest({
+          requestId: secondRequestEvent.runtimeRequest.id,
+          decision: "decline",
+        });
+        assert.equal(yield* Fiber.join(declineFiber), "declined");
+
+        yield* Deferred.succeed(releasePrompt, undefined);
+        yield* Fiber.join(turnFiber);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "returns unconfirmed rather than declined when the prompt cannot be shown or the turn is interrupted",
+    () =>
+      Effect.gen(function* () {
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const promptStarted = yield* Deferred.make<void>();
+        const agy = yield* openAgyHarness({
+          runtimeMode: "auto",
+          enableContinuation: false,
+          runtime: {
+            onPrompt: () =>
+              Deferred.succeed(promptStarted, undefined).pipe(Effect.andThen(Effect.never)),
+          },
+        });
+        const mcpCredentialId = "mcp-credential-antigravity-unconfirmed";
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("env-antigravity-unconfirmed"),
+          threadId: agy.threadId,
+          providerSessionId: mcpCredentialId,
+          providerInstanceId: agy.instanceId,
+          endpoint: "http://127.0.0.1/mcp",
+          authorizationHeader: "Bearer test-token",
+          browserToolsAvailable: false,
+        });
+
+        // No active turn: must not silently report "declined".
+        assert.equal(
+          yield* mcpSessions.askApproval(agy.threadId, {
+            providerSessionId: mcpCredentialId,
+            message: question,
+            pushHooks,
+            state: "12345678 1",
+          }),
+          "unconfirmed",
+        );
+
+        const turn = yield* agy.thread.startTurn("open a PR");
+        yield* Deferred.await(promptStarted);
+
+        const pendingFiber = yield* mcpSessions
+          .askApproval(agy.threadId, {
+            providerSessionId: mcpCredentialId,
+            message: question,
+            pushHooks,
+            state: "12345678 1",
+          })
+          .pipe(Effect.forkChild);
+        yield* agy.harness.awaitEventOf(
+          "runtime_request.updated",
+          (event) =>
+            event.runtimeRequest.kind === "mcp-elicitation" &&
+            event.runtimeRequest.status === "pending",
+        );
+
+        yield* turn.interrupt({ requestRuntimeRestart: true });
+
+        assert.equal(yield* Fiber.join(pendingFiber), "unconfirmed");
+        yield* turn.awaitTerminal();
+      }).pipe(Effect.provide(layerSession)),
+  );
+});

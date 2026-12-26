@@ -104,8 +104,8 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
 }): Effect.fn.Return<Approval> {
   const requests = yield* threadRequests;
   if (requests !== undefined) {
-    const direct = yield* requests.sessions.askApproval(requests.thread.providerSessionId, {
-      threadId: requests.thread.threadId,
+    const direct = yield* requests.sessions.askApproval(requests.thread.threadId, {
+      providerSessionId: requests.thread.providerSessionId,
       message: input.message,
       pushHooks: input.pushHooks,
       state: input.state,

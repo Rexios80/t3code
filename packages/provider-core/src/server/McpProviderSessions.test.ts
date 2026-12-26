@@ -376,4 +376,52 @@ describe("McpProviderSessions approval requests", () => {
       assert.isUndefined(yield* sessions.takeApprovalRequest(threadId, asked));
     }).pipe(Effect.provide(McpProviderSessions.layer)),
   );
+
+  it.effect("routes direct approval handlers by threadId and guards stale MCP credentials", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* sessions.set(makeSession("mcp-credential-1"));
+      const first: McpProviderSessions.T3ApprovalHandler = () => Effect.succeed("accepted");
+      const second: McpProviderSessions.T3ApprovalHandler = () => Effect.succeed("declined");
+
+      yield* sessions.registerApprovalHandler(threadId, first);
+      assert.strictEqual(
+        yield* sessions.askApproval(threadId, {
+          providerSessionId: "mcp-credential-1",
+          message: "Push tools?",
+          pushHooks,
+        }),
+        "accepted",
+      );
+      assert.strictEqual(
+        yield* sessions.askApproval(threadId, {
+          providerSessionId: "stale-mcp-credential",
+          message: "Push tools?",
+          pushHooks,
+        }),
+        "unconfirmed",
+      );
+
+      // Replacing a handler prevents the previous session's finalizer from removing the new one.
+      yield* sessions.registerApprovalHandler(threadId, second);
+      yield* sessions.unregisterApprovalHandler(threadId, first);
+      assert.strictEqual(
+        yield* sessions.askApproval(threadId, {
+          providerSessionId: "mcp-credential-1",
+          message: "Push tools?",
+          pushHooks,
+        }),
+        "declined",
+      );
+
+      yield* sessions.unregisterApprovalHandler(threadId, second);
+      assert.isUndefined(
+        yield* sessions.askApproval(threadId, {
+          providerSessionId: "mcp-credential-1",
+          message: "Push tools?",
+          pushHooks,
+        }),
+      );
+    }).pipe(Effect.provide(McpProviderSessions.layer)),
+  );
 });
