@@ -7,8 +7,7 @@
     },
     {
       "branch": "t3/fix-ipad-simulator-discovery",
-      "description": "Include never-booted iPad simulators in device_list",
-      "pr": 57970
+      "description": "Include never-booted iPad simulators in device_list"
     },
     {
       "branch": "t3/add-environment-sleep-button",
@@ -20,7 +19,7 @@
     },
     {
       "branch": "t3/speed-up-agent-device",
-      "description": "MCP tools for agent-device, worktree git/stack, PR assignees, and issue updates"
+      "description": "MCP tools for agent-device, worktree git/stack/tags, PR assignees/admin merge, and issue updates"
     },
     {
       "branch": "t3/global-agents-md-fallback",
@@ -37,6 +36,10 @@
     {
       "branch": "t3/auto-install-updates-when-idle",
       "description": "Auto-install updates when all threads are idle for a configured duration"
+    },
+    {
+      "branch": "t3/ignore-scratch-tracked-folders",
+      "description": "Ignore scratch directory repositories in No project trackedFolders auto-discovery"
     }
   ]
 }
