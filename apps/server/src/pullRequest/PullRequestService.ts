@@ -2817,6 +2817,24 @@ const make = Effect.gen(function* () {
             }),
           );
         }
+        if (
+          input.admin === true &&
+          (input.action !== "merge" ||
+            input.stackNumber !== undefined ||
+            project.api.capabilities.adminMerge !== true)
+        ) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail:
+                input.action !== "merge"
+                  ? "Admin merge bypass is only supported for immediate merges."
+                  : input.stackNumber !== undefined
+                    ? "Admin merge bypass is not supported for stack merges."
+                    : "This host does not support admin merge bypass.",
+            }),
+          );
+        }
         // Refuse unsupported strategies; providers silently map unrecognized methods to their default.
         if (
           input.mergeMethod !== undefined &&
@@ -2913,6 +2931,7 @@ const make = Effect.gen(function* () {
                     ...(input.updateMethod === undefined
                       ? {}
                       : { updateMethod: input.updateMethod }),
+                    ...(input.admin === undefined ? {} : { admin: input.admin }),
                   })
                   .pipe(
                     Effect.ensuring(

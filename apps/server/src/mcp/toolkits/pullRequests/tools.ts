@@ -982,6 +982,12 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
         description: "Merge when required checks pass. GitLab: a push cancels.",
       }),
     ),
+    admin: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Bypass GitHub branch protection or merge queues as admin. Not with auto or stack.",
+      }),
+    ),
     stack: Schema.optional(
       Schema.Boolean.annotate({
         description: "Merge this PR and every open stack layer below it at once.",

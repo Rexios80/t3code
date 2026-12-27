@@ -1804,6 +1804,17 @@ const make = Effect.gen(function* () {
     ),
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
+        if (input.admin === true && input.auto === true) {
+          return yield* new PullRequestForgeError({
+            detail:
+              "Cannot combine admin and auto. Pass admin: true to merge immediately with administrator privileges, or auto: true to merge once requirements pass.",
+          });
+        }
+        if (input.admin === true && input.stack === true) {
+          return yield* new PullRequestForgeError({
+            detail: "Cannot combine admin and stack. Stack merges do not support admin bypass.",
+          });
+        }
         const { target, ref } = yield* locate(input);
         // A host whose plain merge lands the layers below takes no stack scope.
         const stack =
@@ -1817,6 +1828,7 @@ const make = Effect.gen(function* () {
             action: input.auto === true ? "enable-auto-merge" : "merge",
             expectedHeadSha: input.expectedHeadSha,
             ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+            ...(input.auto === true ? {} : { admin: input.admin === true }),
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));

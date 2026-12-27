@@ -704,12 +704,16 @@ const make = Effect.gen(function* () {
 
   const readGitSafetyContext = Effect.fn("WorktreeMcpService.readGitSafetyContext")(function* (
     cwd: string,
+    includeLocalTags: boolean,
   ) {
-    const [currentBranch, remotes, remoteHeads, upstreamLines] = yield* Effect.all([
+    const [currentBranch, remotes, remoteHeads, upstreamLines, localTagLines] = yield* Effect.all([
       gitWorkflow.currentBranch(cwd).pipe(Effect.orElseSucceed(() => null)),
       readGitOutputLines(cwd, ["remote"]),
       readGitOutputLines(cwd, ["for-each-ref", "--format=%(symref:short)", "refs/remotes/*/HEAD"]),
       readGitOutputLines(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+      includeLocalTags
+        ? readGitOutputLines(cwd, ["for-each-ref", "--format=%(refname:short)", "refs/tags"])
+        : Effect.succeed([] as ReadonlyArray<string>),
     ]);
     const configuredRemotes = new Set(remotes);
     const stripRemotePrefix = (ref: string): string => {
@@ -728,6 +732,7 @@ const make = Effect.gen(function* () {
       upstreamBranch,
       configuredRemotes,
       protectedBranches,
+      ...(includeLocalTags ? { localTags: new Set(localTagLines) } : {}),
     };
   });
 
@@ -771,15 +776,15 @@ const make = Effect.gen(function* () {
       yield* requireCapability(callerScope);
       const scope = yield* requireThreadScope(callerScope);
       const cwd = yield* resolveCheckoutCwd(scope, input.cwd);
+      const { subcommand } = extractGitSubcommand(input.args);
       const [safetyContext, allowHooks] = yield* Effect.all([
-        readGitSafetyContext(cwd),
+        readGitSafetyContext(cwd, subcommand === "push"),
         allowRepositoryHooks(scope),
       ]);
       const invalid = validateGitExecArgs(input.args, safetyContext);
       if (invalid !== undefined) {
         return yield* failure("invalid_request", invalid);
       }
-      const { subcommand } = extractGitSubcommand(input.args);
       return yield* runWorktreeCommand({
         command: "git",
         args: input.args,

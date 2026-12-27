@@ -299,6 +299,7 @@ export const PullRequestCapabilities = Schema.Struct({
   comment: Schema.Boolean,
   actions: ForwardCompatibleArray(PullRequestAction),
   mergeMethods: ForwardCompatibleArray(PullRequestMergeMethod),
+  adminMerge: Schema.optional(Schema.Boolean),
   deleteBranch: Schema.optional(Schema.Boolean),
   /**
    * Absent where it cannot at all, which is every host that has not said otherwise — so a
@@ -918,6 +919,12 @@ export const PullRequestActionInput = Schema.Struct({
   action: PullRequestAction,
   mergeMethod: Schema.optional(PullRequestMergeMethod),
   updateMethod: Schema.optional(PullRequestUpdateMethod),
+  /**
+   * Explicit admin-bypass choice for `merge`: `true` bypasses branch protection and merge queues
+   * on supporting hosts; `false` refuses merges blocked by branch protection; omitted preserves
+   * default host behavior.
+   */
+  admin: Schema.optional(Schema.Boolean),
   /** Opt-in, because older clients decode the action's success as void and reject a summary. */
   replyWithSummary: Schema.optional(Schema.Literal(true)),
 });

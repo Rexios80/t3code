@@ -58,6 +58,7 @@ const CAPABILITIES: PullRequestCapabilities = {
   comment: true,
   actions: [...definition.changeRequestActions],
   mergeMethods: ["merge", "squash", "rebase"],
+  adminMerge: true,
   deleteBranch: true,
   updateMethods: ["merge", "rebase"],
   search: true,
@@ -867,6 +868,7 @@ export const make = Effect.gen(function* () {
             : { expectedHeadSha: input.expectedHeadSha }),
           ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
           ...(input.updateMethod === undefined ? {} : { updateMethod: input.updateMethod }),
+          ...(input.admin === undefined ? {} : { admin: input.admin }),
         })
         .pipe(Effect.mapError(fail("runAction"))),
 

@@ -91,7 +91,7 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
   .annotate(Tool.Destructive, false);
 const GitExecTool = Tool.make("t3_git_exec", {
   description:
-    'Run a non-interactive `git` command in this thread\'s checkout/worktree without shelling out (e.g. `["add", "file.ts"]`, `["commit", "-m", "msg"]`, `["fetch", "origin", "main"]`, `["rebase", "origin/main"]`, `["push", "--force-with-lease"]`). Blocks destructive operations (`reset --hard`, `clean`, `branch -D`, `push --force`, remote deletes, tag pushes), arbitrary remote URLs, and pushes to protected/default branches.',
+    'Run a non-interactive `git` command in this thread\'s checkout/worktree without shelling out (e.g. `["add", "file.ts"]`, `["commit", "-m", "msg"]`, `["tag", "v1.0.0"]`, `["fetch", "origin", "main"]`, `["rebase", "origin/main"]`, `["push", "origin", "v1.0.0"]`, `["push", "--force-with-lease"]`). Blocks destructive operations (`reset --hard`, `clean`, `branch -D`, `tag -d/-f`, `push --force`, remote deletes, force/bulk tag pushes), arbitrary remote URLs, and pushes to protected/default branches.',
   parameters: WorktreeMcpExecInput,
   success: WorktreeMcpExecResult,
   failure: WorktreeToolFailure,

@@ -371,9 +371,24 @@ class GitHubMergeMethodUnavailableError extends Schema.TaggedError<GitHubMergeMe
   }
 }
 
+class GitHubMergeBlockedError extends Schema.TaggedError<GitHubMergeBlockedError>()(
+  "GitHubMergeBlockedError",
+  {
+    number: Schema.Int,
+    mergeStateStatus: Schema.Literals(["BLOCKED", "BEHIND"]),
+  },
+) {
+  override get message(): string {
+    return this.mergeStateStatus === "BEHIND"
+      ? `Pull request #${this.number} is behind its base branch. Update the branch first, use auto: true, or pass admin: true to merge with administrator privileges.`
+      : `Pull request #${this.number} is blocked by base branch protection rules. Wait for required reviews or checks, use auto: true, or pass admin: true to merge with administrator privileges.`;
+  }
+}
+
 export type GitHubPullRequestApiError =
   | GitHubBranchDeletionRefusedError
   | GitHubMergeMethodUnavailableError
+  | GitHubMergeBlockedError
   | GitHubStackActionError
   | GitHubStackBranchedError
   | GitHubStackTooTallError
@@ -993,6 +1008,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
+      readonly admin?: boolean;
     }) => Effect.Effect<ProviderChangeRequestSummary | void, GitHubPullRequestApiError>;
 
     readonly commentOnPullRequest: (input: {
@@ -3860,7 +3876,20 @@ export const make = Effect.gen(function* () {
             );
         }
         const ready = IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus);
-        if (state.isMergeQueueEnabled && (ready || !repository.autoMergeAllowed)) {
+        const bypassMergeQueue = action === "merge" && input.admin === true;
+        const useMergeQueue = state.isMergeQueueEnabled && !bypassMergeQueue;
+        if (
+          action === "merge" &&
+          input.admin === false &&
+          !useMergeQueue &&
+          (state.mergeStateStatus === "BLOCKED" || state.mergeStateStatus === "BEHIND")
+        ) {
+          return yield* new GitHubMergeBlockedError({
+            number: input.number,
+            mergeStateStatus: state.mergeStateStatus,
+          });
+        }
+        if (useMergeQueue && (ready || !repository.autoMergeAllowed)) {
           return yield* client
             .EnqueuePullRequest({
               input: {
@@ -3882,15 +3911,11 @@ export const make = Effect.gen(function* () {
         const method = yield* resolveGitHubMergeMethod(
           state.stack?.baseRefName ?? state.baseRefName,
           capabilities,
-          state.isMergeQueueEnabled ? undefined : input.mergeMethod,
+          useMergeQueue ? undefined : input.mergeMethod,
         );
         let body: string | undefined;
         let expectedHead: string | undefined;
-        if (
-          !state.isMergeQueueEnabled &&
-          input.removeAgentCreditsOnMerge === true &&
-          method !== "rebase"
-        ) {
+        if (!useMergeQueue && input.removeAgentCreditsOnMerge === true && method !== "rebase") {
           const messageVariables = {
             owner,
             name,
@@ -3907,7 +3932,11 @@ export const make = Effect.gen(function* () {
             Effect.flatMap(found(target)),
           );
           // GitHub's merge queue chooses its own message and ignores custom text.
-          if (!("isMergeQueueEnabled" in message) || !message.isMergeQueueEnabled) {
+          if (
+            !("isMergeQueueEnabled" in message) ||
+            !message.isMergeQueueEnabled ||
+            bypassMergeQueue
+          ) {
             const cleaned = removeAgentCredits(message.viewerMergeBodyText);
             if (cleaned !== message.viewerMergeBodyText) {
               body = cleaned;
@@ -3915,7 +3944,7 @@ export const make = Effect.gen(function* () {
             }
           }
         }
-        const auto = state.isMergeQueueEnabled || (action === "enable-auto-merge" && !ready);
+        const auto = useMergeQueue || (action === "enable-auto-merge" && !ready);
         const merge = {
           pullRequestId: state.id,
           mergeMethod: GRAPHQL_MERGE_METHODS[method],

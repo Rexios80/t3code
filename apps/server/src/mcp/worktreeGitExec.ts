@@ -41,6 +41,7 @@ const ALLOWED_GIT_SUBCOMMANDS = new Set([
   "status",
   "switch",
   "symbolic-ref",
+  "tag",
 ]);
 
 const MUTATING_GIT_SUBCOMMANDS = new Set([
@@ -64,11 +65,29 @@ const MUTATING_GIT_SUBCOMMANDS = new Set([
   "rm",
   "stash",
   "switch",
+  "tag",
 ]);
 
 const DEFAULT_PROTECTED_BRANCHES = new Set(["main", "master"]);
 
 const PUSH_VALUE_FLAGS = new Set(["--repo", "-o", "--push-option"]);
+const TAG_VALUE_FLAGS = new Set([
+  "-m",
+  "--message",
+  "-F",
+  "--file",
+  "-u",
+  "--local-user",
+  "--cleanup",
+  "--sort",
+  "--format",
+  "--points-at",
+  "--merged",
+  "--no-merged",
+  "--contains",
+  "--no-contains",
+]);
+const TAG_SHORT_VALUE_CHARS = new Set(["m", "F", "u"]);
 const REMOTE_FETCH_VALUE_FLAGS = new Set([
   "--depth",
   "--deepen",
@@ -135,6 +154,7 @@ export interface GitExecValidationContext {
   readonly upstreamBranch: string | null;
   readonly configuredRemotes: ReadonlySet<string>;
   readonly protectedBranches: ReadonlySet<string>;
+  readonly localTags?: ReadonlySet<string>;
 }
 
 function splitOptionsAndPositionals(
@@ -185,6 +205,49 @@ function normalizeBranchTarget(ref: string): string {
 function isTagRef(ref: string): boolean {
   const cleaned = ref.replace(/^\+/, "").trim();
   return cleaned.startsWith("refs/tags/");
+}
+
+function isTagPushRefspec(refspec: string, localTags?: ReadonlySet<string>): boolean {
+  const cleaned = refspec.replace(/^\+/, "").trim();
+  const colon = cleaned.indexOf(":");
+  const target = colon >= 0 ? cleaned.slice(colon + 1).trim() : cleaned;
+  return isTagRef(target) || (localTags !== undefined && localTags.has(target));
+}
+
+function validateTagArgs(rest: ReadonlyArray<string>): string | undefined {
+  for (let index = 0; index < rest.length; index++) {
+    const arg = rest[index]!;
+    if (arg === "--") break;
+    if (!arg.startsWith("-") || arg === "-") continue;
+    if (arg === "--force") {
+      return "`git tag -f` / `--force` is blocked via `t3_git_exec` because it overwrites existing tags.";
+    }
+    if (arg === "--delete") {
+      return "`git tag -d` / `--delete` is blocked via `t3_git_exec`. Confirm with the user first.";
+    }
+    if (arg.startsWith("--")) {
+      if (!arg.includes("=") && TAG_VALUE_FLAGS.has(arg)) {
+        index++;
+      }
+      continue;
+    }
+    for (let charIndex = 1; charIndex < arg.length; charIndex++) {
+      const char = arg[charIndex]!;
+      if (TAG_SHORT_VALUE_CHARS.has(char)) {
+        if (charIndex === arg.length - 1) {
+          index++;
+        }
+        break;
+      }
+      if (char === "f") {
+        return "`git tag -f` / `--force` is blocked via `t3_git_exec` because it overwrites existing tags.";
+      }
+      if (char === "d") {
+        return "`git tag -d` / `--delete` is blocked via `t3_git_exec`. Confirm with the user first.";
+      }
+    }
+  }
+  return undefined;
 }
 
 function isProtectedPushRefspec(
@@ -301,6 +364,10 @@ export function validateGitExecArgs(
   ) {
     return "`git branch -D` / `--force` is blocked via `t3_git_exec`; use `-d` for merged branches or confirm with the user.";
   }
+  if (subcommand === "tag") {
+    const tagError = validateTagArgs(rest);
+    if (tagError !== undefined) return tagError;
+  }
   if (subcommand === "stash") {
     if (positionals[0] === "drop" || positionals[0] === "clear") {
       return `\`git stash ${positionals[0]}\` is blocked via \`t3_git_exec\` because it irreversibly discards stashed work.`;
@@ -342,6 +409,7 @@ export function validateGitExecArgs(
       rest,
       PUSH_VALUE_FLAGS,
     );
+    let hasForceWithLease = false;
     for (const arg of pushOptions) {
       if (
         arg === "--all" ||
@@ -357,6 +425,13 @@ export function validateGitExecArgs(
       }
       if (arg === "--force" || hasShortFlag(arg, "f")) {
         return "`git push --force` is blocked via `t3_git_exec`; use `--force-with-lease` on a feature branch instead.";
+      }
+      if (
+        arg === "--force-with-lease" ||
+        arg.startsWith("--force-with-lease=") ||
+        arg === "--force-if-includes"
+      ) {
+        hasForceWithLease = true;
       }
     }
     const remote = positionals[0];
@@ -388,8 +463,8 @@ export function validateGitExecArgs(
         if (colon === 0) {
           return `Deleting remote ref (\`${refspec}\`) is blocked via \`t3_git_exec\`. Confirm with the user first.`;
         }
-        if (isTagRef(trimmed) || (colon > 0 && isTagRef(trimmed.slice(colon + 1)))) {
-          return `Pushing tags (\`${refspec}\`) is blocked via \`t3_git_exec\`. Confirm with the user first.`;
+        if (hasForceWithLease && isTagPushRefspec(trimmed, context.localTags)) {
+          return `Force-pushing tags (\`${refspec}\` with \`--force-with-lease\` / \`--force-if-includes\`) is blocked via \`t3_git_exec\`.`;
         }
         if (isProtectedPushRefspec(trimmed, context.currentBranch, protectedBranches)) {
           return `Direct push to protected branch (\`${refspec}\`) is blocked via \`t3_git_exec\`. Confirm with the user first.`;
