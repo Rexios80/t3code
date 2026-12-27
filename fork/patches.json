@@ -33,6 +33,10 @@
     {
       "branch": "t3/fix-acp-push-hook-approval",
       "description": "Surface push-hook approval prompts directly in T3 Code UI for ACP providers"
+    },
+    {
+      "branch": "t3/auto-install-updates-when-idle",
+      "description": "Auto-install updates when all threads are idle for a configured duration"
     }
   ]
 }
