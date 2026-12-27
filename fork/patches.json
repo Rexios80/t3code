@@ -64,6 +64,10 @@
     {
       "branch": "t3/r5-mobile-push-broker",
       "description": "R5 mobile push broker support and custom mobile build configuration"
+    },
+    {
+      "branch": "t3/mobile-split-diff-viewer",
+      "description": "Split diff viewer layout option across mobile and mobile-nitro on iOS and Android"
     }
   ]
 }
