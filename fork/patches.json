@@ -48,6 +48,10 @@
     {
       "branch": "t3/sync-settings-environments",
       "description": "Copy portable settings and provider configurations between environments"
+    },
+    {
+      "branch": "t3/improve-pr-stack-navigation",
+      "description": "PR stack header stepper, intent prefetching, and layer navigation shortcuts"
     }
   ]
 }
