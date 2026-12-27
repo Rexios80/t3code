@@ -285,7 +285,7 @@ jobs:
     name: Build Android (APK)
     needs: resolve
     if: ${{ needs.resolve.outputs.run_android == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux
     timeout-minutes: 60
     permissions:
       contents: write
