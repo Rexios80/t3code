@@ -169,8 +169,37 @@ jobs:
               }
             }
 
+            const previousBody = latestForkRelease?.release?.body || "";
+            const previousUpstreamTag =
+              /\*\*Upstream nightly:\*\*\s*`([^`]+)`/.exec(previousBody)?.[1] ?? null;
+            const previousPatches = new Map();
+            const appliedSection =
+              /### Applied Fork Patches\r?\n([\s\S]*?)(?:\r?\n### |\r?\n<!-- |$)/.exec(previousBody)?.[1] || "";
+            for (const line of appliedSection.split(/\r?\n/)) {
+              const match = /^- `([^`\s]+) \((.*), ([0-9a-f]{7,40})\)`$/.exec(line.trim());
+              if (match) previousPatches.set(match[1], { branch: match[1], description: match[2], sha12: match[3] });
+            }
+            const activeBranches = new Set(active.map((patch) => patch.branch));
+            const skippedByBranch = new Map(skipped.map((patch) => [patch.branch, patch]));
+            const patchChanges = latestForkRelease
+              ? {
+                  added: active.filter((patch) => !previousPatches.has(patch.branch)),
+                  updated: active.filter((patch) => {
+                    const prev = previousPatches.get(patch.branch);
+                    return prev && !patch.sha.startsWith(prev.sha12);
+                  }),
+                  removed: [...previousPatches.values()]
+                    .filter((prev) => !activeBranches.has(prev.branch))
+                    .map((prev) => ({
+                      branch: prev.branch,
+                      description: skippedByBranch.get(prev.branch)?.description || prev.description,
+                      mergedUpstream: skippedByBranch.has(prev.branch),
+                    })),
+                }
+              : null;
+
             const marker = `<!-- fork-fingerprint: ${fingerprint} -->`;
-            const matchesLatest = Boolean(latestForkRelease?.release?.body?.includes(marker));
+            const matchesLatest = Boolean(previousBody.includes(marker));
             const shouldBuild = forceBuild || !matchesLatest;
 
             const outputPath = process.env.GITHUB_OUTPUT;
@@ -193,9 +222,11 @@ jobs:
                   upstreamRepo,
                   upstreamTag,
                   upstreamSha,
+                  previousUpstreamTag,
                   fingerprint,
                   active,
                   skipped,
+                  patchChanges,
                 },
                 null,
                 2,
@@ -1881,6 +1912,7 @@ jobs:
       - name: Write release notes
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ needs.build_mac_arm64.outputs.signed }}
           NOTARIZED: ${{ needs.build_mac_arm64.outputs.notarized }}
           METADATA_PATH: ${{ runner.temp }}/fork-patch-bundle/metadata.json
@@ -1888,6 +1920,8 @@ jobs:
           set -euo pipefail
           node - <<'EOF'
           const fs = require("node:fs");
+          const { execFileSync } = require("node:child_process");
+
           const metadata = JSON.parse(fs.readFileSync(process.env.METADATA_PATH, "utf8"));
           const signed = process.env.SIGNED === "true";
           const notarized = process.env.NOTARIZED === "true";
@@ -1897,14 +1931,212 @@ jobs:
               ? "Signed & notarized (Developer ID)"
               : "Signed (Developer ID, unnotarized)";
 
+          const parseNightly = (tag) =>
+            /^v(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)$/.exec(tag || "")?.slice(1).map(Number) ?? null;
+          const compareNightlies = (a, b) => a.reduce((diff, n, i) => diff || n - b[i], 0);
+          const plural = (count, singular, pluralForm = `${singular}s`) =>
+            `${count} ${count === 1 ? singular : pluralForm}`;
+          const patchDetail = (patch) => (patch.description || patch.branch).trim().replace(/\.$/, "");
+          const ghApiJsonOrNull = (endpoint) => {
+            try {
+              return JSON.parse(execFileSync("gh", ["api", endpoint], { encoding: "utf8" }));
+            } catch (error) {
+              console.warn(`Could not fetch ${endpoint}: ${error.message}`);
+              return null;
+            }
+          };
+
+          function parseUpstreamReleaseBody(body) {
+            const raw = (body || "").trim();
+            const detailsMatch =
+              /<details>\s*<summary>\s*Full changelog\s*<\/summary>([\s\S]*?)<\/details>/i.exec(raw);
+            const summarySection = detailsMatch ? raw.slice(0, detailsMatch.index).trim() : raw;
+            const fullSection = detailsMatch ? detailsMatch[1].trim() : raw;
+
+            let stats = null;
+            let changeCount = 0;
+            let extraCount = 0;
+            let hasFix = false;
+            let hasPerf = false;
+            const bullets = [];
+            const recordExtra = (count, kind) => {
+              extraCount += Number(count);
+              if (/fix/i.test(kind)) hasFix = true;
+              if (/perf/i.test(kind)) hasPerf = true;
+            };
+
+            if (detailsMatch) {
+              for (const rawLine of summarySection.split(/\r?\n/)) {
+                const line = rawLine.trim();
+                const headerMatch = !stats && /^\*\*v\S+\*\*\s*·\s*(.+)$/.exec(line);
+                if (headerMatch) {
+                  stats = headerMatch[1].trim();
+                  changeCount = Number(/^(\d+)\s+change/.exec(stats)?.[1] || 0);
+                  continue;
+                }
+                const plusMatch = /^### Plus (\d+) more (.+?)\.?$/.exec(line);
+                if (plusMatch) {
+                  recordExtra(plusMatch[1], plusMatch[2]);
+                  continue;
+                }
+                const countMatch =
+                  /^\*\*(\d+)\s+(bug fix(?:es)?|performance improvements?|bug fixes and performance improvements)\.\*\*$/i.exec(line);
+                if (countMatch) {
+                  recordExtra(countMatch[1], countMatch[2]);
+                  continue;
+                }
+                if (/^[-*]\s+/.test(line)) bullets.push(line.replace(/^[-*]\s+/, ""));
+              }
+            } else {
+              const rawBullets = [];
+              for (const rawLine of summarySection.split(/\r?\n/)) {
+                const line = rawLine.trim();
+                const normalized = line.toLowerCase().replace(/[*_`#]/g, "").trim();
+                if (normalized === "new contributors" || normalized === "full changelog") break;
+                if (/^[-*]\s+/.test(line)) rawBullets.push(line.replace(/^[-*]\s+/, ""));
+              }
+              bullets.push(...rawBullets.reverse().slice(0, 7));
+              if (rawBullets.length > 7) recordExtra(rawBullets.length - 7, "fix");
+              changeCount = rawBullets.length;
+            }
+
+            return { stats, changeCount, bullets, extraCount, hasFix, hasPerf, fullSection };
+          }
+
+          const upstreamChanged = metadata.previousUpstreamTag !== metadata.upstreamTag;
+          let upstreamReleases = [];
+          if (upstreamChanged) {
+            const prevParsed = parseNightly(metadata.previousUpstreamTag);
+            const currParsed = parseNightly(metadata.upstreamTag);
+            const listed = ghApiJsonOrNull(`repos/${metadata.upstreamRepo}/releases?per_page=30`);
+            if (Array.isArray(listed)) {
+              upstreamReleases = listed
+                .filter((release) => {
+                  if (!release || release.draft) return false;
+                  const parsed = parseNightly(release.tag_name);
+                  if (!parsed) return false;
+                  return prevParsed && currParsed
+                    ? compareNightlies(parsed, prevParsed) > 0 && compareNightlies(parsed, currParsed) <= 0
+                    : release.tag_name === metadata.upstreamTag;
+                })
+                .sort((a, b) => compareNightlies(parseNightly(b.tag_name), parseNightly(a.tag_name)));
+            }
+            if (upstreamReleases.length === 0) {
+              const single = ghApiJsonOrNull(
+                `repos/${metadata.upstreamRepo}/releases/tags/${encodeURIComponent(metadata.upstreamTag)}`,
+              );
+              if (single && !single.draft) upstreamReleases = [single];
+            }
+          }
+
+          const forkBullets = [];
+          const changes = metadata.patchChanges;
+          const updatedPatches = changes?.updated || [];
+          for (const patch of changes?.added || []) {
+            forkBullets.push(`**Added fork patch.** ${patchDetail(patch)}.`);
+          }
+          for (const patch of changes?.removed || []) {
+            const label = patch.mergedUpstream ? "Merged upstream." : "Removed fork patch.";
+            forkBullets.push(`**${label}** ${patchDetail(patch)}.`);
+          }
+          if (updatedPatches.length === 1) {
+            forkBullets.push(`**Updated fork patch.** ${patchDetail(updatedPatches[0])}.`);
+          } else if (updatedPatches.length > 1) {
+            const detail =
+              updatedPatches.length <= 3
+                ? updatedPatches.map((p) => p.branch).join(", ")
+                : "Refreshed existing fork patches for this build";
+            forkBullets.push(`**Updated ${updatedPatches.length} fork patches.** ${detail}.`);
+          }
+          const forkChangeCount =
+            (changes?.added?.length || 0) + (changes?.removed?.length || 0) + updatedPatches.length;
+
+          const parsedUpstream = upstreamReleases.map((release) => ({
+            tag: release.tag_name,
+            ...parseUpstreamReleaseBody(release.body),
+          }));
+          const allUpstreamBullets = parsedUpstream.flatMap((entry) => entry.bullets);
+          const shownUpstreamBullets = allUpstreamBullets.slice(0, Math.max(0, 8 - forkBullets.length));
+          const overflowCount = allUpstreamBullets.length - shownUpstreamBullets.length;
+          const summaryBullets = [...forkBullets, ...shownUpstreamBullets];
+          const extraCount =
+            overflowCount + parsedUpstream.reduce((sum, entry) => sum + entry.extraCount, 0);
+          const hasFix = parsedUpstream.some((entry) => entry.hasFix);
+          const hasPerf = parsedUpstream.some((entry) => entry.hasPerf);
+          const extraKind =
+            overflowCount > 0
+              ? hasFix || hasPerf
+                ? "upstream changes"
+                : plural(extraCount, "change").replace(/^\d+ /, "")
+              : hasFix && hasPerf
+                ? "bug fixes and performance improvements"
+                : hasFix
+                  ? extraCount === 1
+                    ? "bug fix"
+                    : "bug fixes"
+                  : hasPerf
+                    ? extraCount === 1
+                      ? "performance improvement"
+                      : "performance improvements"
+                    : "changes";
+
+          const forkSuffix = forkChangeCount > 0 ? ` + ${plural(forkChangeCount, "fork change")}` : "";
+          const totalUpstreamChanges = parsedUpstream.reduce((sum, entry) => sum + entry.changeCount, 0);
+          const headerStats =
+            parsedUpstream.length === 1 && parsedUpstream[0].stats
+              ? `${parsedUpstream[0].stats}${forkSuffix}`
+              : parsedUpstream.length > 0 && totalUpstreamChanges > 0
+                ? `${plural(totalUpstreamChanges, "upstream change")} across ${plural(parsedUpstream.length, "nightly", "nightlies")}${forkSuffix}`
+                : parsedUpstream.length > 0
+                  ? `based on upstream ${metadata.upstreamTag}${forkSuffix}`
+                  : forkChangeCount > 0
+                    ? `${plural(forkChangeCount, "fork patch change")} on upstream ${metadata.upstreamTag}`
+                    : `fork build update on upstream ${metadata.upstreamTag}`;
+
+          const summaryBody =
+            summaryBullets.length > 0
+              ? [
+                  summaryBullets.map((bullet) => `- ${bullet}`).join("\n"),
+                  ...(extraCount > 0 ? [`### Plus ${extraCount} more ${extraKind}.`] : []),
+                ].join("\n\n")
+              : extraCount > 0
+                ? `**${extraCount} ${extraKind}.**`
+                : upstreamChanged
+                  ? `Updated to upstream ${metadata.upstreamTag}.`
+                  : `Updated fork packaging and branding on upstream ${metadata.upstreamTag}.`;
+
+          const fullChangelogParts = parsedUpstream
+            .filter((entry) => entry.fullSection)
+            .map(
+              (entry) =>
+                `## Upstream [${entry.tag}](https://github.com/${metadata.upstreamRepo}/releases/tag/${encodeURIComponent(entry.tag)})\n\n${entry.fullSection}`,
+            );
+          const fullChangelogBody =
+            fullChangelogParts.length > 0
+              ? fullChangelogParts.join("\n\n")
+              : upstreamChanged
+                ? `See upstream release [${metadata.upstreamTag}](https://github.com/${metadata.upstreamRepo}/releases/tag/${encodeURIComponent(metadata.upstreamTag)}).`
+                : `No upstream changes since \`${metadata.upstreamTag}\`.`;
+
           const appliedLines = metadata.applied.length
             ? metadata.applied.map((entry) => `- \`${entry}\``).join("\n")
             : "- None";
-          const skippedLines = metadata.skipped.length
-            ? metadata.skipped.map((entry) => `- \`${entry}\``).join("\n")
-            : "- None";
+          const skippedSection = metadata.skipped.length
+            ? ["", "### Skipped Patches (Merged Upstream)", metadata.skipped.map((entry) => `- \`${entry}\``).join("\n")]
+            : [];
 
           const notes = [
+            `**v${metadata.version}** · ${headerStats}`,
+            "",
+            summaryBody,
+            "",
+            "<details>",
+            "<summary>Full changelog</summary>",
+            "",
+            fullChangelogBody,
+            "",
+            "</details>",
+            "",
             `> [!NOTE]`,
             `> **Unofficial Fork Build:** This is an unofficial fork release built from the open-source [T3 Code](https://github.com/${metadata.upstreamRepo}) source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.`,
             "",
@@ -1915,9 +2147,7 @@ jobs:
             "",
             "### Applied Fork Patches",
             appliedLines,
-            "",
-            "### Skipped Patches (Merged Upstream)",
-            skippedLines,
+            ...skippedSection,
             "",
             `<!-- fork-fingerprint: ${metadata.fingerprint} -->`,
             "",
