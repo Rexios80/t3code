@@ -44,6 +44,10 @@
     {
       "branch": "t3/ignore-scratch-tracked-folders",
       "description": "Ignore scratch directory repositories in No project trackedFolders auto-discovery"
+    },
+    {
+      "branch": "t3/sync-settings-environments",
+      "description": "Copy portable settings and provider configurations between environments"
     }
   ]
 }
