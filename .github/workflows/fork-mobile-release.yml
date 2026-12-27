@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: "Target platform (both, ios, android)"
+        description: "Target platform (both, ios, android, testflight-groups)"
         required: false
         default: "both"
         type: choice
@@ -15,6 +15,7 @@ on:
           - both
           - ios
           - android
+          - testflight-groups
       release_tag:
         description: "Optional release tag to build (defaults to latest fork nightly release)"
         required: false
@@ -53,6 +54,7 @@ jobs:
       version: ${{ steps.target.outputs.version }}
       run_ios: ${{ steps.target.outputs.run_ios }}
       run_android: ${{ steps.target.outputs.run_android }}
+      run_testflight_distribute: ${{ steps.target.outputs.run_testflight_distribute }}
       should_upload: ${{ steps.target.outputs.should_upload }}
     steps:
       - id: target
@@ -79,6 +81,7 @@ jobs:
               echo "version=1.0.0" >> "$GITHUB_OUTPUT"
               echo "run_ios=false" >> "$GITHUB_OUTPUT"
               echo "run_android=false" >> "$GITHUB_OUTPUT"
+              echo "run_testflight_distribute=false" >> "$GITHUB_OUTPUT"
               echo "should_upload=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -98,6 +101,11 @@ jobs:
           else
             echo "run_android=false" >> "$GITHUB_OUTPUT"
           fi
+          if [[ "$INPUT_PLATFORM" == "testflight-groups" || ( ( "$INPUT_PLATFORM" == "both" || "$INPUT_PLATFORM" == "ios" ) && "$INPUT_UPLOAD" == "true" ) ]]; then
+            echo "run_testflight_distribute=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_testflight_distribute=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "should_upload=$INPUT_UPLOAD" >> "$GITHUB_OUTPUT"
 
   build_ios:
@@ -106,6 +114,8 @@ jobs:
     if: ${{ needs.resolve.outputs.run_ios == 'true' }}
     runs-on: namespace-profile-macos
     timeout-minutes: 60
+    outputs:
+      build_number: ${{ steps.build_number.outputs.value }}
     steps:
       - name: Select newest Xcode
         shell: bash
@@ -280,6 +290,29 @@ jobs:
             echo "- Bundle ID: \`${T3CODE_MOBILE_IOS_BUNDLE_ID}\`"
             echo "- Build number: \`$NEXT_BUILD\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  distribute_ios:
+    name: Distribute iOS to TestFlight groups
+    needs: [resolve, build_ios]
+    if: ${{ !cancelled() && needs.resolve.outputs.run_testflight_distribute == 'true' && (needs.build_ios.result == 'success' || needs.build_ios.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout fork scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: fork
+          sparse-checkout: fork/scripts
+
+      - name: Configure TestFlight groups and distribute build
+        env:
+          ASC_BUNDLE_ID: ${{ env.T3CODE_MOBILE_IOS_BUNDLE_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          BUILD_NUMBER: ${{ needs.build_ios.outputs.build_number }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: node fork/scripts/testflight-distribute.mjs
 
   build_android:
     name: Build Android (APK)
