@@ -7,12 +7,13 @@ import {
   supportsSharedSettingsSync,
 } from "@t3tools/client-runtime/state/shared-settings";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { AuthEnvironmentMaintainScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
+  AUTO_INSTALL_UPDATES_IDLE_PRESET_MINUTES,
   type AgentFeedbackMode,
   type ProjectScopedServerSettingKey,
   type ResponseStreamingMode,
@@ -24,6 +25,7 @@ import {
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
+  requiredScopesForServerSettingsPatch,
 } from "@t3tools/contracts/settings";
 import { msg, part, plural, type Msg } from "gt-i18n";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -96,6 +98,25 @@ interface Choice<T> {
   readonly title: string | Msg;
   readonly description: string | Msg;
 }
+
+function autoInstallIdleLabel(minutes: number) {
+  if (minutes >= 60 && minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return msg`${plural({ count: hours }, { one: part`${{ count: hours }} hour`, other: part`${{ count: hours }} hours` })}`;
+  }
+  return msg`${plural({ count: minutes }, { one: part`${{ count: minutes }} minute`, other: part`${{ count: minutes }} minutes` })}`;
+}
+
+const AUTO_INSTALL_IDLE_CHOICES: ReadonlyArray<{
+  readonly value: number | null;
+  readonly title: string | Msg;
+}> = [
+  { value: null, title: msg({ context: "setting disabled" })`Off` },
+  ...AUTO_INSTALL_UPDATES_IDLE_PRESET_MINUTES.map((minutes) => ({
+    value: minutes,
+    title: autoInstallIdleLabel(minutes),
+  })),
+];
 
 const WORKSPACE_CHOICES: ReadonlyArray<Choice<ThreadEnvMode | null>> = [
   {
@@ -473,6 +494,11 @@ export function ServerSettingsScreen() {
     targets.every((target) =>
       readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
     );
+  const canMaintain =
+    targets.length > 0 &&
+    targets.every((target) =>
+      readEnvironmentScope(target.environment.environmentId, AuthEnvironmentMaintainScope),
+    );
   const pending = pendingWrites > 0;
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const rememberedApprovals =
@@ -523,10 +549,13 @@ export function ServerSettingsScreen() {
       };
       return;
     }
+    const requiredScopes = requiredScopesForServerSettingsPatch(patch);
     if (
       targets.length === 0 ||
       !targets.every((target) =>
-        readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
+        requiredScopes.every((scope) =>
+          readEnvironmentScope(target.environment.environmentId, scope),
+        ),
       )
     ) {
       return;
@@ -947,12 +976,51 @@ export function ServerSettingsScreen() {
         ) : null}
 
         {page === "maintenance" ? (
-          <MaintenanceSections
-            projectSelected={projectSelected}
-            toggle={toggle}
-            onOpenEnvironment={(environmentId) => navigation.push("Environment", { environmentId })}
-            targets={selectedTargets}
-          />
+          <>
+            <MaintenanceSections
+              projectSelected={projectSelected}
+              toggle={toggle}
+              onOpenEnvironment={(environmentId) =>
+                navigation.push("Environment", { environmentId })
+              }
+              targets={selectedTargets}
+            />
+            <GroupedSection
+              title={
+                !pending && isMixed("autoInstallUpdatesAfterIdleMinutes")
+                  ? `${m(msg("Auto-install updates when idle"))} · ${m(msg("Mixed"))}`
+                  : m(msg("Auto-install updates when idle"))
+              }
+              footer={
+                managed("autoInstallUpdatesAfterIdleMinutes") ??
+                (projectSelected
+                  ? m(msg("Environment-wide setting. Select All projects to change it."))
+                  : m(
+                      msg(
+                        "Automatically install ready T3 Code updates after all threads have been idle for this long.",
+                      ),
+                    ))
+              }
+            >
+              {AUTO_INSTALL_IDLE_CHOICES.map((choice) => (
+                <ChoiceRow
+                  key={String(choice.value)}
+                  title={m(choice.title)}
+                  selected={
+                    !isMixed("autoInstallUpdatesAfterIdleMinutes") &&
+                    reference.settings.autoInstallUpdatesAfterIdleMinutes === choice.value
+                  }
+                  disabled={
+                    !canMaintain ||
+                    pending ||
+                    projectSelected ||
+                    managed("autoInstallUpdatesAfterIdleMinutes") !== undefined
+                  }
+                  onPress={() => write({ autoInstallUpdatesAfterIdleMinutes: choice.value })}
+                />
+              ))}
+            </GroupedSection>
+          </>
         ) : null}
 
         {error === null ? null : <Note tone="danger">{error}</Note>}

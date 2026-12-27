@@ -13153,5 +13153,12 @@
   "bb1270b2126e33f3": ["En ", ["count"], " entornos"],
   "7411bdeb7cecff5d": ["¿Cerrar la sesión de los demás clientes en ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["¿Cerrar la sesión de los demás clientes en ", ["count"], " entornos?"],
-  "5effc6199cade99e": ["Los vínculos de otros equipos dejan de funcionar: ", ["machines"], "."]
+  "5effc6199cade99e": ["Los vínculos de otros equipos dejan de funcionar: ", ["machines"], "."],
+  "74dc3956b380d314": "Desactivado",
+  "86df38dc79ddadb3": [["count", "plural", { "one": [["count"], " hora"], "other": [["count"], " horas"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " minuto"], "other": [["count"], " minutos"] }]],
+  "a5cced4559d9c58a": "Instala automáticamente las actualizaciones listas de T3 Code cuando todos los hilos lleven este tiempo inactivos.",
+  "a2e6ad306f5a46a8": "Restablecer la instalación automática de actualizaciones al estar inactivo",
+  "2b295c68a27f4d02": "Instalar actualizaciones automáticamente al estar inactivo",
+  "1648d3e84b86c068": "automático actualización reinicio inactivo hilos desatendido espera minutos horas servidor escritorio"
 }

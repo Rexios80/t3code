@@ -13978,5 +13978,12 @@
   "bb1270b2126e33f3": ["W środowiskach: ", ["count"]],
   "7411bdeb7cecff5d": ["Wylogować wszystkich pozostałych klientów na ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["Wylogować wszystkich pozostałych klientów w środowiskach (", ["count"], ")?"],
-  "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."]
+  "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."],
+  "74dc3956b380d314": "Wyłączone",
+  "86df38dc79ddadb3": [["count", "plural", { "few": [["count"], " godziny"], "many": [["count"], " godzin"], "one": [["count"], " godzina"], "other": [["count"], " godzin"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "few": [["count"], " minuty"], "many": [["count"], " minut"], "one": [["count"], " minuta"], "other": [["count"], " minut"] }]],
+  "a5cced4559d9c58a": "Automatycznie instaluj gotowe aktualizacje T3 Code, gdy wszystkie wątki są bezczynne przez ten czas.",
+  "a2e6ad306f5a46a8": "Przywróć domyślne ustawienie automatycznej instalacji aktualizacji przy bezczynności",
+  "2b295c68a27f4d02": "Automatycznie instaluj aktualizacje przy bezczynności",
+  "1648d3e84b86c068": "automatyczna aktualizacja restart bezczynność wątki opóźnienie minuty godziny serwer pulpit"
 }

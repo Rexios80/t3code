@@ -8253,5 +8253,8 @@
   "bb1270b2126e33f3": ["Em ", ["count"], " ambientes"],
   "7411bdeb7cecff5d": ["Desconectar todos os outros clientes em ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["Desconectar todos os outros clientes em ", ["count"], " ambientes?"],
-  "5effc6199cade99e": ["Os vínculos de outras máquinas param de funcionar: ", ["machines"], "."]
+  "5effc6199cade99e": ["Os vínculos de outras máquinas param de funcionar: ", ["machines"], "."],
+  "74dc3956b380d314": "Desativado",
+  "a5cced4559d9c58a": "Instala automaticamente atualizações prontas do T3 Code depois que todas as threads ficarem ociosas por este tempo.",
+  "2b295c68a27f4d02": "Instalar atualizações automaticamente ao ficar ocioso"
 }

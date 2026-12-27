@@ -18,8 +18,10 @@ import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
@@ -82,6 +84,14 @@ export class ServerSelfUpdate extends Context.Service<
       requestId: string,
       onHandoffAccepted?: () => Effect.Effect<void>,
     ) => Effect.Effect<never, ServerSelfUpdateError>;
+    readonly stagedUpdates: Effect.Effect<
+      {
+        readonly latest: Option.Option<string>;
+        readonly changes: Stream.Stream<Option.Option<string>>;
+      },
+      never,
+      Scope.Scope
+    >;
   }
 >()("t3/cloud/selfUpdate/ServerSelfUpdate") {}
 
@@ -186,6 +196,8 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const installing = yield* Ref.make(false);
   const refusedUpdates = yield* RefusedUpdates;
+  const stagedVersionRef = yield* Ref.make(Option.none<string>());
+  const stagedVersionChanges = yield* PubSub.sliding<Option.Option<string>>(8);
 
   yield* pruneRuntimes({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
     Effect.forkScoped,
@@ -337,7 +349,6 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     channel !== "preview" &&
     managedUpdateRefusal(policy.document, channel) === undefined
   ) {
-    let staged: string | undefined;
     // A refused runtime is deleted, so staging it again would download it every hour.
     let refused: string | undefined;
     // Releases from before `untilRestart` do not say whether a refusal lasts. They check the
@@ -360,6 +371,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       const targetVersion = yield* mirror === undefined
         ? resolveNewestVersion(channel)
         : resolveMirrorVersion(mirror, channel);
+      const staged = Option.getOrUndefined(yield* Ref.get(stagedVersionRef));
       if (
         !isExactServiceVersion(targetVersion) ||
         targetVersion === refused ||
@@ -378,11 +390,16 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
           }),
         ),
       );
-      staged = targetVersion;
+      yield* Ref.set(stagedVersionRef, Option.some(targetVersion));
+      yield* PubSub.publish(stagedVersionChanges, Option.some(targetVersion));
       yield* Effect.logInfo("Server update ready to install.", { targetVersion });
       // A long-running nightly service can see many releases between restarts.
       if (!(yield* Ref.get(installing))) {
-        yield* pruneRuntimes({ baseDir: serverConfig.baseDir, managed: true, staged });
+        yield* pruneRuntimes({
+          baseDir: serverConfig.baseDir,
+          managed: true,
+          staged: targetVersion,
+        });
       }
     });
     yield* forkParked(
@@ -403,6 +420,11 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         return desktopAppUpdate.commit(requestId, onHandoffAccepted);
       },
     ),
+    stagedUpdates: Effect.gen(function* () {
+      const subscription = yield* PubSub.subscribe(stagedVersionChanges);
+      const latest = yield* Ref.get(stagedVersionRef);
+      return { latest, changes: Stream.fromSubscription(subscription) };
+    }),
   });
 });
 

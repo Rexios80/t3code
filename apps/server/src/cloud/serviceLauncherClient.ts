@@ -125,6 +125,7 @@ export class ServiceLauncherClient extends Context.Service<
     /** The supervising launcher's protocol. A remote update never replaces the launcher,
         so it can be older than this runtime's own. */
     readonly protocol: SupportedLauncherProtocol | undefined;
+    readonly lastUpdateOutcome?: ServerSelfUpdateOutcome | undefined;
     readonly requestUpdate: (input: {
       readonly targetVersion: string;
       readonly dbPath: string;
@@ -512,6 +513,7 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
   return ServiceLauncherClient.of({
     managed,
     protocol: context?.protocol,
+    lastUpdateOutcome: outcome,
     requestUpdate,
     prepareTrial,
   });

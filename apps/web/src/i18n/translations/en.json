@@ -12619,5 +12619,12 @@
   "bb1270b2126e33f3": ["On ", ["count"], " environments"],
   "7411bdeb7cecff5d": ["Sign out all other clients on ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["Sign out all other clients on ", ["count"], " environments?"],
-  "5effc6199cade99e": ["Links from other machines stop working: ", ["machines"], "."]
+  "5effc6199cade99e": ["Links from other machines stop working: ", ["machines"], "."],
+  "74dc3956b380d314": "Off",
+  "86df38dc79ddadb3": [["count", "plural", { "one": [["count"], " hour"], "other": [["count"], " hours"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " minute"], "other": [["count"], " minutes"] }]],
+  "a5cced4559d9c58a": "Automatically install ready T3 Code updates after all threads have been idle for this long.",
+  "a2e6ad306f5a46a8": "Reset auto-install updates when idle to default",
+  "2b295c68a27f4d02": "Auto-install updates when idle",
+  "1648d3e84b86c068": "automatic update restart idle threads unattended delay minutes hours server desktop"
 }

@@ -13407,5 +13407,12 @@
   "bb1270b2126e33f3": ["Auf ", ["count"], " Umgebungen"],
   "7411bdeb7cecff5d": ["Alle anderen Clients auf ", ["environment"], " abmelden?"],
   "a3ba97233cdeb61c": ["Alle anderen Clients auf ", ["count"], " Umgebungen abmelden?"],
-  "5effc6199cade99e": ["Verknüpfungen von anderen Rechnern funktionieren dann nicht mehr: ", ["machines"], "."]
+  "5effc6199cade99e": ["Verknüpfungen von anderen Rechnern funktionieren dann nicht mehr: ", ["machines"], "."],
+  "74dc3956b380d314": "Aus",
+  "86df38dc79ddadb3": [["count", "plural", { "one": [["count"], " Stunde"], "other": [["count"], " Stunden"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " Minute"], "other": [["count"], " Minuten"] }]],
+  "a5cced4559d9c58a": "Bereite T3 Code-Updates automatisch installieren, nachdem alle Threads so lange inaktiv waren.",
+  "a2e6ad306f5a46a8": "Automatische Update-Installation bei Inaktivität zurücksetzen",
+  "2b295c68a27f4d02": "Updates bei Inaktivität automatisch installieren",
+  "1648d3e84b86c068": "automatisch update neustart inaktiv threads unbeaufsichtigt verzögerung minuten stunden server desktop"
 }

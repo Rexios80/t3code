@@ -1071,6 +1071,15 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
   },
   {
+    id: "auto-install-updates-when-idle",
+    title: msg("Auto-install updates when idle"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("automatic update restart idle threads unattended delay minutes hours server desktop"),
+    ],
+  },
+  {
     id: "continue-threads-after-server-update",
     title: msg("Continue threads after restarts"),
     to: "/settings/maintenance",

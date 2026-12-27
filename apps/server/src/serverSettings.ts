@@ -849,6 +849,7 @@ const unreadableSettings = (
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ): ServerSettings => ({
   ...managed.defaults,
+  autoInstallUpdatesAfterIdleMinutes: null,
   continueThreadsAfterServerUpdate: false,
   usageHistoryRetentionDays: "unlimited",
   deleteOldToolCalls: false,

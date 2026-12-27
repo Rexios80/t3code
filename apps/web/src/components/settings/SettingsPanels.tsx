@@ -15,10 +15,12 @@ import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { AuthEnvironmentMaintainScope } from "@t3tools/contracts/auth";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   AgentFeedbackMode,
+  AUTO_INSTALL_UPDATES_IDLE_PRESET_MINUTES,
   IDLE_COMPACTION_MODES,
   globalIdleCompaction,
   DEFAULT_UNIFIED_SETTINGS,
@@ -99,6 +101,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../../state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { useEnvironmentsWithScope } from "../../state/session";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
@@ -2648,15 +2651,51 @@ function AgentFeedbackRow() {
   );
 }
 
+const AUTO_INSTALL_OFF_VALUE = "off";
+
+function formatAutoInstallIdleMinutesLabel(
+  minutes: number | null,
+  resolve: ReturnType<typeof useMessages>,
+): string {
+  if (minutes === null) {
+    return resolve(msg({ context: "setting disabled" })`Off`);
+  }
+  if (minutes >= 60 && minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return resolve(
+      msg`${plural({ count: hours }, { one: part`${{ count: hours }} hour`, other: part`${{ count: hours }} hours` })}`,
+    );
+  }
+  return resolve(
+    msg`${plural({ count: minutes }, { one: part`${{ count: minutes }} minute`, other: part`${{ count: minutes }} minutes` })}`,
+  );
+}
+
 export function MaintenanceSettingsPanel() {
   const setting = useSearchableSetting();
   const gt = useGT();
+  const messages = useMessages();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const { scope, environment, connectedEnvironments, configPending } = useSettingsScope();
   const environmentId = environment?.environmentId ?? null;
   const isEnvironmentScope = scope.environmentIds.length === 1 && environmentId !== null;
   const hasServerTargets = connectedEnvironments.length > 0;
+  const maintainableIds = useEnvironmentsWithScope(
+    connectedEnvironments,
+    AuthEnvironmentMaintainScope,
+  );
+  const canMaintainAll =
+    hasServerTargets &&
+    connectedEnvironments.every((target) => maintainableIds.has(target.environmentId));
+  const mixedAutoInstallIdleMinutes = useScopedSettingsMixed([
+    "autoInstallUpdatesAfterIdleMinutes",
+  ]);
+  const autoInstallSelectValue = mixedAutoInstallIdleMinutes
+    ? null
+    : settings.autoInstallUpdatesAfterIdleMinutes === null
+      ? AUTO_INSTALL_OFF_VALUE
+      : String(settings.autoInstallUpdatesAfterIdleMinutes);
 
   return (
     <SettingsPageContainer>
@@ -2688,6 +2727,73 @@ export function MaintenanceSettingsPanel() {
               }
               aria-label={gt`Check provider versions`}
             />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          settingKeys={["autoInstallUpdatesAfterIdleMinutes"]}
+          {...setting("auto-install-updates-when-idle")}
+          description={gt`Automatically install ready T3 Code updates after all threads have been idle for this long.`}
+          resetAction={
+            canMaintainAll &&
+            settings.autoInstallUpdatesAfterIdleMinutes !==
+              DEFAULT_UNIFIED_SETTINGS.autoInstallUpdatesAfterIdleMinutes ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset auto-install updates when idle to default`}
+                onClick={() =>
+                  updateSettings({
+                    autoInstallUpdatesAfterIdleMinutes:
+                      DEFAULT_UNIFIED_SETTINGS.autoInstallUpdatesAfterIdleMinutes,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={autoInstallSelectValue}
+              disabled={!canMaintainAll}
+              onValueChange={(value) => {
+                if (value === null) return;
+                if (value === AUTO_INSTALL_OFF_VALUE) {
+                  updateSettings({ autoInstallUpdatesAfterIdleMinutes: null });
+                  return;
+                }
+                const parsed = Number.parseInt(value, 10);
+                if (Number.isInteger(parsed)) {
+                  updateSettings({ autoInstallUpdatesAfterIdleMinutes: parsed });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-full sm:w-56"
+                aria-label={gt`Auto-install updates when idle`}
+              >
+                <SelectValue>
+                  {(value: string | null) => {
+                    if (value === null) return gt`Mixed`;
+                    if (value === AUTO_INSTALL_OFF_VALUE) {
+                      return formatAutoInstallIdleMinutesLabel(null, messages);
+                    }
+                    const parsed = Number.parseInt(value, 10);
+                    return Number.isInteger(parsed)
+                      ? formatAutoInstallIdleMinutesLabel(parsed, messages)
+                      : value;
+                  }}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem hideIndicator value={AUTO_INSTALL_OFF_VALUE}>
+                  {formatAutoInstallIdleMinutesLabel(null, messages)}
+                </SelectItem>
+                {AUTO_INSTALL_UPDATES_IDLE_PRESET_MINUTES.map((minutes) => (
+                  <SelectItem key={minutes} hideIndicator value={String(minutes)}>
+                    {formatAutoInstallIdleMinutesLabel(minutes, messages)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           }
         />
         <SettingsRow

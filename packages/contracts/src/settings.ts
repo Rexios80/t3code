@@ -1,6 +1,7 @@
 import { ReadAloudPreference } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
+  AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
   AuthAccessWriteScope,
   AuthSettingsWriteScope,
@@ -1542,6 +1543,16 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+const MIN_AUTO_INSTALL_UPDATES_IDLE_MINUTES = 1;
+const MAX_AUTO_INSTALL_UPDATES_IDLE_MINUTES = 1440;
+export const AUTO_INSTALL_UPDATES_IDLE_PRESET_MINUTES = [5, 15, 30, 60, 120] as const;
+export const AutoInstallUpdatesAfterIdleMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_AUTO_INSTALL_UPDATES_IDLE_MINUTES,
+    maximum: MAX_AUTO_INSTALL_UPDATES_IDLE_MINUTES,
+  }),
+);
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1575,6 +1586,10 @@ export const ServerSettings = Schema.Struct({
   telemetryTierUpdatedAt: Schema.optionalKey(IsoDateTime),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   autoUpdateProviders: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Minutes all threads must be idle before installing a ready T3 Code update. Null turns it off. */
+  autoInstallUpdatesAfterIdleMinutes: Schema.NullOr(AutoInstallUpdatesAfterIdleMinutes).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   continueThreadsAfterServerUpdate: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -2395,6 +2410,9 @@ export const ServerSettingsPatch = Schema.Struct({
   telemetryTierUpdatedAt: Schema.optionalKey(IsoDateTime),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   autoUpdateProviders: Schema.optionalKey(Schema.Boolean),
+  autoInstallUpdatesAfterIdleMinutes: Schema.optionalKey(
+    Schema.NullOr(AutoInstallUpdatesAfterIdleMinutes),
+  ),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
@@ -2606,10 +2624,13 @@ export function requiredScopesForServerSettingsPatch(
     patch.removeProjectMcpServer !== undefined || patch.setProjectMcpServer !== undefined;
   let changesSettings = false;
   let changesAccess = false;
+  let changesMaintenance = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
     if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
       changesAccess = true;
+    } else if (key === "autoInstallUpdatesAfterIdleMinutes") {
+      changesMaintenance = true;
     } else if (
       key === "providers" ||
       key === "providerInstances" ||
@@ -2640,9 +2661,12 @@ export function requiredScopesForServerSettingsPatch(
     changesProviders = true;
   }
   return [
-    ...(changesSettings || (!changesProviders && !changesAccess) ? [AuthSettingsWriteScope] : []),
+    ...(changesSettings || (!changesProviders && !changesAccess && !changesMaintenance)
+      ? [AuthSettingsWriteScope]
+      : []),
     ...(changesProviders ? [AuthProvidersManageScope] : []),
     ...(changesAccess ? [AuthAccessWriteScope] : []),
+    ...(changesMaintenance ? [AuthEnvironmentMaintainScope] : []),
     // Saving a script is choosing a command for the host to run, wherever the patch carries it.
     ...(carriesProjectScripts(patch) ? [AuthOrchestrationOperateScope] : []),
   ];
