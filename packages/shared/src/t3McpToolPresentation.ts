@@ -185,6 +185,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   list_issues: tool(["List", "Listing", "Listed", "issues"], "list-issues"),
   read_issue: tool(["Read", "Reading", "Read", "an issue"], "read-issue"),
   create_issue: tool(["File", "Filing", "Filed", "an issue"], "create-issue"),
+  update_issue: tool(["Update", "Updating", "Updated", "an issue"], "set-issue-state"),
   comment_on_issue: tool(
     ["Comment on", "Commenting on", "Commented on", "an issue"],
     "comment-issue",
@@ -369,6 +370,17 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "device",
     "device",
   ),
+  device_exec: tool(["Run", "Running", "Ran", "a device command"], "device", "device"),
+  device_detail: tool(
+    ["Inspect", "Inspecting", "Inspected", "device settings"],
+    "device",
+    "device",
+  ),
+  device_action: tool(
+    ["Perform", "Performing", "Performed", "a device action"],
+    "device",
+    "device",
+  ),
   device_screenshot: tool(
     ["Take a screenshot of", "Taking a screenshot of", "Took a screenshot of", "the device"],
     "device",
@@ -424,6 +436,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
+  t3_git_exec: tool(["Run", "Running", "Ran", "a git command"], "worktree-status"),
+  t3_git_stack: tool(["Run", "Running", "Ran", "a gh stack command"], "worktree-status"),
   t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
   t3_preview_close: tool(["Close", "Closing", "Closed", "a preview tab"], "browser", "browser"),
   t3_environment_read: tool(

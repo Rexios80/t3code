@@ -2059,7 +2059,10 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
       expect(yield* other.listed).toEqual([
         "delegate_task",
+        "device_action",
         "device_close",
+        "device_detail",
+        "device_exec",
         "device_list",
         "device_open",
         "device_screenshot",
@@ -2180,7 +2183,10 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(unknownToolCallArg.error?.message).toContain("Accepted arguments: name, arguments.");
       expect(yield* other.listed).toEqual([
         "delegate_task",
+        "device_action",
         "device_close",
+        "device_detail",
+        "device_exec",
         "device_list",
         "device_open",
         "device_screenshot",
