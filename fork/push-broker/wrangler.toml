@@ -1,0 +1,16 @@
+name = "r5code-push"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[vars]
+ALLOWED_BUNDLE_ID = "dev.rexios.r5code.mobile"
+
+[durable_objects]
+bindings = [
+  { name = "DEVICE_CHANNELS", class_name = "DevicePushChannel" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DevicePushChannel"]
