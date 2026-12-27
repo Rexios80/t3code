@@ -1,0 +1,406 @@
+name: Fork Mobile Release
+
+on:
+  workflow_run:
+    workflows: ["Fork Nightly Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Target platform (both, ios, android)"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - ios
+          - android
+      release_tag:
+        description: "Optional release tag to build (defaults to latest fork nightly release)"
+        required: false
+        default: ""
+        type: string
+      upload:
+        description: "Upload iOS build to TestFlight and attach Android APK to GitHub Release"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: fork-mobile-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  T3CODE_MOBILE_APP_NAME: "R5 Code"
+  T3CODE_MOBILE_SCHEME: "r5code"
+  EXPO_PUBLIC_MOBILE_SCHEME: "r5code"
+  T3CODE_MOBILE_IOS_BUNDLE_ID: "dev.rexios.r5code.mobile"
+  T3CODE_MOBILE_ANDROID_PACKAGE: "dev.rexios.r5code.mobile"
+  T3CODE_MOBILE_UPDATES_ENABLED: "0"
+  APP_VARIANT: "production"
+
+jobs:
+  resolve:
+    name: Resolve release target
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
+      version: ${{ steps.target.outputs.version }}
+      run_ios: ${{ steps.target.outputs.run_ios }}
+      run_android: ${{ steps.target.outputs.run_android }}
+      should_upload: ${{ steps.target.outputs.should_upload }}
+    steps:
+      - id: target
+        name: Resolve latest release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'both' }}
+          INPUT_UPLOAD: ${{ github.event_name == 'workflow_dispatch' && inputs.upload || true }}
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          if [[ -z "$tag" ]]; then
+            tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft == false)][0].tagName')"
+          fi
+          if [[ -z "$tag" || "$tag" == "null" ]]; then
+            echo "::error::Could not resolve a published release tag on $GITHUB_REPOSITORY." >&2
+            exit 1
+          fi
+          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -q -- '-android\.apk$'; then
+              echo "Release $tag already has mobile artifacts; skipping duplicate workflow_run build."
+              echo "tag=$tag" >> "$GITHUB_OUTPUT"
+              echo "version=1.0.0" >> "$GITHUB_OUTPUT"
+              echo "run_ios=false" >> "$GITHUB_OUTPUT"
+              echo "run_android=false" >> "$GITHUB_OUTPUT"
+              echo "should_upload=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          # Strip leading v and any -nightly.* suffix to produce a store-valid marketing version.
+          raw_version="${tag#v}"
+          marketing_version="${raw_version%%-*}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$marketing_version" >> "$GITHUB_OUTPUT"
+          if [[ "$INPUT_PLATFORM" == "both" || "$INPUT_PLATFORM" == "ios" ]]; then
+            echo "run_ios=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_ios=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$INPUT_PLATFORM" == "both" || "$INPUT_PLATFORM" == "android" ]]; then
+            echo "run_android=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_android=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "should_upload=$INPUT_UPLOAD" >> "$GITHUB_OUTPUT"
+
+  build_ios:
+    name: Build iOS (TestFlight)
+    needs: resolve
+    if: ${{ needs.resolve.outputs.run_ios == 'true' }}
+    runs-on: namespace-profile-macos
+    timeout-minutes: 60
+    steps:
+      - name: Select Xcode 26 or later
+        shell: bash
+        run: |
+          set -euo pipefail
+          if xcodebuild -version 2>/dev/null | awk 'NR==1 && $2+0 >= 26 { found=1 } END { exit !found }'; then
+            xcodebuild -version
+            exit 0
+          fi
+          for candidate in $(ls -d /Applications/Xcode_2[6-9]*.app /Applications/Xcode_3*.app 2>/dev/null | sort -V -r); do
+            sudo xcode-select -s "$candidate/Contents/Developer"
+            xcodebuild -version
+            exit 0
+          done
+          echo "::error::Xcode 26+ not found on runner." >&2
+          exit 1
+
+      - name: Checkout release tag
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile...
+
+      - name: Load T3 Connect and R5 push broker config
+        shell: bash
+        env:
+          T3CODE_MOBILE_PUSH_BROKER_URL: ${{ vars.R5_PUSH_BROKER_URL || secrets.R5_PUSH_BROKER_URL }}
+          T3CODE_MOBILE_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || secrets.APPLE_TEAM_ID }}
+          # Keep CFBundleShortVersionString fixed so nightly TestFlight uploads only bump build numbers and skip external beta review.
+          T3CODE_MOBILE_VERSION: "1.0.0"
+        run: |
+          set -euo pipefail
+          for key in T3CODE_CLERK_PUBLISHABLE_KEY T3CODE_CLERK_JWT_TEMPLATE T3CODE_RELAY_URL; do
+            value="$(sed -n "s|^${key}=||p" .env.example | head -n 1)"
+            if [[ -n "$value" ]]; then
+              echo "${key}=${value}" >> "$GITHUB_ENV"
+            fi
+          done
+          clerk_pk="$(sed -n "s|^T3CODE_CLERK_PUBLISHABLE_KEY=||p" .env.example | head -n 1)"
+          clerk_tpl="$(sed -n "s|^T3CODE_CLERK_JWT_TEMPLATE=||p" .env.example | head -n 1)"
+          if [[ -n "$clerk_pk" ]]; then
+            echo "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY=${clerk_pk}" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "$clerk_tpl" ]]; then
+            echo "EXPO_PUBLIC_CLERK_JWT_TEMPLATE=${clerk_tpl}" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "${T3CODE_MOBILE_PUSH_BROKER_URL:-}" ]]; then
+            echo "T3CODE_MOBILE_PUSH_BROKER_URL=${T3CODE_MOBILE_PUSH_BROKER_URL}" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "${T3CODE_MOBILE_APPLE_TEAM_ID:-}" ]]; then
+            echo "T3CODE_MOBILE_APPLE_TEAM_ID=${T3CODE_MOBILE_APPLE_TEAM_ID}" >> "$GITHUB_ENV"
+          fi
+          echo "T3CODE_MOBILE_VERSION=${T3CODE_MOBILE_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Prebuild iOS native project
+        working-directory: apps/mobile
+        env:
+          CI: "1"
+        run: |
+          set -euo pipefail
+          npx expo prebuild --platform ios --clean
+
+      - name: Write App Store Connect auth key
+        if: ${{ secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        run: |
+          set -euo pipefail
+          key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          if [[ "$APPLE_API_KEY" == *"BEGIN PRIVATE KEY"* ]]; then
+            (umask 077 && printf '%s\n' "$APPLE_API_KEY" > "$key_path")
+          else
+            (umask 077 && printf '%s' "$APPLE_API_KEY" | base64 -D > "$key_path")
+          fi
+          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+
+      - name: Compute next TestFlight build number
+        id: build_number
+        env:
+          ASC_BUNDLE_ID: ${{ env.T3CODE_MOBILE_IOS_BUNDLE_ID }}
+          APPLE_API_KEY_PATH: ${{ env.ASC_KEY_PATH }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          pbxproj="$(ls apps/mobile/ios/*.xcodeproj/project.pbxproj | head -n 1)"
+          if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+            export PBXPROJ_PATH="$pbxproj"
+            next_build="$(node .github/scripts/asc-next-build-number.mjs)"
+          else
+            next_build="${GITHUB_RUN_NUMBER}"
+          fi
+          echo "value=$next_build" >> "$GITHUB_OUTPUT"
+
+      - name: Archive iOS app
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || secrets.APPLE_TEAM_ID }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          set -euo pipefail
+          workspace="$(ls -d apps/mobile/ios/*.xcworkspace | head -n 1)"
+          scheme="$(basename "$workspace" .xcworkspace)"
+          xcodebuild archive \
+            -workspace "$workspace" \
+            -scheme "$scheme" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/R5Code.xcarchive" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            PROVISIONING_PROFILE_REQUIRED=NO \
+            PROVISIONING_PROFILE_SUPPORTED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            AppIdentifierPrefix="${APPLE_TEAM_ID}." \
+            CURRENT_PROJECT_VERSION="$NEXT_BUILD"
+
+      - name: Export and upload to TestFlight
+        if: ${{ needs.resolve.outputs.should_upload == 'true' && env.ASC_KEY_PATH != '' }}
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          set -euo pipefail
+          export_plist="$RUNNER_TEMP/ExportOptions.plist"
+          cat > "$export_plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>destination</key>
+            <string>upload</string>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/R5Code.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$export_plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY_ID" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+
+          {
+            echo "### R5 Code iOS TestFlight upload"
+            echo "- Release tag: \`${{ needs.resolve.outputs.tag }}\`"
+            echo "- Bundle ID: \`${T3CODE_MOBILE_IOS_BUNDLE_ID}\`"
+            echo "- Build number: \`$NEXT_BUILD\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build_android:
+    name: Build Android (APK)
+    needs: resolve
+    if: ${{ needs.resolve.outputs.run_android == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Setup Java 17
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile...
+
+      - name: Load T3 Connect, Firebase, and R5 push broker config
+        shell: bash
+        env:
+          T3CODE_MOBILE_PUSH_BROKER_URL: ${{ vars.R5_PUSH_BROKER_URL || secrets.R5_PUSH_BROKER_URL }}
+          ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+          T3CODE_MOBILE_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          for key in T3CODE_CLERK_PUBLISHABLE_KEY T3CODE_CLERK_JWT_TEMPLATE T3CODE_RELAY_URL; do
+            value="$(sed -n "s|^${key}=||p" .env.example | head -n 1)"
+            if [[ -n "$value" ]]; then
+              echo "${key}=${value}" >> "$GITHUB_ENV"
+            fi
+          done
+          clerk_pk="$(sed -n "s|^T3CODE_CLERK_PUBLISHABLE_KEY=||p" .env.example | head -n 1)"
+          clerk_tpl="$(sed -n "s|^T3CODE_CLERK_JWT_TEMPLATE=||p" .env.example | head -n 1)"
+          if [[ -n "$clerk_pk" ]]; then
+            echo "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY=${clerk_pk}" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "$clerk_tpl" ]]; then
+            echo "EXPO_PUBLIC_CLERK_JWT_TEMPLATE=${clerk_tpl}" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "${T3CODE_MOBILE_PUSH_BROKER_URL:-}" ]]; then
+            echo "T3CODE_MOBILE_PUSH_BROKER_URL=${T3CODE_MOBILE_PUSH_BROKER_URL}" >> "$GITHUB_ENV"
+          fi
+          echo "T3CODE_MOBILE_VERSION=${T3CODE_MOBILE_VERSION}" >> "$GITHUB_ENV"
+
+          if [[ -n "${ANDROID_GOOGLE_SERVICES_JSON:-}" ]]; then
+            gs_path="$RUNNER_TEMP/google-services.json"
+            if [[ "$ANDROID_GOOGLE_SERVICES_JSON" == *"project_info"* ]]; then
+              printf '%s\n' "$ANDROID_GOOGLE_SERVICES_JSON" > "$gs_path"
+            else
+              printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON" | base64 -d > "$gs_path"
+            fi
+            echo "T3CODE_ANDROID_GOOGLE_SERVICES_FILE=${gs_path}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Prebuild Android native project
+        working-directory: apps/mobile
+        env:
+          CI: "1"
+        run: |
+          set -euo pipefail
+          npx expo prebuild --platform android --clean
+
+      - name: Build Android release APK
+        working-directory: apps/mobile/android
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          set -euo pipefail
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a --no-daemon
+
+      - name: Sign Android APK
+        id: sign
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          raw_apk="apps/mobile/android/app/build/outputs/apk/release/app-release.apk"
+          out_apk="$RUNNER_TEMP/R5-Code-${VERSION}-android.apk"
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" ]]; then
+            ks_path="$RUNNER_TEMP/r5-release.keystore"
+            (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ks_path")
+            build_tools="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
+            aligned_apk="$RUNNER_TEMP/app-aligned.apk"
+            "$build_tools/zipalign" -f -p 4 "$raw_apk" "$aligned_apk"
+            "$build_tools/apksigner" sign \
+              --ks "$ks_path" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" \
+              --out "$out_apk" \
+              "$aligned_apk"
+            "$build_tools/apksigner" verify "$out_apk"
+          else
+            cp "$raw_apk" "$out_apk"
+          fi
+          echo "apk_path=$out_apk" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: r5-mobile-android-apk
+          path: ${{ steps.sign.outputs.apk_path }}
+          retention-days: 14
+
+      - name: Attach APK to GitHub Release
+        if: ${{ needs.resolve.outputs.should_upload == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          APK_PATH: ${{ steps.sign.outputs.apk_path }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" "$APK_PATH" --repo "$GITHUB_REPOSITORY" --clobber

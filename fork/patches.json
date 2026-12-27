@@ -60,6 +60,10 @@
     {
       "branch": "t3/self-approve-agent-prs",
       "description": "Local head-SHA-pinned sign-off for self-authored PRs across web, mobile, and MCP tools"
+    },
+    {
+      "branch": "t3/r5-mobile-push-broker",
+      "description": "R5 mobile push broker support and custom mobile build configuration"
     }
   ]
 }
