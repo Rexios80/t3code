@@ -52,6 +52,10 @@
     {
       "branch": "t3/improve-pr-stack-navigation",
       "description": "PR stack header stepper, intent prefetching, and layer navigation shortcuts"
+    },
+    {
+      "branch": "t3/add-markdown-preview",
+      "description": "Rendered Markdown preview toggle in Diff panel and PR Code tab"
     }
   ]
 }
