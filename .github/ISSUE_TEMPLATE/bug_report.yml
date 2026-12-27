@@ -1,16 +1,14 @@
 name: Bug report
-description: Report broken behavior, regressions, crashes, or reliability issues.
+description: Report a bug in R5 Code builds or fork patches.
 title: "[Bug]: "
 labels:
   - bug
-  - needs-triage
 body:
   - type: markdown
     attributes:
       value: |
-        Use this form for broken behavior, regressions, crashes, or reliability problems.
-        Feature requests belong in [Discussions](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-        Search existing issues first and keep the report focused on one problem.
+        Use this form for bugs in R5 Code builds, installers, or fork patches.
+        If the same bug also reproduces in official T3 Code, please report it upstream at [pingdotgg/t3code](https://github.com/pingdotgg/t3code/issues).
 
   - type: checkboxes
     id: checks
@@ -19,23 +17,24 @@ body:
       options:
         - label: I searched existing issues and did not find a duplicate.
           required: true
-        - label: I included enough detail to reproduce or investigate the problem.
+        - label: I believe this issue is specific to R5 Code (or I noted whether it also happens in official T3 Code).
           required: true
 
-  - type: dropdown
-    id: area
+  - type: input
+    id: version
     attributes:
-      label: Area
-      description: Which part of the project is affected?
-      options:
-        - apps/web
-        - apps/server
-        - apps/desktop
-        - apps/mobile
-        - packages/contracts or packages/shared
-        - Build, CI, or release tooling
-        - Docs
-        - Not sure
+      label: R5 Code version
+      description: Release tag or version shown in About / Settings.
+      placeholder: v0.1.19-nightly.20261226.43
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Platform and environment
+      description: OS, architecture, installer type (DMG, AppImage, deb, NSIS), and provider if relevant.
+      placeholder: macOS 15.3 (arm64), DMG
     validations:
       required: true
 
@@ -43,12 +42,10 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Provide a minimal, deterministic repro.
+      description: Minimal steps to trigger the problem.
       placeholder: |
-        1. Start the app with ...
-        2. Open ...
-        3. Disconnect the network
-        4. Reconnect and send another prompt
+        1. Open R5 Code
+        2. ...
     validations:
       required: true
 
@@ -56,7 +53,6 @@ body:
     id: expected
     attributes:
       label: Expected behavior
-      placeholder: The thread should resume normally and accept the new message.
     validations:
       required: true
 
@@ -64,56 +60,12 @@ body:
     id: actual
     attributes:
       label: Actual behavior
-      placeholder: The composer clears, no new turn starts, and the session stays in a pending state.
     validations:
       required: true
-
-  - type: dropdown
-    id: impact
-    attributes:
-      label: Impact
-      description: How bad is this in practice?
-      options:
-        - Blocks work completely
-        - Major degradation or frequent failure
-        - Minor bug or occasional failure
-        - Cosmetic issue
-    validations:
-      required: true
-
-  - type: input
-    id: version
-    attributes:
-      label: Version or commit
-      description: Release version, commit SHA, or branch name if known.
-      placeholder: main @ abc1234
-
-  - type: input
-    id: environment
-    attributes:
-      label: Environment
-      description: OS, browser or desktop app version, Node/Bun version, provider/model if relevant.
-      placeholder: macOS 15.3, Chrome 135, Bun 1.3.9, Codex app-server ...
 
   - type: textarea
     id: logs
     attributes:
-      label: Logs or stack traces
-      description: Paste the most relevant output only. Redact secrets.
+      label: Logs or screenshots
+      description: Paste relevant logs or attach screenshots. Redact any secrets or personal paths.
       render: shell
-
-  - type: upload
-    id: attachments
-    attributes:
-      label: Screenshots, recordings, or supporting files
-      description: Upload screenshots, short recordings, repro archives, or log files. Redact secrets before uploading.
-    validations:
-      required: false
-      accept: ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm,.log,.txt,.json,.zip"
-
-  - type: textarea
-    id: workaround
-    attributes:
-      label: Workaround
-      description: If you found a temporary workaround, include it.
-      placeholder: Restarting the provider session clears the stuck state.
