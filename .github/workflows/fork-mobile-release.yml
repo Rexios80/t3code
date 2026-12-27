@@ -27,7 +27,7 @@ on:
         type: boolean
 
 concurrency:
-  group: fork-mobile-release
+  group: fork-mobile-release-${{ inputs.platform || 'all' }}
   cancel-in-progress: false
 
 permissions:
@@ -107,21 +107,21 @@ jobs:
     runs-on: namespace-profile-macos
     timeout-minutes: 60
     steps:
-      - name: Select Xcode 26 or later
+      - name: Select newest Xcode
         shell: bash
         run: |
           set -euo pipefail
-          if xcodebuild -version 2>/dev/null | awk 'NR==1 && $2+0 >= 26 { found=1 } END { exit !found }'; then
-            xcodebuild -version
-            exit 0
-          fi
-          for candidate in $(ls -d /Applications/Xcode_2[6-9]*.app /Applications/Xcode_3*.app 2>/dev/null | sort -V -r); do
-            sudo xcode-select -s "$candidate/Contents/Developer"
-            xcodebuild -version
-            exit 0
+          ls -d /Applications/Xcode*.app || true
+          selected=""
+          for candidate in $(ls -d /Applications/Xcode_2[7-9]*.app /Applications/Xcode_3*.app /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V -r); do
+            selected="$candidate"
+            break
           done
-          echo "::error::Xcode 26+ not found on runner." >&2
-          exit 1
+          if [[ -n "$selected" ]]; then
+            echo "Selecting $selected"
+            sudo xcode-select -s "$selected/Contents/Developer"
+          fi
+          xcodebuild -version
 
       - name: Checkout release tag
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -171,6 +171,7 @@ jobs:
           CI: "1"
         run: |
           set -euo pipefail
+          node -e 'const fs=require("fs"),p=JSON.parse(fs.readFileSync("package.json","utf8"));p.expo=p.expo||{};p.expo.autolinking=p.expo.autolinking||{};p.expo.autolinking.exclude=[...new Set([...(p.expo.autolinking.exclude||[]),"expo-dev-client","expo-dev-launcher","expo-dev-menu","expo-dev-menu-interface"])];fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
           npx expo prebuild --platform ios --clean
 
       - name: Write App Store Connect auth key
@@ -349,6 +350,7 @@ jobs:
           CI: "1"
         run: |
           set -euo pipefail
+          node -e 'const fs=require("fs"),p=JSON.parse(fs.readFileSync("package.json","utf8"));p.expo=p.expo||{};p.expo.autolinking=p.expo.autolinking||{};p.expo.autolinking.exclude=[...new Set([...(p.expo.autolinking.exclude||[]),"expo-dev-client","expo-dev-launcher","expo-dev-menu","expo-dev-menu-interface"])];fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");'
           npx expo prebuild --platform android --clean
 
       - name: Build Android release APK
