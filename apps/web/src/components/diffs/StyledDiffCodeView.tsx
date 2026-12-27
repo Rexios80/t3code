@@ -21,6 +21,32 @@ export const DIFF_VIEW_UNSAFE_CSS = `${DIFF_SURFACE_THEME_UNSAFE_CSS}
   --diffs-code-grid: var(--diffs-grid-number-column-width) minmax(0, 1fr);
 }
 
+/* File-level previews (markdown, images, withheld notices) have no code lines; span the full
+   diff width in both unified and split modes without an empty gutter or empty partner column. */
+[data-diff]:not(:has([data-line])):has([data-line-annotation="-1,-1"]) {
+  display: block !important;
+  padding-block: 0 !important;
+}
+
+[data-diff]:not(:has([data-line])):has([data-line-annotation="-1,-1"]) [data-code],
+[data-diff]:not(:has([data-line])):has([data-line-annotation="-1,-1"]) [data-content] {
+  display: block !important;
+  border-left: none !important;
+  border-right: none !important;
+}
+
+[data-diff]:not(:has([data-line])):has([data-line-annotation="-1,-1"])
+  [data-code]:not(:has(slot)),
+[data-diff]:not(:has([data-line])):has([data-line-annotation="-1,-1"]) [data-gutter] {
+  display: none !important;
+}
+
+[data-diff]:not(:has([data-line])):has([data-line-annotation="-1,-1"]) [data-annotation-content] {
+  position: static !important;
+  left: 0 !important;
+  width: 100% !important;
+}
+
 /* Translucent find matches keep the syntax colours under them. */
 :host {
   --diffs-bg-search-match-override: light-dark(#ff963288, #ff963266);

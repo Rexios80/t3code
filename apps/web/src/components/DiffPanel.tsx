@@ -76,6 +76,7 @@ import {
   getRenderablePatchSections,
   useDiffThemeName,
   resolveFileDiffPath,
+  resolveFileDiffPreviousPath,
 } from "../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
 import {
@@ -98,6 +99,13 @@ import { DiffPanelLoadingState, DiffPanelShell, type DiffPanelMode } from "./Dif
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "./DiffWorkerPoolProvider";
 import { DiffStatLabel } from "./chat/DiffStatLabel";
 import { AnnotatableCodeView, type AnnotatableCodeViewHandle } from "./diffs/AnnotatableCodeView";
+import {
+  canPreviewMarkdownDiffFile,
+  DiffMarkdownPreview,
+  DiffMarkdownPreviewToggle,
+  inlineMarkdownPreviewText,
+  useMarkdownPreviewPaths,
+} from "./diffs/DiffMarkdownPreview";
 import { DiffFileTree } from "./diffs/DiffFileTree";
 import { FileExplorerPane } from "./files/FileExplorerPane";
 import { diffFileTreeEntries } from "./diffs/diffFileTree.logic";
@@ -1045,18 +1053,44 @@ export default function DiffPanel({
         update,
       );
   };
+  const { paths: markdownPreviewPaths, setActive: setMarkdownPreviewActive } =
+    useMarkdownPreviewPaths(collapseScopeKey);
+  const hasMarkdownContentLoader = Boolean(
+    isGitSelection && activeThread && preview && selectedGitSource && canReadFiles,
+  );
+  const toggleMarkdownPreview = (filePath: string, fileKey: string, needsLoad: boolean) => {
+    const nextActive = !markdownPreviewPaths.has(filePath);
+    setMarkdownPreviewActive(filePath, nextActive);
+    if (nextActive) {
+      updateCollapsedDiffFiles((current) => {
+        if (!current.has(fileKey)) return current;
+        const next = new Set(current);
+        next.delete(fileKey);
+        return next;
+      });
+      if (needsLoad) requestFile(filePath);
+    }
+  };
   const renderLoadingBoundary = () =>
     remainingFileCount > 0 ? (
       <DiffFileLoadingBoundary load={loadNextFiles} count={remainingFileCount} />
     ) : null;
-  const codeViewFiles = shownFileEntries.map(({ fileDiff, fileKey, fileVersion }) => ({
-    fileDiff,
-    filePath: resolveFileDiffPath(fileDiff),
-    fileKey,
-    fileVersion,
-    collapsed:
-      collapsedDiffFileKeys.has(fileKey) || fileDiff.cacheKey?.endsWith(":pending") === true,
-  }));
+  const codeViewFiles = shownFileEntries.map(({ fileDiff, fileKey, fileVersion }) => {
+    const filePath = resolveFileDiffPath(fileDiff);
+    const markdownPreview =
+      markdownPreviewPaths.has(filePath) &&
+      canPreviewMarkdownDiffFile(fileDiff, hasMarkdownContentLoader);
+    return {
+      fileDiff,
+      filePath,
+      fileKey,
+      fileVersion,
+      markdownPreview,
+      collapsed:
+        collapsedDiffFileKeys.has(fileKey) ||
+        (fileDiff.cacheKey?.endsWith(":pending") === true && !markdownPreview),
+    };
+  });
   const pendingFiles = renderableFiles.filter(
     (file) => file.cacheKey?.endsWith(":pending") && isFileShown(file),
   );
@@ -1198,6 +1232,52 @@ export default function DiffPanel({
         />
       </div>
     ) : null;
+  };
+  const renderMarkdownPreview = (fileDiff: FileDiffMetadata) => {
+    const path = resolveFileDiffPath(fileDiff);
+    const oldPath = resolveFileDiffPreviousPath(fileDiff);
+    const pending = fileDiff.cacheKey?.endsWith(":pending") === true;
+    const inlineText = hasMarkdownContentLoader ? null : inlineMarkdownPreviewText(fileDiff);
+    const cacheKey = `${collapseScopeKey ?? reviewSectionId}:${selectedGitSource?.diffHash ?? ""}:${previewDataUpdatedAt}:${fileDiff.type}:${oldPath}:${path}`;
+    const repositoryFile = repositoryFileTarget(path);
+    const markdownCwd = repositoryFile?.cwd ?? preview?.cwd ?? activeCwd;
+    const loadText =
+      hasMarkdownContentLoader && activeThread && preview && selectedGitSource
+        ? async () => {
+            const result = await getDiffFileContents({
+              environmentId: activeThread.environmentId,
+              input: {
+                cwd: preview.cwd,
+                sourceKind: selectedGitSource.kind,
+                changeType: fileDiff.type,
+                baseRef: selectedGitSource.baseRef,
+                headRef: selectedGitSource.headRef,
+                oldPath,
+                newPath: path,
+              },
+            });
+            if (result._tag !== "Success") {
+              throw squashAtomCommandFailure(result);
+            }
+            return fileDiff.type === "deleted"
+              ? result.value.oldContents
+              : result.value.newContents;
+          }
+        : undefined;
+    return (
+      <DiffMarkdownPreview
+        cacheKey={cacheKey}
+        filePath={repositoryFile?.path ?? path}
+        deleted={fileDiff.type === "deleted"}
+        pending={pending}
+        inlineText={inlineText}
+        loadText={loadText}
+        cwd={markdownCwd}
+        environmentId={activeThread?.environmentId}
+        threadRef={panelThreadRef ?? undefined}
+        workspaceMutationId={`${workspaceMutationId ?? ""}:${previewDataUpdatedAt}`}
+      />
+    );
   };
   const openDiffFile = (filePath: string) => {
     const repositoryFile = repositoryFileTarget(filePath);
@@ -2064,27 +2144,40 @@ export default function DiffPanel({
                         />
                       );
                     }}
-                    {...(lazySource
-                      ? {
-                          unsafeCSSExtra:
-                            "[data-additions-count], [data-deletions-count] { display: none; }",
-                          renderHeaderMetadata: (fileDiff: FileDiffMetadata) => {
-                            const path = resolveFileDiffPath(fileDiff);
-                            const stat = repeatedStatPaths.has(path)
-                              ? undefined
-                              : fileStats.get(path);
-                            return stat ? (
-                              <DiffStatLabel
-                                additions={stat.additions}
-                                deletions={stat.deletions}
-                              />
-                            ) : null;
-                          },
-                        }
-                      : {})}
+                    unsafeCSSExtra="[data-additions-count], [data-deletions-count] { display: none; }"
+                    renderHeaderMetadata={(fileDiff: FileDiffMetadata, fileKey: string) => {
+                      const path = resolveFileDiffPath(fileDiff);
+                      const stat = lazySource
+                        ? repeatedStatPaths.has(path)
+                          ? undefined
+                          : fileStats.get(path)
+                        : fileDiff.hunks.length > 0
+                          ? getDiffLineStat([fileDiff])
+                          : undefined;
+                      const canPreviewMarkdown = canPreviewMarkdownDiffFile(
+                        fileDiff,
+                        hasMarkdownContentLoader,
+                      );
+                      if (!stat && !canPreviewMarkdown) return null;
+                      const needsLoad = fileDiff.cacheKey?.endsWith(":pending") === true;
+                      return (
+                        <span className="flex items-center gap-2">
+                          {canPreviewMarkdown ? (
+                            <DiffMarkdownPreviewToggle
+                              active={markdownPreviewPaths.has(path)}
+                              onToggle={() => toggleMarkdownPreview(path, fileKey, needsLoad)}
+                            />
+                          ) : null}
+                          {stat ? (
+                            <DiffStatLabel additions={stat.additions} deletions={stat.deletions} />
+                          ) : null}
+                        </span>
+                      );
+                    }}
                     onFileCollapsedChange={setDiffFileCollapsed}
                     imagePreviewPath={imagePreviewPath}
                     renderImagePreview={renderImagePreview}
+                    renderMarkdownPreview={renderMarkdownPreview}
                     renderHeaderPrefix={(fileDiff, fileKey, collapsed) => {
                       return (
                         <DiffFileCollapseToggle

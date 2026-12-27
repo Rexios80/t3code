@@ -26,6 +26,7 @@ import {
 
 import { nextFileCommentId } from "../files/fileCommentAnnotations";
 import { DiffCommentAnnotation } from "./DiffCommentAnnotation";
+import { markdownPreviewAnnotationSide, toMarkdownPreviewFileDiff } from "./DiffMarkdownPreview";
 import { StyledDiffCodeView, type StyledDiffCodeViewOptions } from "./StyledDiffCodeView";
 
 interface DiffCommentAnnotationEntry {
@@ -39,6 +40,7 @@ interface DiffCommentAnnotationEntry {
 interface DiffCommentAnnotationGroup {
   entries: DiffCommentAnnotationEntry[];
   imagePath?: string;
+  markdownPreview?: FileDiffMetadata;
 }
 
 type DiffCommentLineAnnotation = DiffLineAnnotation<DiffCommentAnnotationGroup>;
@@ -167,6 +169,7 @@ interface AnnotatableCodeViewProps {
     fileKey: string;
     fileVersion: number;
     collapsed: boolean;
+    markdownPreview?: boolean;
   }>;
   pendingFiles: ReadonlyArray<FileDiffMetadata>;
   sectionId: string;
@@ -178,7 +181,7 @@ interface AnnotatableCodeViewProps {
   className?: string;
   renderCodeViewFooter?: () => ReactNode;
   unsafeCSSExtra?: string;
-  renderHeaderMetadata?: (fileDiff: FileDiffMetadata) => ReactNode;
+  renderHeaderMetadata?: (fileDiff: FileDiffMetadata, fileKey: string) => ReactNode;
   renderHeaderFilenameSuffix: (fileDiff: FileDiffMetadata) => ReactNode;
   renderHeaderPrefix: (
     fileDiff: FileDiffMetadata,
@@ -189,6 +192,7 @@ interface AnnotatableCodeViewProps {
   /** Git sends no patch for an image, so its row can show the file at this path instead. */
   imagePreviewPath?: (fileDiff: FileDiffMetadata) => string | null;
   renderImagePreview?: (path: string) => ReactNode;
+  renderMarkdownPreview?: (fileDiff: FileDiffMetadata) => ReactNode;
 }
 
 interface DiffSelectionContext {
@@ -216,6 +220,7 @@ export function AnnotatableCodeView({
   onFileCollapsedChange,
   imagePreviewPath,
   renderImagePreview,
+  renderMarkdownPreview,
 }: AnnotatableCodeViewProps) {
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
@@ -237,8 +242,11 @@ export function AnnotatableCodeView({
   const [draftTextStore] = useState(createDraftTextStore);
 
   const filesByKey = new Map(files.map((file) => [file.fileKey, file]));
-  const selectedFileDiff = selectedLines ? filesByKey.get(selectedLines.id)?.fileDiff : undefined;
-  if (selectedLines && selectedFileDiff && !draft && options.diffStyle === "unified") {
+  const selectedFileEntry = selectedLines ? filesByKey.get(selectedLines.id) : undefined;
+  const selectedFileDiff = selectedFileEntry?.fileDiff;
+  if (selectedLines && selectedFileEntry?.markdownPreview) {
+    setSelectedLines(null);
+  } else if (selectedLines && selectedFileDiff && !draft && options.diffStyle === "unified") {
     // Pierre pins the + to the lower endpoint. Stacked context rows have no left-side gutter.
     const bottom = diffSelectionBottom(selectedFileDiff, selectedLines.range);
     if (
@@ -249,21 +257,27 @@ export function AnnotatableCodeView({
       setSelectedLines(null);
     }
   }
+  const draftFile = draft ? filesByKey.get(draft.fileKey) : undefined;
   if (
     draft !== null &&
-    !filesByKey.has(draft.fileKey) &&
-    // Lazy placeholders have provisional change types, so match both paths instead.
-    !pendingFiles.some(
-      (file) =>
-        resolveFileDiffPath(file) === draft.filePath &&
-        resolveFileDiffPreviousPath(file) === draft.previousFilePath,
-    )
+    (draftFile?.markdownPreview === true ||
+      (!filesByKey.has(draft.fileKey) &&
+        // Lazy placeholders have provisional change types, so match both paths instead.
+        !pendingFiles.some(
+          (file) =>
+            resolveFileDiffPath(file) === draft.filePath &&
+            resolveFileDiffPreviousPath(file) === draft.previousFilePath,
+        )))
   ) {
     setDraft(null);
     setSelectedLines(null);
   }
-  const draftFile = draft ? filesByKey.get(draft.fileKey) : undefined;
-  if (draft && draftFile && draftFile.fileVersion !== draft.fileVersion) {
+  if (
+    draft &&
+    draftFile &&
+    !draftFile.markdownPreview &&
+    draftFile.fileVersion !== draft.fileVersion
+  ) {
     // A refresh can move the quoted lines; keep the draft on them, not on their old line numbers.
     const moved = relocateDiffReviewComment(draftFile.fileDiff, draft.comment);
     setDraft({ ...draft, fileVersion: draftFile.fileVersion, comment: moved ?? draft.comment });
@@ -319,7 +333,23 @@ export function AnnotatableCodeView({
     }
   }
   const items: CodeViewDiffItem<DiffCommentAnnotationGroup>[] = files.map(
-    ({ fileDiff, filePath, fileKey, fileVersion, collapsed }) => {
+    ({ fileDiff, filePath, fileKey, fileVersion, collapsed, markdownPreview }) => {
+      if (markdownPreview === true) {
+        return {
+          id: fileKey,
+          type: "diff",
+          fileDiff: toMarkdownPreviewFileDiff(fileDiff),
+          annotations: [
+            {
+              side: markdownPreviewAnnotationSide(fileDiff),
+              lineNumber: 0,
+              metadata: { entries: [], markdownPreview: fileDiff },
+            },
+          ],
+          collapsed,
+          version: fnv1a32(`${fileVersion}:${collapsed ? "1" : "0"}:md`),
+        };
+      }
       const fileComments = commentsByFilePath?.get(filePath);
       const hasDraftForFile = draftEntry !== null && draft?.fileKey === fileKey;
       const imagePath = imagePreviewPath?.(fileDiff) ?? null;
@@ -430,7 +460,9 @@ export function AnnotatableCodeView({
       {...(renderHeaderMetadata
         ? {
             renderHeaderMetadata: (item: CodeViewItem<DiffCommentAnnotationGroup>) =>
-              item.type === "diff" ? renderHeaderMetadata(item.fileDiff) : null,
+              item.type === "diff"
+                ? renderHeaderMetadata(filesByKey.get(item.id)?.fileDiff ?? item.fileDiff, item.id)
+                : null,
           }
         : {})}
       {...(renderCodeViewFooter ? { renderCodeViewFooter } : {})}
@@ -446,14 +478,23 @@ export function AnnotatableCodeView({
           onFileCollapsedChange(nextItem.id, nextItem.collapsed === true),
       }}
       renderHeaderFilenameSuffix={(item) =>
-        item.type === "diff" ? renderHeaderFilenameSuffix(item.fileDiff) : null
+        item.type === "diff"
+          ? renderHeaderFilenameSuffix(filesByKey.get(item.id)?.fileDiff ?? item.fileDiff)
+          : null
       }
       renderHeaderPrefix={(item) =>
         item.type === "diff"
-          ? renderHeaderPrefix(item.fileDiff, item.id, item.collapsed === true)
+          ? renderHeaderPrefix(
+              filesByKey.get(item.id)?.fileDiff ?? item.fileDiff,
+              item.id,
+              item.collapsed === true,
+            )
           : null
       }
       renderAnnotation={(...[annotation]) => {
+        if (annotation.metadata.markdownPreview !== undefined) {
+          return renderMarkdownPreview?.(annotation.metadata.markdownPreview) ?? null;
+        }
         if (annotation.metadata.imagePath !== undefined) {
           return renderImagePreview?.(annotation.metadata.imagePath) ?? null;
         }

@@ -108,6 +108,7 @@ import {
   resolveDiffReviewAnchor,
   type ReviewCommentContext,
 } from "~/reviewCommentContext";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -116,6 +117,14 @@ import { ChatMarkdownAssetImage } from "../chat/ChatMarkdownMedia";
 import { DiffPanelLoadingState } from "../DiffPanelShell";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "../DiffWorkerPoolProvider";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
+import {
+  canPreviewMarkdownDiffFile,
+  DiffMarkdownPreview,
+  DiffMarkdownPreviewToggle,
+  markdownPreviewAnnotationSide,
+  toMarkdownPreviewFileDiff,
+  useMarkdownPreviewPaths,
+} from "../diffs/DiffMarkdownPreview";
 import { DiffFileTree } from "../diffs/DiffFileTree";
 import { getDiffHeaderFileKey } from "../diffs/diffHeaderClick";
 import { FileExplorerPane } from "../files/FileExplorerPane";
@@ -147,6 +156,7 @@ import {
   ReviewThreadCard,
   toViewerSide,
 } from "./PullRequestReviewAnnotation";
+import { PullRequestMarkdownPanelContext } from "./PullRequestMarkdown";
 import { pullRequestCompletionScope } from "./PullRequestMarkdownTextarea";
 import { getFileViewedRange, isLineInFileDiff } from "./pullRequestDiff.logic";
 import { PullRequestDiffStat, PullRequestMetaLine } from "./pullRequestPresentation";
@@ -172,6 +182,7 @@ interface ReviewAnnotationGroup {
   readonly draft: boolean;
   readonly image?: { readonly url: string; readonly path: string };
   readonly withheld?: { readonly path: string; readonly status: WithheldFileStatus };
+  readonly markdownPreview?: FileDiffMetadata;
 }
 
 type WithheldFileStatus = "idle" | "loading" | "error" | "empty";
@@ -891,9 +902,35 @@ function PullRequestCodeTab({
       ? rawFileUrl({ repositoryUrl, sha: imageRevision, path })
       : null;
 
+  const { paths: markdownPreviewPaths, setActive: setMarkdownPreviewActive } =
+    useMarkdownPreviewPaths(scopeKey);
+  const listPanelRef = useContext(PullRequestMarkdownPanelContext);
+
   const annotatedFiles = files.map((fileDiff) => {
     const fileKey = buildFileDiffRenderKey(fileDiff);
     const path = resolveFileDiffPath(fileDiff);
+    const markdownPreview =
+      markdownPreviewPaths.has(path) && canPreviewMarkdownDiffFile(fileDiff, true);
+    if (markdownPreview) {
+      const annotations: ReviewAnnotation[] = [
+        {
+          side: markdownPreviewAnnotationSide(fileDiff),
+          lineNumber: 0,
+          metadata: { threads: [], pending: [], draft: false, markdownPreview: fileDiff },
+        },
+      ];
+      return {
+        fileKey,
+        foldKey: buildFileDiffFoldKey(fileDiff),
+        path,
+        fileDiff,
+        markdownPreview: true,
+        annotations,
+        annotationsVersion: fnv1a32(
+          `md:${fileDiff.type}:${resolveFileDiffPreviousPath(fileDiff)}:${path}:${detail.updatedAt}:${commit ?? "all"}`,
+        ),
+      };
+    }
     const groups = new Map<string, MutableAnnotationGroup>();
     // Stacked view draws a context row once, so its old side shares the new side's annotation.
     const contextNewLines = new Map<number, number>();
@@ -967,6 +1004,7 @@ function PullRequestCodeTab({
       foldKey: buildFileDiffFoldKey(fileDiff),
       path,
       fileDiff,
+      markdownPreview: false,
       annotations,
       // The viewer redraws annotations only when their version changes.
       annotationsVersion: fnv1a32(
@@ -1033,7 +1071,7 @@ function PullRequestCodeTab({
   const foldsAsViewed = (path: string) =>
     filesViewedEnabled && isFileViewed(path) && !isFileViewedStale(path);
   const items: CodeViewDiffItem<ReviewAnnotationGroup>[] = annotatedFiles.map(
-    ({ fileKey, foldKey, path, fileDiff, annotations, annotationsVersion }) => {
+    ({ fileKey, foldKey, path, fileDiff, markdownPreview, annotations, annotationsVersion }) => {
       const group = foldGroup(path);
       const collapsed = isFileDiffCollapsed(
         foldKey,
@@ -1047,10 +1085,12 @@ function PullRequestCodeTab({
       return {
         id: fileKey,
         type: "diff" as const,
-        fileDiff,
+        fileDiff: markdownPreview ? toMarkdownPreviewFileDiff(fileDiff) : fileDiff,
         annotations,
         collapsed,
-        version: fnv1a32(`${collapsed ? "1" : "0"}:${viewedMark}:${annotationsVersion}`),
+        version: fnv1a32(
+          `${collapsed ? "1" : "0"}:${markdownPreview ? "md" : ""}:${viewedMark}:${annotationsVersion}`,
+        ),
       };
     },
   );
@@ -1126,10 +1166,23 @@ function PullRequestCodeTab({
     setFileViewed,
   };
 
+  const toggleMarkdownPreview = (path: string, foldKey: string) => {
+    const nextActive = !markdownPreviewPaths.has(path);
+    setMarkdownPreviewActive(path, nextActive);
+    if (nextActive) {
+      setFoldChoices(path, (current) => withFileDiffFold(current, foldKey, false));
+      if (draft?.path === path) {
+        setDraft(null);
+        setSelectedLines(null);
+      }
+    }
+  };
+
   const revealFile = (path: string, range?: SelectedLineRange) => {
     const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path);
     if (item === undefined) return;
     codeViewScroll.discard();
+    if (range) setMarkdownPreviewActive(path, false);
     // Record the unfold even when already open, so a Viewed mark that loads later cannot fold it.
     setFoldChoices(path, (current) =>
       withFileDiffFold(current, buildFileDiffFoldKey(item.fileDiff), false),
@@ -1265,16 +1318,26 @@ function PullRequestCodeTab({
       const withheld = omittedFileStats.get(path);
       if (withheld) ({ additions, deletions } = withheld);
     }
+    const canPreviewMarkdown = canPreviewMarkdownDiffFile(item.fileDiff, true);
+    const foldKey = buildFileDiffFoldKey(item.fileDiff);
     return (
       <FileViewedToggle
         fileKey={item.id}
         path={path}
         stat={
-          <PullRequestDiffStat
-            additions={additions}
-            deletions={deletions}
-            className="font-mono text-2xs"
-          />
+          <span className="flex items-center gap-2">
+            {canPreviewMarkdown ? (
+              <DiffMarkdownPreviewToggle
+                active={markdownPreviewPaths.has(path)}
+                onToggle={() => toggleMarkdownPreview(path, foldKey)}
+              />
+            ) : null}
+            <PullRequestDiffStat
+              additions={additions}
+              deletions={deletions}
+              className="font-mono text-2xs"
+            />
+          </span>
         }
       />
     );
@@ -1413,86 +1476,128 @@ function PullRequestCodeTab({
     />
   );
 
-  const renderAnnotation = (...[annotation]: CodeViewAnnotationArgs<ReviewAnnotationGroup>) => (
-    // Folded resolved conversations alone add no row, so the code reads straight through.
-    <div className="relative font-sans text-foreground has-[>:not([data-resolved-threads])]:py-1">
-      {annotation.metadata.image ? (
-        <div className="flex justify-center p-3">
-          <ChatMarkdownAssetImage
-            environmentId={environmentId}
-            resource={{
-              _tag: SOURCE_CONTROL_MEDIA_ASSET,
-              cwd: detail.workspaceRoot,
-              url: annotation.metadata.image.url,
-              repository: detail.repository,
-            }}
-            alt={annotation.metadata.image.path}
+  const renderMarkdownPreview = (fileDiff: FileDiffMetadata) => {
+    const path = resolveFileDiffPath(fileDiff);
+    const oldPath = resolveFileDiffPreviousPath(fileDiff);
+    return (
+      <DiffMarkdownPreview
+        cacheKey={`pull-request:${referenceKey}:${detail.updatedAt}:${commit ?? "all"}:${fileDiff.type}:${oldPath}:${path}`}
+        filePath={path}
+        deleted={fileDiff.type === "deleted"}
+        loadText={async () => {
+          const result = await getDiffFileContents({
+            environmentId,
+            input: {
+              ...reference,
+              ...(commit === null ? {} : { commit }),
+              changeType: fileDiff.type,
+              oldPath,
+              newPath: path,
+            },
+          });
+          if (result._tag !== "Success") {
+            throw squashAtomCommandFailure(result);
+          }
+          return fileDiff.type === "deleted" ? result.value.oldContents : result.value.newContents;
+        }}
+        cwd={detail.workspaceRoot}
+        environmentId={environmentId}
+        threadRef={threadRef ?? undefined}
+        pullRequestPanelRef={threadRef ?? listPanelRef}
+        sourceControlMedia
+        sourceControlMediaRepository={detail.repository}
+      />
+    );
+  };
+
+  const renderAnnotation = (...[annotation]: CodeViewAnnotationArgs<ReviewAnnotationGroup>) =>
+    annotation.metadata.markdownPreview !== undefined ? (
+      renderMarkdownPreview(annotation.metadata.markdownPreview)
+    ) : (
+      // Folded resolved conversations alone add no row, so the code reads straight through.
+      <div className="relative font-sans text-foreground has-[>:not([data-resolved-threads])]:py-1">
+        {annotation.metadata.image ? (
+          <div className="flex justify-center p-3">
+            <ChatMarkdownAssetImage
+              environmentId={environmentId}
+              resource={{
+                _tag: SOURCE_CONTROL_MEDIA_ASSET,
+                cwd: detail.workspaceRoot,
+                url: annotation.metadata.image.url,
+                repository: detail.repository,
+              }}
+              alt={annotation.metadata.image.path}
+            />
+          </div>
+        ) : null}
+        {annotation.metadata.withheld ? (
+          <WithheldFileNotice
+            {...annotation.metadata.withheld}
+            onLoad={withheldFilesReadable ? loadWithheldFile : undefined}
           />
-        </div>
-      ) : null}
-      {annotation.metadata.withheld ? (
-        <WithheldFileNotice
-          {...annotation.metadata.withheld}
-          onLoad={withheldFilesReadable ? loadWithheldFile : undefined}
+        ) : null}
+        <InlineReviewThreads
+          threads={annotation.metadata.threads}
+          renderThread={renderThreadCard}
         />
-      ) : null}
-      <InlineReviewThreads threads={annotation.metadata.threads} renderThread={renderThreadCard} />
-      {annotation.metadata.pending.map((comment) => (
-        <PendingReviewCommentCard
-          key={comment.id}
-          comment={comment}
-          onRemove={() => removeComment(reviewKey, comment.id)}
-        />
-      ))}
-      {annotation.metadata.draft && draft && canSelectLines ? (
-        <PullRequestDraftCommentAnnotation
-          draft={draft}
-          environmentId={environmentId}
-          projectId={reference.projectId}
-          ownerKey={JSON.stringify([environmentId, reviewKey, draft])}
-          kind="draft"
-          rangeLabel={`${draft.path}:${getReviewPositionAnchor(draft.position).line}`}
-          completionScope={canCommentOnLines ? completionScope : null}
-          submitLabel={canCommentOnLines ? gt`Add to review` : gt`Add to agent`}
-          {...(canCommentOnLines && onAddToAgentSelection
-            ? {
-                secondaryAction: {
-                  label: gt`Add to agent`,
-                  onAction: (text: string) =>
-                    finishSelection(draft, text, (comment) =>
-                      onAddToAgentSelection({ comment, request: text }),
-                    ),
-                },
+        {annotation.metadata.pending.map((comment) => (
+          <PendingReviewCommentCard
+            key={comment.id}
+            comment={comment}
+            onRemove={() => removeComment(reviewKey, comment.id)}
+          />
+        ))}
+        {annotation.metadata.draft && draft && canSelectLines ? (
+          <PullRequestDraftCommentAnnotation
+            draft={draft}
+            environmentId={environmentId}
+            projectId={reference.projectId}
+            ownerKey={JSON.stringify([environmentId, reviewKey, draft])}
+            kind="draft"
+            rangeLabel={`${draft.path}:${getReviewPositionAnchor(draft.position).line}`}
+            completionScope={canCommentOnLines ? completionScope : null}
+            submitLabel={canCommentOnLines ? gt`Add to review` : gt`Add to agent`}
+            {...(canCommentOnLines && onAddToAgentSelection
+              ? {
+                  secondaryAction: {
+                    label: gt`Add to agent`,
+                    onAction: (text: string) =>
+                      finishSelection(draft, text, (comment) =>
+                        onAddToAgentSelection({ comment, request: text }),
+                      ),
+                  },
+                }
+              : {})}
+            onCancel={() => {
+              setDraft(null);
+              setSelectedLines(null);
+            }}
+            onComment={(body) => {
+              if (!canCommentOnLines) {
+                if (onAddToAgentSelection) {
+                  finishSelection(draft, body, (comment) =>
+                    onAddToAgentSelection({ comment, request: body }),
+                  );
+                }
+                return;
               }
-            : {})}
-          onCancel={() => {
-            setDraft(null);
-            setSelectedLines(null);
-          }}
-          onComment={(body) => {
-            if (!canCommentOnLines) {
-              if (onAddToAgentSelection) {
-                finishSelection(draft, body, (comment) =>
-                  onAddToAgentSelection({ comment, request: body }),
-                );
-              }
-              return;
-            }
-            addComment(reviewKey, {
-              id: nextPendingReviewCommentId(),
-              path: draft.path,
-              ...(draft.oldPath === null ? {} : { oldPath: draft.oldPath }),
-              ...(draft.startPosition === undefined ? {} : { startPosition: draft.startPosition }),
-              position: draft.position,
-              body,
-            });
-            setDraft(null);
-            setSelectedLines(null);
-          }}
-        />
-      ) : null}
-    </div>
-  );
+              addComment(reviewKey, {
+                id: nextPendingReviewCommentId(),
+                path: draft.path,
+                ...(draft.oldPath === null ? {} : { oldPath: draft.oldPath }),
+                ...(draft.startPosition === undefined
+                  ? {}
+                  : { startPosition: draft.startPosition }),
+                position: draft.position,
+                body,
+              });
+              setDraft(null);
+              setSelectedLines(null);
+            }}
+          />
+        ) : null}
+      </div>
+    );
 
   const scopeLabel = selectedCommit ? selectedCommit.messageHeadline : gt`All commits`;
   const reportedFileCount = selectedCommit ? selectedCommit.changedFiles : detail.changedFiles;
