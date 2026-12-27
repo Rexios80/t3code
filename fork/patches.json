@@ -56,6 +56,10 @@
     {
       "branch": "t3/add-markdown-preview",
       "description": "Rendered Markdown preview toggle in Diff panel and PR Code tab"
+    },
+    {
+      "branch": "t3/self-approve-agent-prs",
+      "description": "Local head-SHA-pinned sign-off for self-authored PRs across web, mobile, and MCP tools"
     }
   ]
 }
