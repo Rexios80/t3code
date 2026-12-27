@@ -20,7 +20,7 @@
 
 ## What's added on top of upstream
 
-R5 Code tracks upstream T3 Code nightly releases and applies the patch branches listed in [`fork/patches.json`](./fork/patches.json):
+R5 Code tracks upstream T3 Code nightly releases and applies the patch branches listed in [`fork/patches.json`](./fork/patches.json). Most of the changes are aimed at smoothing out issues with the Antigravity integration, alongside a few general quality-of-life improvements:
 
 - **LLM approval summaries:** Generates plain-language summaries for tool and command permission requests so approvals are faster to review.
 - **Host battery monitoring and sleep control:** Shows host battery status with low-battery warnings and adds a button to put a remote environment to sleep.
