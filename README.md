@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Rexios80/t3code/releases"><strong>Download</strong></a> ·
+  <a href="https://testflight.apple.com/join/gKedTh5g"><strong>iOS TestFlight</strong></a> ·
   <a href="https://github.com/Rexios80/t3code/issues">Issues</a> ·
   <a href="./fork/patches.json">Patch List</a> ·
   <a href="https://github.com/pingdotgg/t3code">Upstream T3 Code</a>
@@ -42,6 +43,8 @@ Grab the latest build from [GitHub Releases](https://github.com/Rexios80/t3code/
 | Windows (x64) | `R5-Code-*-x64.exe` | NSIS installer, auto-updates (unsigned, so SmartScreen may prompt on first run) |
 | Linux (x64) | `R5-Code-Nightly-x86_64.AppImage` or `R5-Code-*-amd64.deb` | AppImage auto-updates when run directly |
 | Linux (arm64) | `R5-Code-Nightly-arm64.AppImage` or `R5-Code-*-arm64.deb` | AppImage auto-updates when run directly |
+| iOS | [TestFlight Public Beta](https://testflight.apple.com/join/gKedTh5g) | Supports T3 Connect, push notifications, and Live Activities |
+| Android | `R5-Code-*-android.apk` | Signed APK attached to each GitHub Release |
 
 ### Agents and local data
 

@@ -139,6 +139,32 @@ jobs:
           ref: ${{ needs.resolve.outputs.tag }}
           fetch-depth: 1
 
+      - name: Checkout R5 mobile brand assets
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: fork
+          path: .fork-mobile-assets
+          sparse-checkout: fork/mobile-assets
+
+      - name: Install R5 mobile brand assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=".fork-mobile-assets/fork/mobile-assets"
+          cp "$src/r5-ios-1024.png" assets/prod/black-ios-1024.png
+          cp "$src/r5-apple-touch-180.png" assets/prod/t3-black-web-apple-touch-180.png
+          cp "$src/android-icon-foreground.png" apps/mobile/assets/android-icon-foreground.png
+          cp "$src/android-icon-mark.png" apps/mobile/assets/android-icon-mark.png
+          cp "$src/android-icon-background-r5.png" apps/mobile/assets/android-icon-background-nightly.png
+          cp "$src/android-notification-icon.png" apps/mobile/assets/android-notification-icon.png
+          cp "$src/welcome-mark-dark.png" apps/mobile/assets/welcome-motion/mark.png
+          cp "$src/welcome-mark-light.png" apps/mobile/assets/welcome-motion/light/mark.png
+          cp "$src/horizon-dark.jpg" apps/mobile/assets/welcome-motion/horizon.jpg
+          cp "$src/horizon-light.jpg" apps/mobile/assets/welcome-motion/light/horizon.jpg
+          cp "$src/welcome-dark.png" apps/mobile/assets/splash/welcome-dark.png
+          cp "$src/welcome-light.png" apps/mobile/assets/splash/welcome-light.png
+          rm -rf .fork-mobile-assets
+
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
@@ -218,6 +244,11 @@ jobs:
             next_build="${GITHUB_RUN_NUMBER}"
           fi
           echo "value=$next_build" >> "$GITHUB_OUTPUT"
+          for plist in apps/mobile/ios/*/Info.plist; do
+            if /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$plist" >/dev/null 2>&1; then
+              /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $next_build" "$plist"
+            fi
+          done
 
       - name: Archive iOS app
         env:
@@ -328,6 +359,32 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.tag }}
           fetch-depth: 1
+
+      - name: Checkout R5 mobile brand assets
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: fork
+          path: .fork-mobile-assets
+          sparse-checkout: fork/mobile-assets
+
+      - name: Install R5 mobile brand assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=".fork-mobile-assets/fork/mobile-assets"
+          cp "$src/r5-ios-1024.png" assets/prod/black-ios-1024.png
+          cp "$src/r5-apple-touch-180.png" assets/prod/t3-black-web-apple-touch-180.png
+          cp "$src/android-icon-foreground.png" apps/mobile/assets/android-icon-foreground.png
+          cp "$src/android-icon-mark.png" apps/mobile/assets/android-icon-mark.png
+          cp "$src/android-icon-background-r5.png" apps/mobile/assets/android-icon-background-nightly.png
+          cp "$src/android-notification-icon.png" apps/mobile/assets/android-notification-icon.png
+          cp "$src/welcome-mark-dark.png" apps/mobile/assets/welcome-motion/mark.png
+          cp "$src/welcome-mark-light.png" apps/mobile/assets/welcome-motion/light/mark.png
+          cp "$src/horizon-dark.jpg" apps/mobile/assets/welcome-motion/horizon.jpg
+          cp "$src/horizon-light.jpg" apps/mobile/assets/welcome-motion/light/horizon.jpg
+          cp "$src/welcome-dark.png" apps/mobile/assets/splash/welcome-dark.png
+          cp "$src/welcome-light.png" apps/mobile/assets/splash/welcome-light.png
+          rm -rf .fork-mobile-assets
 
       - name: Setup Java 17
         uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
