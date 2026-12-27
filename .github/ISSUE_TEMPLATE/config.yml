@@ -1,5 +1,8 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Feature request
-    url: https://github.com/pingdotgg/t3code/discussions/categories/ideas
-    about: Suggest an improvement or new capability in Discussions.
+  - name: Upstream T3 Code issues
+    url: https://github.com/pingdotgg/t3code/issues
+    about: Report bugs that also happen in official T3 Code.
+  - name: R5 Code releases
+    url: https://github.com/Rexios80/t3code/releases
+    about: Download the latest R5 Code nightly builds.
