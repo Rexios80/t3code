@@ -61,7 +61,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.release_tag }}
           INPUT_PLATFORM: ${{ inputs.platform || 'both' }}
-          INPUT_UPLOAD: ${{ github.event_name == 'workflow_dispatch' && inputs.upload || true }}
+          INPUT_UPLOAD: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.upload) || 'true' }}
         run: |
           set -euo pipefail
           tag="$INPUT_TAG"
@@ -174,19 +174,21 @@ jobs:
           npx expo prebuild --platform ios --clean
 
       - name: Write App Store Connect auth key
-        if: ${{ secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           set -euo pipefail
-          key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
-          if [[ "$APPLE_API_KEY" == *"BEGIN PRIVATE KEY"* ]]; then
-            (umask 077 && printf '%s\n' "$APPLE_API_KEY" > "$key_path")
-          else
-            (umask 077 && printf '%s' "$APPLE_API_KEY" | base64 -D > "$key_path")
+          if [[ -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
+            key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+            if [[ "$APPLE_API_KEY" == *"BEGIN PRIVATE KEY"* ]]; then
+              (umask 077 && printf '%s\n' "$APPLE_API_KEY" > "$key_path")
+            else
+              (umask 077 && printf '%s' "$APPLE_API_KEY" | base64 -D > "$key_path")
+            fi
+            echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
           fi
-          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
 
       - name: Compute next TestFlight build number
         id: build_number
