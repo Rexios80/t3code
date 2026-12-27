@@ -282,23 +282,26 @@ index 2857c743ab4..22f8721daad 100644
  // Redirects to the App Store or Google Play to match the phone that opens it.
  export const MOBILE_APP_URL = "https://t3.codes/mobile";
 diff --git a/apps/web/src/components/GitHubStarPrompt.tsx b/apps/web/src/components/GitHubStarPrompt.tsx
-index e6f0b68c379..4ce13c2941d 100644
+index e6f0b68c379..3e453d88a48 100644
 --- a/apps/web/src/components/GitHubStarPrompt.tsx
 +++ b/apps/web/src/components/GitHubStarPrompt.tsx
-@@ -137,6 +137,7 @@ function dismiss(): void {
+@@ -135,8 +135,11 @@ function dismiss(): void {
+   syncDismissal();
+ }
  
++const STAR_PROMPT_DISABLED: boolean = true;
++
  /** Keeps a dismissal from any tab, client, or server in sync with the others while the app runs. */
  export function startGitHubStarPromptSync(): () => void {
-+  return () => {};
++  if (STAR_PROMPT_DISABLED) return () => {};
    const unsubscribes = [
      appAtomRegistry.subscribe(starPromptServersAtom, syncDismissal),
      subscribeClientSettings(syncDismissal),
-@@ -277,6 +278,8 @@ async function starRepository(environmentId: EnvironmentId) {
+@@ -277,6 +280,7 @@ async function starRepository(environmentId: EnvironmentId) {
   * or once the environment's GitHub account starred the repo.
   */
  export async function recordPromptSent(environmentId: EnvironmentId): Promise<void> {
-+  void environmentId;
-+  return;
++  if (STAR_PROMPT_DISABLED) return;
    if (shownThisSession || promptCheckInFlight || isDismissedAnywhere()) return;
    try {
      const sent = (getLocalStorageItem(SENT_KEY, Schema.Number) ?? 0) + 1;
