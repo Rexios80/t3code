@@ -72,6 +72,10 @@
     {
       "branch": "t3/auto-dismiss-handled-push-notifications",
       "description": "Auto-dismiss push notifications handled or read on another device"
+    },
+    {
+      "branch": "t3/next-prompt-prediction-for-non-native",
+      "description": "Predict next prompt via the configured text generation model for providers without native support"
     }
   ]
 }
