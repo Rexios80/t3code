@@ -10,6 +10,7 @@ import {
   androidAlertForState,
   attentionTransitionRows,
   fitFcmData,
+  isAlertablePhase,
   isExpiredAgentActivityState,
   isTerminalPhase,
   makeAggregateState,
@@ -26,6 +27,7 @@ import {
 } from "./activity.ts";
 import {
   sendApnsAlert,
+  sendApnsDismiss,
   sendApnsLiveActivity,
   sendFcmData,
   sha256Hex,
@@ -171,10 +173,11 @@ export class DevicePushChannel extends DurableObject<Env> {
     readonly device: StoredDevice;
     readonly rows: StoredActivityRows;
     readonly publishedState: AgentActivityState | null;
+    readonly dismissedThread?: { readonly environmentId: string; readonly threadId: string } | null;
     readonly replay: boolean;
     readonly nowMs: number;
   }): Promise<void> {
-    const { device, rows, publishedState, replay, nowMs } = input;
+    const { device, rows, publishedState, dismissedThread = null, replay, nowMs } = input;
     const nowEpochSeconds = Math.floor(nowMs / 1_000);
     const activeStates = Object.values(rows);
     const terminalState = publishedState && isTerminalPhase(publishedState) ? publishedState : null;
@@ -185,6 +188,7 @@ export class DevicePushChannel extends DurableObject<Env> {
         device,
         aggregate,
         publishedState,
+        dismissedThread,
         replay,
         nowMs,
         nowEpochSeconds,
@@ -192,23 +196,53 @@ export class DevicePushChannel extends DurableObject<Env> {
       return;
     }
 
-    await this.deliverIos({ device, aggregate, publishedState, replay, nowMs, nowEpochSeconds });
+    await this.deliverIos({
+      device,
+      aggregate,
+      publishedState,
+      dismissedThread,
+      replay,
+      nowMs,
+      nowEpochSeconds,
+    });
   }
 
   private async deliverIos(input: {
     readonly device: StoredDevice;
     readonly aggregate: AgentActivityAggregateState | null;
     readonly publishedState: AgentActivityState | null;
+    readonly dismissedThread: { readonly environmentId: string; readonly threadId: string } | null;
     readonly replay: boolean;
     readonly nowMs: number;
     readonly nowEpochSeconds: number;
   }): Promise<void> {
     const apnsConfig = readApnsConfig(this.env);
     if (!apnsConfig) return;
-    const { device, aggregate, publishedState, replay, nowMs, nowEpochSeconds } = input;
+    const { device, aggregate, publishedState, dismissedThread, replay, nowMs, nowEpochSeconds } =
+      input;
     const { preferences } = device;
 
-    if (device.activityPushToken) {
+    const sendDismissIfNeeded = async () => {
+      if (replay || !dismissedThread || !preferences.notificationsEnabled || !device.pushToken) {
+        return;
+      }
+      const result = await sendApnsDismiss({
+        config: apnsConfig,
+        environment: device.apsEnvironment,
+        bundleId: device.bundleId,
+        token: device.pushToken,
+        environmentId: dismissedThread.environmentId,
+        threadId: dismissedThread.threadId,
+        nowEpochSeconds,
+      });
+      if (result.permanentTokenFailure) {
+        device.pushToken = null;
+        await this.ctx.storage.put(KEY_DEVICE, device);
+      }
+    };
+
+    const deliverLiveActivity = async (): Promise<boolean> => {
+      if (!device.activityPushToken) return false;
       if (!preferences.liveActivitiesEnabled) {
         const result = await sendApnsLiveActivity({
           config: apnsConfig,
@@ -226,7 +260,7 @@ export class DevicePushChannel extends DurableObject<Env> {
           device.lastDeliveryAtMs = nowMs;
           await this.ctx.storage.put(KEY_DEVICE, device);
         }
-        return;
+        return true;
       }
 
       if (aggregate === null) {
@@ -234,7 +268,7 @@ export class DevicePushChannel extends DurableObject<Env> {
           device.remoteStartedAtMs !== null &&
           nowMs - device.remoteStartedAtMs < FRESHLY_ARMED_GRACE_MS
         ) {
-          return;
+          return true;
         }
         const result = await sendApnsLiveActivity({
           config: apnsConfig,
@@ -252,7 +286,7 @@ export class DevicePushChannel extends DurableObject<Env> {
           device.lastDeliveryAtMs = nowMs;
           await this.ctx.storage.put(KEY_DEVICE, device);
         }
-        return;
+        return true;
       }
 
       if (
@@ -263,7 +297,7 @@ export class DevicePushChannel extends DurableObject<Env> {
           nowMs,
         })
       ) {
-        return;
+        return true;
       }
 
       const alert = replay
@@ -298,49 +332,61 @@ export class DevicePushChannel extends DurableObject<Env> {
         device.lastAggregate = aggregate;
         device.lastDeliveryAtMs = nowMs;
         await this.ctx.storage.put(KEY_DEVICE, device);
-        return;
+        return true;
       }
       if (result.permanentTokenFailure) {
         device.activityPushToken = null;
         device.remoteStartedAtMs = null;
         await this.ctx.storage.put(KEY_DEVICE, device);
-      } else {
+        return false;
+      }
+      return true;
+    };
+
+    const handledByLiveActivity = await deliverLiveActivity();
+    if (!handledByLiveActivity) {
+      if (
+        !replay &&
+        device.pushToken &&
+        publishedState &&
+        !isExpiredAgentActivityState(publishedState, nowMs) &&
+        shouldAlertForActivity({ ...publishedState, preferences, nowMs })
+      ) {
+        const notification = notificationForActivity({
+          ...publishedState,
+          status: statusForPhase(publishedState.phase),
+        });
+        const result = await sendApnsAlert({
+          config: apnsConfig,
+          environment: device.apsEnvironment,
+          bundleId: device.bundleId,
+          token: device.pushToken,
+          notification,
+          nowEpochSeconds,
+        });
+        if (result.permanentTokenFailure) {
+          device.pushToken = null;
+          await this.ctx.storage.put(KEY_DEVICE, device);
+        }
         return;
       }
     }
 
-    if (replay || !device.pushToken || !publishedState) return;
-    if (isExpiredAgentActivityState(publishedState, nowMs)) return;
-    if (!shouldAlertForActivity({ ...publishedState, preferences, nowMs })) return;
-
-    const notification = notificationForActivity({
-      ...publishedState,
-      status: statusForPhase(publishedState.phase),
-    });
-    const result = await sendApnsAlert({
-      config: apnsConfig,
-      environment: device.apsEnvironment,
-      bundleId: device.bundleId,
-      token: device.pushToken,
-      notification,
-      nowEpochSeconds,
-    });
-    if (result.permanentTokenFailure) {
-      device.pushToken = null;
-      await this.ctx.storage.put(KEY_DEVICE, device);
-    }
+    await sendDismissIfNeeded();
   }
 
   private async deliverAndroid(input: {
     readonly device: StoredDevice;
     readonly aggregate: AgentActivityAggregateState | null;
     readonly publishedState: AgentActivityState | null;
+    readonly dismissedThread: { readonly environmentId: string; readonly threadId: string } | null;
     readonly replay: boolean;
     readonly nowMs: number;
     readonly nowEpochSeconds: number;
   }): Promise<void> {
     const account = readFcmAccount(this.env);
-    const { device, aggregate, publishedState, replay, nowMs, nowEpochSeconds } = input;
+    const { device, aggregate, publishedState, dismissedThread, replay, nowMs, nowEpochSeconds } =
+      input;
     if (!account || !device.pushToken) return;
     const { preferences } = device;
     if (
@@ -373,6 +419,14 @@ export class DevicePushChannel extends DurableObject<Env> {
       }
     }
 
+    let dismissAlertGroup: string | null = null;
+    if (!replay && dismissedThread && preferences.notificationsEnabled) {
+      const group = JSON.stringify([dismissedThread.environmentId, dismissedThread.threadId]);
+      if (alert === null || alert.alert_group !== group) {
+        dismissAlertGroup = group;
+      }
+    }
+
     const activityData = preferences.liveActivitiesEnabled
       ? androidActivityData(aggregate)
       : { active: "false", activity_expires_at: "0" };
@@ -384,6 +438,7 @@ export class DevicePushChannel extends DurableObject<Env> {
       user_hash: userHash,
       updated_at: String(nowMs),
       ...activityData,
+      ...(dismissAlertGroup ? { dismiss_alert_group: dismissAlertGroup } : {}),
     };
     if (alert) {
       for (const [key, value] of Object.entries(alert)) {
@@ -398,6 +453,7 @@ export class DevicePushChannel extends DurableObject<Env> {
       packageName: device.bundleId || null,
       data,
       alert: alert !== null,
+      ...(dismissAlertGroup !== null ? { noCollapse: true } : {}),
       nowEpochSeconds,
     });
 
@@ -680,7 +736,17 @@ export class DevicePushChannel extends DurableObject<Env> {
 
       const rows = await this.loadRows(nowMs);
       const rowKey = `${environmentId}:${threadId}`;
+      const previousState = rows[rowKey] ?? null;
       const state = body.state ?? null;
+      const dismissedThread =
+        (previousState !== null &&
+          isAlertablePhase(previousState.phase) &&
+          (state === null ||
+            state.phase !== previousState.phase ||
+            state.updatedAt !== previousState.updatedAt)) ||
+        (previousState === null && state === null)
+          ? { environmentId, threadId }
+          : null;
       if (state === null) {
         delete rows[rowKey];
       } else {
@@ -691,6 +757,7 @@ export class DevicePushChannel extends DurableObject<Env> {
         device,
         rows,
         publishedState: state,
+        dismissedThread,
         replay: false,
         nowMs,
       });

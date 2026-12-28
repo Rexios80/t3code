@@ -188,7 +188,7 @@ async function sendApns(input: {
   readonly environment: ApnsEnvironment;
   readonly token: string;
   readonly topic: string;
-  readonly pushType: "alert" | "liveactivity";
+  readonly pushType: "alert" | "liveactivity" | "background";
   readonly priority: "5" | "10";
   readonly payload: unknown;
   readonly nowEpochSeconds: number;
@@ -300,6 +300,37 @@ export async function sendApnsAlert(input: {
   });
 }
 
+export async function sendApnsDismiss(input: {
+  readonly config: ApnsConfig;
+  readonly environment: ApnsEnvironment;
+  readonly bundleId: string;
+  readonly token: string;
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly nowEpochSeconds: number;
+}): Promise<ApnsSendResult> {
+  const threadIdentifier =
+    input.threadId.length > 0 ? `${input.environmentId}/${input.threadId}` : "t3-agent-alerts";
+  return sendApns({
+    config: input.config,
+    environment: input.environment,
+    token: input.token,
+    topic: input.bundleId,
+    pushType: "background",
+    priority: "5",
+    payload: {
+      aps: {
+        "content-available": 1,
+      },
+      t3_action: "dismiss_notifications",
+      environmentId: input.environmentId,
+      threadId: input.threadId,
+      threadIdentifier,
+    },
+    nowEpochSeconds: input.nowEpochSeconds,
+  });
+}
+
 export interface FcmServiceAccount {
   readonly project_id: string;
   readonly client_email: string;
@@ -374,6 +405,7 @@ export async function sendFcmData(input: {
   readonly packageName: string | null;
   readonly data: Readonly<Record<string, string>>;
   readonly alert: boolean;
+  readonly noCollapse?: boolean;
   readonly nowEpochSeconds: number;
 }): Promise<{ readonly ok: boolean; readonly unregistered: boolean; readonly status: number }> {
   const accessToken = await getFcmAccessToken(input.account, input.nowEpochSeconds);
@@ -392,7 +424,7 @@ export async function sendFcmData(input: {
           android: {
             priority: "HIGH",
             ttl: "300s",
-            ...(!input.alert ? { collapse_key: "t3-agent-activity" } : {}),
+            ...(!input.alert && !input.noCollapse ? { collapse_key: "t3-agent-activity" } : {}),
             ...(input.packageName ? { restricted_package_name: input.packageName } : {}),
           },
         },
