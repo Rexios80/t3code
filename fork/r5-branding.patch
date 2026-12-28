@@ -264,8 +264,8 @@ index cbf37c765c9..b9c1183c482 100644
        NSPhotoLibraryAddUsageDescription:
 -        "Allow T3 Code to save images and videos to your photo library.",
 +        "Allow R5 Code to save images and videos to your photo library.",
-       // System picture in picture needs background audio to start and survive outside the app.
-       UIBackgroundModes: ["audio"],
+       // System picture in picture needs background audio; silent pushes dismiss handled notifications.
+       UIBackgroundModes: ["audio", "remote-notification"],
        ITSAppUsesNonExemptEncryption: false,
 @@ -450,7 +450,7 @@ const config: ExpoConfig = {
        "expo-camera",
