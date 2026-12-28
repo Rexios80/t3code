@@ -148,13 +148,16 @@ jobs:
         with:
           ref: fork
           path: .fork-mobile-assets
-          sparse-checkout: fork/mobile-assets
+          sparse-checkout: |
+            fork/mobile-assets
+            fork/scripts/ci-helpers.sh
 
       - name: Install R5 mobile brand assets
         shell: bash
         run: |
           set -euo pipefail
           src=".fork-mobile-assets/fork/mobile-assets"
+          cp ".fork-mobile-assets/fork/scripts/ci-helpers.sh" "$RUNNER_TEMP/ci-helpers.sh"
           cp "$src/r5-ios-1024.png" assets/prod/black-ios-1024.png
           cp "$src/r5-apple-touch-180.png" assets/prod/t3-black-web-apple-touch-180.png
           cp "$src/android-icon-foreground.png" apps/mobile/assets/android-icon-foreground.png
@@ -169,10 +172,49 @@ jobs:
           cp "$src/welcome-light.png" apps/mobile/assets/splash/welcome-light.png
           rm -rf .fork-mobile-assets
 
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
+      - name: Setup Namespace cache
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
-          install-args: --filter=@t3tools/mobile...
+          cache: |
+            swiftpm
+            xcode
+          path: |
+            ~/.vite-plus
+            ~/.cache/r5-pnpm-store
+            ~/.cache/r5-pnpm-metadata
+            ~/.cache/r5-spm
+            ~/.cache/r5-metro
+            ~/Library/Caches/CocoaPods
+            ~/Library/Caches/ReactNative
+
+      - name: Resolve Vite+ toolchain
+        id: vp
+        shell: bash
+        run: bash "$RUNNER_TEMP/ci-helpers.sh" resolve_vp
+
+      - name: Setup Vite+
+        if: steps.vp.outputs.cached != 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Record Vite+ toolchain cache stamp
+        if: steps.vp.outputs.cached != 'true'
+        shell: bash
+        env:
+          STAMP: ${{ steps.vp.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          vp pm cache dir >/dev/null
+          printf '%s\n' "$STAMP" > "$HOME/.vite-plus/.r5-stamp"
+
+      - name: Install mobile dependencies
+        shell: bash
+        run: bash "$RUNNER_TEMP/ci-helpers.sh" install_workspace_deps --filter=@t3tools/mobile...
 
       - name: Load T3 Connect and R5 push broker config
         shell: bash
@@ -256,10 +298,19 @@ jobs:
 
       - name: Archive iOS app
         env:
+          NODE_ENV: production
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || secrets.APPLE_TEAM_ID }}
           NEXT_BUILD: ${{ steps.build_number.outputs.value }}
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.cache/r5-spm" "$HOME/.cache/r5-metro"
+          if [[ "$(du -sk "$HOME/.cache/r5-metro/" | awk '{print $1}')" -gt 2097152 ]]; then
+            find "$HOME/.cache/r5-metro/" -mindepth 1 -delete
+          fi
+          metro_tmp="${TMPDIR:-/tmp}"
+          rm -rf "${metro_tmp%/}/metro-cache"
+          ln -s "$HOME/.cache/r5-metro" "${metro_tmp%/}/metro-cache"
+
           workspace="$(ls -d apps/mobile/ios/*.xcworkspace | head -n 1)"
           scheme="$(basename "$workspace" .xcworkspace)"
           xcodebuild archive \
@@ -268,6 +319,9 @@ jobs:
             -configuration Release \
             -destination "generic/platform=iOS" \
             -archivePath "$RUNNER_TEMP/R5Code.xcarchive" \
+            -clonedSourcePackagesDirPath "$HOME/.cache/r5-spm" \
+            -hideShellScriptEnvironment \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="-" \
             PROVISIONING_PROFILE_SPECIFIER="" \
@@ -370,13 +424,16 @@ jobs:
         with:
           ref: fork
           path: .fork-mobile-assets
-          sparse-checkout: fork/mobile-assets
+          sparse-checkout: |
+            fork/mobile-assets
+            fork/scripts/ci-helpers.sh
 
       - name: Install R5 mobile brand assets
         shell: bash
         run: |
           set -euo pipefail
           src=".fork-mobile-assets/fork/mobile-assets"
+          cp ".fork-mobile-assets/fork/scripts/ci-helpers.sh" "$RUNNER_TEMP/ci-helpers.sh"
           cp "$src/r5-ios-1024.png" assets/prod/black-ios-1024.png
           cp "$src/r5-apple-touch-180.png" assets/prod/t3-black-web-apple-touch-180.png
           cp "$src/android-icon-foreground.png" apps/mobile/assets/android-icon-foreground.png
@@ -397,10 +454,48 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
+      - name: Setup Namespace cache
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
-          install-args: --filter=@t3tools/mobile...
+          cache: |
+            apt
+            gradle
+          path: |
+            ~/.vite-plus
+            ~/.cache/r5-pnpm-store
+            ~/.cache/r5-pnpm-metadata
+            ~/.cache/r5-ccache
+            ~/.cache/r5-metro
+            ~/.cache/r5-android-cmake
+
+      - name: Resolve Vite+ toolchain
+        id: vp
+        shell: bash
+        run: bash "$RUNNER_TEMP/ci-helpers.sh" resolve_vp
+
+      - name: Setup Vite+
+        if: steps.vp.outputs.cached != 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Record Vite+ toolchain cache stamp
+        if: steps.vp.outputs.cached != 'true'
+        shell: bash
+        env:
+          STAMP: ${{ steps.vp.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          vp pm cache dir >/dev/null
+          printf '%s\n' "$STAMP" > "$HOME/.vite-plus/.r5-stamp"
+
+      - name: Install mobile dependencies
+        shell: bash
+        run: bash "$RUNNER_TEMP/ci-helpers.sh" install_workspace_deps --filter=@t3tools/mobile...
 
       - name: Load T3 Connect, Firebase, and R5 push broker config
         shell: bash
@@ -451,19 +546,64 @@ jobs:
       - name: Build Android release APK
         working-directory: apps/mobile/android
         env:
+          NODE_ENV: production
           NODE_OPTIONS: --max-old-space-size=4096
-          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          CMAKE_BUILD_PARALLEL_LEVEL: "4"
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
           set -euo pipefail
-          taskset -c 0-3 ./gradlew assembleRelease \
+          if ! command -v ccache >/dev/null 2>&1; then
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+            sudo apt-get install -y --no-install-recommends ccache
+          fi
+
+          android_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -n "$android_sdk" && ! -d "$android_sdk/cmake/3.22.1" && -d "$HOME/.cache/r5-android-cmake/3.22.1" ]]; then
+            mkdir -p "$android_sdk/cmake"
+            cp -a "$HOME/.cache/r5-android-cmake/3.22.1" "$android_sdk/cmake/3.22.1"
+          fi
+
+          mkdir -p "$HOME/.cache/r5-ccache" "$HOME/.cache/r5-metro"
+          if [[ "$(du -sk "$HOME/.cache/r5-metro/" | awk '{print $1}')" -gt 2097152 ]]; then
+            find "$HOME/.cache/r5-metro/" -mindepth 1 -delete
+          fi
+          if [[ -d "$HOME/.gradle/caches/build-cache-1/" && "$(du -sk "$HOME/.gradle/caches/build-cache-1/" | awk '{print $1}')" -gt 10485760 ]]; then
+            find "$HOME/.gradle/caches/build-cache-1/" -mindepth 1 -delete
+          fi
+          rm -rf /tmp/metro-cache
+          ln -s "$HOME/.cache/r5-metro" /tmp/metro-cache
+
+          export CCACHE_DIR="$HOME/.cache/r5-ccache"
+          export CCACHE_MAXSIZE=10G
+          export CCACHE_COMPILERCHECK=content
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          export CCACHE_NOHASHDIR=true
+          export CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime
+          export CCACHE_COMPRESS=true
+          export CCACHE_COMPRESSLEVEL=1
+          ccache --zero-stats
+
+          ./gradlew assembleRelease \
             -x lintVitalAnalyzeRelease \
             -x lintVitalRelease \
+            -x createReleaseUpdatesResources \
             -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
-            -Dorg.gradle.parallel=false \
+            --build-cache \
+            -Dorg.gradle.parallel=true \
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
             -Dkotlin.daemon.jvm.options="-Xmx2048m" \
-            --max-workers=2 \
+            --max-workers=4 \
             --no-daemon
+
+          ccache --show-stats
+
+          if [[ -n "$android_sdk" && -d "$android_sdk/cmake/3.22.1" && ! -d "$HOME/.cache/r5-android-cmake/3.22.1" ]]; then
+            mkdir -p "$HOME/.cache/r5-android-cmake"
+            cp -a "$android_sdk/cmake/3.22.1" "$HOME/.cache/r5-android-cmake/3.22.1"
+          fi
 
       - name: Sign Android APK
         id: sign
