@@ -257,7 +257,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
+          FORCE_BUILD: ${{ inputs.force == true }}
           RUN_ID: ${{ github.run_id }}
           RUN_STARTED_AT: ${{ github.run_started_at }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -315,7 +315,7 @@ jobs:
           const repo = process.env.GITHUB_REPOSITORY;
           const runUrl = process.env.RUN_URL;
           const runId = process.env.RUN_ID || "";
-          const eventName = process.env.EVENT_NAME || "";
+          const forceBuild = process.env.FORCE_BUILD === "true";
 
           const runGh = (args) => {
             try {
@@ -374,6 +374,7 @@ jobs:
             })
             .join("\n\n");
 
+          const fingerprintMarker = `<!-- fork-fingerprint: ${state.fingerprint} -->`;
           const issueBody = [
             `Automated fork release preparation failed to apply ${conflicts.length} patch(es) onto upstream nightly \`${state.upstreamTag}\` (\`${state.upstreamSha}\`).`,
             "",
@@ -382,10 +383,13 @@ jobs:
             "",
             conflictSections,
             "",
+            fingerprintMarker,
+            "",
           ].join("\n");
 
           let issueNumber = null;
           let issueUrl = null;
+          let existingIssueBody = "";
           const existingIssueRaw = runGh([
             "issue",
             "list",
@@ -398,15 +402,19 @@ jobs:
             "--limit",
             "1",
             "--json",
-            "number,url",
+            "number,url,body",
           ]);
           if (existingIssueRaw) {
             const parsed = JSON.parse(existingIssueRaw);
             if (parsed[0]) {
               issueNumber = parsed[0].number;
               issueUrl = parsed[0].url;
+              existingIssueBody = parsed[0].body || "";
             }
           }
+
+          const alreadyReportedFingerprint =
+            issueNumber !== null && existingIssueBody.includes(fingerprintMarker);
 
           if (issueNumber !== null) {
             runGh([
@@ -445,6 +453,13 @@ jobs:
           }
 
           async function notifyWebhook() {
+            if (alreadyReportedFingerprint && !forceBuild) {
+              console.log(
+                `Open fork-sync issue #${issueNumber} already matches fingerprint ${state.fingerprint}; skipping webhook notification.`,
+              );
+              return;
+            }
+
             const webhookUrl = (process.env.T3_FORK_SYNC_WEBHOOK_URL || "").trim();
             if (!webhookUrl) {
               console.log("T3_FORK_SYNC_WEBHOOK_URL is not configured; skipping webhook notification.");
@@ -458,7 +473,7 @@ jobs:
               upstreamTag: state.upstreamTag,
               upstreamSha: state.upstreamSha,
               fingerprint: state.fingerprint,
-              dedupeKey: eventName === "workflow_dispatch" && runId ? `${state.fingerprint}:${runId}` : state.fingerprint,
+              dedupeKey: forceBuild && runId ? `${state.fingerprint}:${runId}` : state.fingerprint,
               runId,
               runUrl,
               issueNumber,
