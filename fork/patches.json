@@ -80,6 +80,10 @@
     {
       "branch": "t3/fix-thread-auto-settle",
       "description": "Prevent premature thread auto-settlement on post-merge failures, quota recovery, automatic wakes, and inherited fork PRs"
+    },
+    {
+      "branch": "t3/add-waiting-sidebar-category",
+      "description": "Collapsible Waiting sidebar shelf for passive PR watches, monitors, and scheduled wakeups"
     }
   ]
 }
