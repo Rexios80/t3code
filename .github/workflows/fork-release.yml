@@ -21,7 +21,7 @@ permissions:
 jobs:
   prepare:
     name: Prepare fork patch bundle
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux
     timeout-minutes: 15
     permissions:
       contents: read
@@ -42,6 +42,12 @@ jobs:
         with:
           sparse-checkout: fork
 
+      - name: Setup Namespace cache
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          cache: apt
+          path: ~/.cache/r5-fork-git
+
       - id: resolve
         name: Resolve upstream nightly and fingerprint
         shell: bash
@@ -54,9 +60,9 @@ jobs:
           const crypto = require("node:crypto");
           const fs = require("node:fs");
           const path = require("node:path");
-          const { execFileSync } = require("node:child_process");
 
           const repo = process.env.GITHUB_REPOSITORY;
+          const token = process.env.GH_TOKEN;
           const forceBuild = process.env.FORCE_BUILD === "true";
           const patchesConfig = JSON.parse(fs.readFileSync("fork/patches.json", "utf8"));
           const upstreamRepo = patchesConfig.upstreamRepo || "pingdotgg/t3code";
@@ -79,8 +85,22 @@ jobs:
             return 0;
           };
 
-          const ghApiJson = (endpoint) =>
-            JSON.parse(execFileSync("gh", ["api", endpoint], { encoding: "utf8" }));
+          async function ghApiJson(endpoint) {
+            const res = await fetch(`https://api.github.com/${endpoint}`, {
+              headers: {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${token}`,
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "r5-code-fork-release",
+              },
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (!res.ok) {
+              const body = await res.text().catch(() => "");
+              throw new Error(`GitHub API GET /${endpoint} failed (${res.status}): ${body.slice(0, 300)}`);
+            }
+            return res.json();
+          }
 
           async function resolveUpstreamTag() {
             const feedUrl = `https://github.com/${upstreamRepo}/releases/download/update-feed/nightly.json`;
@@ -96,7 +116,7 @@ jobs:
               console.warn(`Could not read ${feedUrl}, falling back to GitHub releases API: ${error.message}`);
             }
 
-            const releases = ghApiJson(`repos/${upstreamRepo}/releases?per_page=30`);
+            const releases = await ghApiJson(`repos/${upstreamRepo}/releases?per_page=30`);
             let best = null;
             for (const release of releases) {
               if (release.draft) continue;
@@ -113,36 +133,51 @@ jobs:
           }
 
           async function main() {
-            const upstreamTag = await resolveUpstreamTag();
-            const upstreamCommit = ghApiJson(
+            const [upstreamTag, forkReleases, patchResults] = await Promise.all([
+              resolveUpstreamTag(),
+              ghApiJson(`repos/${repo}/releases?per_page=50`),
+              Promise.all(
+                (patchesConfig.patches || []).map(async (patch) => {
+                  if (patch.pr !== undefined && patch.pr !== null) {
+                    const pr = await ghApiJson(`repos/${upstreamRepo}/pulls/${patch.pr}`);
+                    if (pr.merged === true || pr.merged_at !== null) {
+                      return {
+                        kind: "skipped",
+                        entry: {
+                          branch: patch.branch,
+                          description: patch.description,
+                          pr: patch.pr,
+                          reason: `merged upstream in PR #${patch.pr}`,
+                        },
+                      };
+                    }
+                  }
+                  const commit = await ghApiJson(
+                    `repos/${repo}/commits/${encodeURIComponent(patch.branch)}`,
+                  );
+                  return {
+                    kind: "active",
+                    entry: {
+                      branch: patch.branch,
+                      description: patch.description,
+                      pr: patch.pr ?? null,
+                      sha: commit.sha,
+                    },
+                  };
+                }),
+              ),
+            ]);
+
+            const upstreamCommit = await ghApiJson(
               `repos/${upstreamRepo}/commits/${encodeURIComponent(upstreamTag)}`,
             );
             const upstreamSha = upstreamCommit.sha;
 
             const active = [];
             const skipped = [];
-            for (const patch of patchesConfig.patches || []) {
-              if (patch.pr !== undefined && patch.pr !== null) {
-                const pr = ghApiJson(`repos/${upstreamRepo}/pulls/${patch.pr}`);
-                if (pr.merged === true || pr.merged_at !== null) {
-                  skipped.push({
-                    branch: patch.branch,
-                    description: patch.description,
-                    pr: patch.pr,
-                    reason: `merged upstream in PR #${patch.pr}`,
-                  });
-                  continue;
-                }
-              }
-              const commit = ghApiJson(
-                `repos/${repo}/commits/${encodeURIComponent(patch.branch)}`,
-              );
-              active.push({
-                branch: patch.branch,
-                description: patch.description,
-                pr: patch.pr ?? null,
-                sha: commit.sha,
-              });
+            for (const result of patchResults) {
+              if (result.kind === "skipped") skipped.push(result.entry);
+              else active.push(result.entry);
             }
 
             const fingerprintInput = [
@@ -159,7 +194,6 @@ jobs:
               .digest("hex");
 
             let latestForkRelease = null;
-            const forkReleases = ghApiJson(`repos/${repo}/releases?per_page=50`);
             for (const release of forkReleases) {
               if (release.draft) continue;
               const parsed = parseNightly(release.tag_name);
@@ -514,13 +548,61 @@ jobs:
           EOF
           }
 
+          # Install ImageMagick in the background if missing so icon generation adds zero wait.
+          im_pid=""
+          if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
+            (
+              sudo apt-get update -o Acquire::Languages=none \
+                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+                sudo apt-get install -y --no-install-recommends imagemagick
+            ) > "$RUNNER_TEMP/imagemagick.log" 2>&1 < /dev/null &
+            im_pid=$!
+          fi
+
+          mirror="$HOME/.cache/r5-fork-git/repo.git"
+          mkdir -p "$mirror"
+          if ! git -C "$mirror" rev-parse --is-bare-repository >/dev/null 2>&1; then
+            find "$mirror" -mindepth 1 -delete
+            git init --bare "$mirror"
+          fi
+          rm -f "$mirror"/shallow.lock "$mirror"/FETCH_HEAD.lock "$mirror"/packed-refs.lock "$mirror"/gc.pid
+          rm -rf "$mirror/worktrees"
+          git -C "$mirror" worktree prune
+          git -C "$mirror" config extensions.worktreeConfig true
+          git -C "$mirror" remote set-url upstream "https://github.com/${upstream_repo}.git" 2>/dev/null || \
+            git -C "$mirror" remote add upstream "https://github.com/${upstream_repo}.git"
+          git -C "$mirror" remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git" 2>/dev/null || \
+            git -C "$mirror" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+
+          git -C "$mirror" fetch --filter=blob:none --no-tags upstream \
+            "+refs/heads/main:refs/remotes/upstream/main" \
+            "+refs/tags/${upstream_tag}:refs/tags/${upstream_tag}"
+
+          mapfile -t active_entries < <(jq -r '.active[] | "\(.branch)\t\(.sha)"' "$state_file")
+          if (( ${#active_entries[@]} > 0 )); then
+            fetch_specs=()
+            for entry in "${active_entries[@]}"; do
+              IFS=$'\t' read -r branch expected_sha <<< "$entry"
+              fetch_specs+=("+refs/heads/${branch}:refs/remotes/origin/${branch}")
+            done
+            git -C "$mirror" fetch --no-tags origin "${fetch_specs[@]}"
+          fi
+
           work="$RUNNER_TEMP/fork-work"
           rm -rf "$work"
-          git init "$work"
-          git -C "$work" config user.name "Rexios Fork Bot"
-          git -C "$work" config user.email "rexios@rexios.dev"
-          git -C "$work" remote add upstream "https://github.com/${upstream_repo}.git"
-          git -C "$work" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          mkdir -p "$work"
+          cleanup_worktree() {
+            git -C "$mirror" worktree remove --force "$work" >/dev/null 2>&1 || true
+            git -C "$mirror" worktree prune >/dev/null 2>&1 || true
+            rm -rf "$work"
+          }
+          trap cleanup_worktree EXIT
+
+          git -C "$mirror" worktree add --detach --no-checkout "$work" "$upstream_sha"
+          git -C "$work" config --worktree core.bare false
+          git -C "$work" config --worktree user.name "Rexios Fork Bot"
+          git -C "$work" config --worktree user.email "rexios@rexios.dev"
 
           i18n_merge_driver="$RUNNER_TEMP/merge-json-i18n.cjs"
           cat <<'EOF' > "$i18n_merge_driver"
@@ -596,29 +678,24 @@ jobs:
           fs.writeFileSync(oursPath, `${JSON.stringify(merged, null, 2)}\n`);
           EOF
 
-          git -C "$work" config merge.json-i18n.name "3-way JSON object merge for i18n translations"
-          git -C "$work" config merge.json-i18n.driver "node \"$i18n_merge_driver\" %O %A %B"
-          mkdir -p "$work/.git/info"
-          printf '%s\n' 'apps/*/src/i18n/translations/*.json merge=json-i18n' >> "$work/.git/info/attributes"
-
-          git -C "$work" fetch --filter=blob:none --no-tags upstream \
-            "+refs/heads/main:refs/remotes/upstream/main" \
-            "+refs/tags/${upstream_tag}:refs/tags/${upstream_tag}"
-
-          mapfile -t active_branches < <(jq -r '.active[].branch' "$state_file")
-          if (( ${#active_branches[@]} > 0 )); then
-            fetch_specs=()
-            for branch in "${active_branches[@]}"; do
-              fetch_specs+=("+refs/heads/${branch}:refs/remotes/origin/${branch}")
-            done
-            git -C "$work" fetch --no-tags origin "${fetch_specs[@]}"
+          git -C "$work" config --worktree merge.json-i18n.name "3-way JSON object merge for i18n translations"
+          git -C "$work" config --worktree merge.json-i18n.driver "node \"$i18n_merge_driver\" %O %A %B"
+          git_common_dir="$(git -C "$work" rev-parse --git-common-dir)"
+          mkdir -p "$git_common_dir/info"
+          if ! grep -qxF 'apps/*/src/i18n/translations/*.json merge=json-i18n' "$git_common_dir/info/attributes" 2>/dev/null; then
+            printf '%s\n' 'apps/*/src/i18n/translations/*.json merge=json-i18n' >> "$git_common_dir/info/attributes"
           fi
 
-          git -C "$work" -c advice.detachedHead=false checkout --detach "$upstream_sha"
+          git -C "$work" sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -C "$work" -c advice.detachedHead=false -c checkout.workers=0 checkout --detach "$upstream_sha"
 
-          for branch in "${active_branches[@]}"; do
-            base="$(git -C "$work" merge-base refs/remotes/upstream/main "refs/remotes/origin/${branch}")"
-            mapfile -t commits < <(git -C "$work" rev-list --no-merges --reverse "${base}..refs/remotes/origin/${branch}")
+          for entry in "${active_entries[@]}"; do
+            IFS=$'\t' read -r branch expected_sha <<< "$entry"
+            if ! git -C "$mirror" --no-lazy-fetch cat-file -e "${expected_sha}^{commit}" 2>/dev/null; then
+              git -C "$mirror" fetch --no-tags origin "$expected_sha"
+            fi
+            base="$(git -C "$work" merge-base refs/remotes/upstream/main "$expected_sha")"
+            mapfile -t commits < <(git -C "$work" rev-list --no-merges --reverse "${base}..${expected_sha}")
             if (( ${#commits[@]} == 0 )); then
               echo "No non-merge commits to cherry-pick for ${branch}."
               continue
@@ -668,10 +745,10 @@ jobs:
             done
 
             if [[ "$branch_applied" != "true" ]]; then
-              if [[ -z "$failed_detail" && -n "$(git -C "$work" rev-list --merges "${base}..refs/remotes/origin/${branch}")" ]]; then
+              if [[ -z "$failed_detail" && -n "$(git -C "$work" rev-list --merges "${base}..${expected_sha}")" ]]; then
                 echo "Cherry-pick hit conflict in branch with merge commits (${branch}); retrying via resolved branch diff."
                 rollback_worktree "$branch_start"
-                if ! (git -C "$work" diff --binary "${base}..refs/remotes/origin/${branch}" | git -C "$work" apply --3way); then
+                if ! (git -C "$work" diff --binary "${base}..${expected_sha}" | git -C "$work" apply --3way); then
                   record_sync_conflict "$branch" "branch" "Failed applying resolved diff (${base}..origin/${branch}) onto ${upstream_tag}."
                   rollback_worktree "$branch_start"
                   continue
@@ -724,10 +801,76 @@ jobs:
           tag="v${version}"
 
           bundle_dir="$RUNNER_TEMP/fork-patch-bundle"
-          mkdir -p "$bundle_dir"
+          icons_dir="$bundle_dir/icons"
+          mkdir -p "$icons_dir"
           git -C "$work" diff --binary "$upstream_sha" HEAD > "$bundle_dir/fork-combined.patch"
           cp "$PWD/fork/r5-macos-1024.png" "$bundle_dir/r5-macos-1024.png"
           cp "$PWD/fork/dmg-background-nightly.svg" "$bundle_dir/dmg-background-nightly.svg"
+          cp "$PWD/fork/scripts/ci-helpers.sh" "$bundle_dir/ci-helpers.sh"
+
+          if [[ -n "$im_pid" ]]; then
+            if ! wait "$im_pid"; then
+              cat "$RUNNER_TEMP/imagemagick.log" >&2 || true
+              exit 1
+            fi
+          fi
+          IMAGEMAGICK="$(command -v magick || command -v convert)"
+          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 16x16! "$icons_dir/nightly-web-favicon-16x16.png"
+          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 32x32! "$icons_dir/nightly-web-favicon-32x32.png"
+          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 180x180! "$icons_dir/nightly-web-apple-touch-180.png"
+          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 192x192! "$icons_dir/nightly-web-icon-192x192.png"
+          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 512x512! "$icons_dir/nightly-web-icon-512x512.png"
+
+          win_icon_dir="$RUNNER_TEMP/win-icons"
+          mkdir -p "$win_icon_dir"
+          for size in 16 24 32 48 64 128 256; do
+            "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize "${size}x${size}!" "$win_icon_dir/${size}.png"
+          done
+
+          node - "$icons_dir" "$win_icon_dir" <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const [iconsDir, winIconDir] = process.argv.slice(2);
+
+          function writeIco(outputPath, images) {
+            const headerSize = 6;
+            const directoryEntrySize = 16;
+            const header = Buffer.alloc(headerSize + directoryEntrySize * images.length);
+            header.writeUInt16LE(0, 0);
+            header.writeUInt16LE(1, 2);
+            header.writeUInt16LE(images.length, 4);
+            let imageOffset = header.length;
+            images.forEach((image, index) => {
+              const entryOffset = headerSize + index * directoryEntrySize;
+              header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset);
+              header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset + 1);
+              header.writeUInt8(0, entryOffset + 2);
+              header.writeUInt8(0, entryOffset + 3);
+              header.writeUInt16LE(1, entryOffset + 4);
+              header.writeUInt16LE(32, entryOffset + 6);
+              header.writeUInt32LE(image.contents.length, entryOffset + 8);
+              header.writeUInt32LE(imageOffset, entryOffset + 12);
+              imageOffset += image.contents.length;
+            });
+            fs.writeFileSync(
+              outputPath,
+              Buffer.concat([header, ...images.map((image) => image.contents)]),
+            );
+          }
+
+          writeIco(path.join(iconsDir, "nightly-web-favicon.ico"), [
+            { size: 16, contents: fs.readFileSync(path.join(iconsDir, "nightly-web-favicon-16x16.png")) },
+            { size: 32, contents: fs.readFileSync(path.join(iconsDir, "nightly-web-favicon-32x32.png")) },
+          ]);
+
+          writeIco(
+            path.join(iconsDir, "nightly-windows.ico"),
+            [16, 24, 32, 48, 64, 128, 256].map((size) => ({
+              size,
+              contents: fs.readFileSync(path.join(winIconDir, `${size}.png`)),
+            })),
+          );
+          EOF
 
           node - "$state_file" "$bundle_dir/metadata.json" "$version" "$tag" "$GITHUB_OUTPUT" <<'EOF'
           const fs = require("node:fs");
@@ -798,20 +941,18 @@ jobs:
           ls -d /Applications/Xcode*.app >&2 || true
           exit 1
 
-      - name: Checkout upstream commit
-        shell: bash
-        env:
-          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
-          GIT_TERMINAL_PROMPT: "0"
-        run: |
-          set -euo pipefail
-          git init .
-          git remote add origin "https://github.com/${UPSTREAM_REPO}.git"
-          git fetch --no-tags --depth=1 origin "$UPSTREAM_SHA"
-          git sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -c checkout.workers=0 checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$UPSTREAM_SHA"
+      - name: Setup Namespace cache
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          path: |
+            ~/.cache/r5-fork-git
+            ~/.vite-plus
+            ~/.cache/r5-pnpm-store
+            ~/.cache/r5-pnpm-metadata
+            ~/.cache/r5-desktop-stage-pnpm
+            ~/.cache/r5-rust-bins
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
 
       - name: Download fork patch bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -819,92 +960,66 @@ jobs:
           name: fork-patch-bundle
           path: ${{ runner.temp }}/fork-patch-bundle
 
+      - name: Checkout upstream commit
+        shell: bash
+        env:
+          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" checkout_upstream_mirror "$UPSTREAM_REPO" "$UPSTREAM_SHA"
+
       - name: Apply fork patch bundle
         shell: bash
-        run: |
-          set -euo pipefail
-          git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
+        run: git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
 
       - name: Install R5 Code brand assets
         shell: bash
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-patch-bundle" mac
+
+      - name: Resolve Vite+ toolchain
+        id: vp
+        shell: bash
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" resolve_vp
+
+      - name: Setup Vite+
+        if: steps.vp.outputs.cached != 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Record Vite+ toolchain cache stamp
+        if: steps.vp.outputs.cached != 'true'
+        shell: bash
+        env:
+          STAMP: ${{ steps.vp.outputs.stamp }}
         run: |
           set -euo pipefail
-          cp "$RUNNER_TEMP/fork-patch-bundle/r5-macos-1024.png" assets/nightly/nightly-macos-1024.png
-          sips -s format png -z 16 16 assets/nightly/nightly-macos-1024.png --out assets/nightly/nightly-web-favicon-16x16.png
-          sips -s format png -z 32 32 assets/nightly/nightly-macos-1024.png --out assets/nightly/nightly-web-favicon-32x32.png
-          sips -s format png -z 180 180 assets/nightly/nightly-macos-1024.png --out assets/nightly/nightly-web-apple-touch-180.png
-          sips -s format png -z 192 192 assets/nightly/nightly-macos-1024.png --out assets/nightly/nightly-web-icon-192x192.png
-          sips -s format png -z 512 512 assets/nightly/nightly-macos-1024.png --out assets/nightly/nightly-web-icon-512x512.png
+          vp pm cache dir >/dev/null
+          printf '%s\n' "$STAMP" > "$HOME/.vite-plus/.r5-stamp"
 
-          node - <<'EOF'
-          const fs = require("node:fs");
-          const images = [
-            { size: 16, contents: fs.readFileSync("assets/nightly/nightly-web-favicon-16x16.png") },
-            { size: 32, contents: fs.readFileSync("assets/nightly/nightly-web-favicon-32x32.png") },
-          ];
-          const headerSize = 6;
-          const directoryEntrySize = 16;
-          const header = Buffer.alloc(headerSize + directoryEntrySize * images.length);
-          header.writeUInt16LE(0, 0);
-          header.writeUInt16LE(1, 2);
-          header.writeUInt16LE(images.length, 4);
-          let imageOffset = header.length;
-          images.forEach((image, index) => {
-            const entryOffset = headerSize + index * directoryEntrySize;
-            header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset);
-            header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset + 1);
-            header.writeUInt8(0, entryOffset + 2);
-            header.writeUInt8(0, entryOffset + 3);
-            header.writeUInt16LE(1, entryOffset + 4);
-            header.writeUInt16LE(32, entryOffset + 6);
-            header.writeUInt32LE(image.contents.length, entryOffset + 8);
-            header.writeUInt32LE(imageOffset, entryOffset + 12);
-            imageOffset += image.contents.length;
-          });
-          fs.writeFileSync(
-            "assets/nightly/nightly-web-favicon.ico",
-            Buffer.concat([header, ...images.map((image) => image.contents)]),
-          );
-          EOF
-
-          cp assets/nightly/nightly-web-favicon.ico apps/web/public/favicon.ico
-          cp assets/nightly/nightly-web-favicon-16x16.png apps/web/public/favicon-16x16.png
-          cp assets/nightly/nightly-web-favicon-32x32.png apps/web/public/favicon-32x32.png
-          cp assets/nightly/nightly-web-apple-touch-180.png apps/web/public/apple-touch-icon.png
-          cp assets/nightly/nightly-web-icon-192x192.png apps/web/public/icon-192x192.png
-          cp assets/nightly/nightly-web-icon-512x512.png apps/web/public/icon-512x512.png
-          cp "$RUNNER_TEMP/fork-patch-bundle/dmg-background-nightly.svg" apps/desktop/resources/dmg/dmg-background-nightly.svg
-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
-
-      - name: Resolve staged install cache
-        id: stage_pnpm
+      - name: Install workspace dependencies
         shell: bash
-        run: |
-          echo "dir=$RUNNER_TEMP/desktop-stage-pnpm" >> "$GITHUB_OUTPUT"
-          echo "prefix=desktop-stage-pnpm-v2-mac-arm64-$(date -u +%G-%V)-" >> "$GITHUB_OUTPUT"
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
 
-      - name: Restore staged install cache
-        id: stage_pnpm_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.stage_pnpm.outputs.dir }}
-          key: ${{ steps.stage_pnpm.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ steps.stage_pnpm.outputs.prefix }}
-
-      - name: Mark staged install cache
-        shell: bash
-        run: mkdir -p "${{ steps.stage_pnpm.outputs.dir }}" && touch "$RUNNER_TEMP/desktop-stage-pnpm.marker"
-
-      - name: Cache resource monitor
+      - name: Restore cached resource monitor
         id: resource_monitor_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor
-          key: resource-monitor-aarch64-apple-darwin-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+        shell: bash
+        env:
+          RM_HASH: ${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+        run: |
+          set -euo pipefail
+          echo "hash=$RM_HASH" >> "$GITHUB_OUTPUT"
+          if bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" restore_rust_bin \
+            "resource-monitor-aarch64-apple-darwin-${RM_HASH}" \
+            "native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor"; then
+            echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Rust
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
@@ -938,14 +1053,21 @@ jobs:
 
       - name: Build resource monitor
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
-        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+        shell: bash
+        env:
+          RM_HASH: ${{ steps.resource_monitor_cache.outputs.hash }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+          bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+            "resource-monitor-aarch64-apple-darwin-" \
+            "resource-monitor-aarch64-apple-darwin-${RM_HASH}" \
+            "native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor"
 
       - id: package
         name: Build desktop artifact
         shell: bash
         env:
-          pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
-          pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
           pnpm_config_prefer_offline: "true"
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
           T3CODE_DESKTOP_PRODUCT_NAME: "R5 Code (Nightly)"
@@ -963,6 +1085,9 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || vars.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.cache/r5-desktop-stage-pnpm/cache" "$HOME/.cache/r5-desktop-stage-pnpm/store"
+          export pnpm_config_cache_dir="$HOME/.cache/r5-desktop-stage-pnpm/cache"
+          export pnpm_config_store_dir="$HOME/.cache/r5-desktop-stage-pnpm/store"
           args=(
             --platform mac
             --target dmg
@@ -1011,22 +1136,6 @@ jobs:
           fi
 
           vp run dist:desktop:artifact "${args[@]}"
-
-      - name: Check staged install cache for new content
-        id: stage_pnpm_changed
-        shell: bash
-        run: |
-          dir="${{ steps.stage_pnpm.outputs.dir }}"
-          new=$(find "$dir/cache/v12" "$dir/store/v11/files" -type f -newer "$RUNNER_TEMP/desktop-stage-pnpm.marker" 2>/dev/null | wc -l | tr -d ' ')
-          echo "Staged installs added $new cached files."
-          echo "changed=$([[ "$new" -gt 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
-      - name: Save staged install cache
-        if: steps.stage_pnpm_changed.outputs.changed == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.stage_pnpm.outputs.dir }}
-          key: ${{ steps.stage_pnpm_cache.outputs.cache-primary-key }}
 
       - name: Launch check
         shell: bash
@@ -1110,15 +1219,17 @@ jobs:
           set -euo pipefail
           git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
 
-      - name: Install Linux desktop build libraries
+      - name: Start installing Linux desktop build libraries
         shell: bash
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1
-          if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
-            sudo apt-get install -y imagemagick
-          fi
+          (
+            set +e
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 imagemagick
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -1127,54 +1238,7 @@ jobs:
 
       - name: Install R5 Code brand assets
         shell: bash
-        run: |
-          set -euo pipefail
-          cp "$RUNNER_TEMP/fork-patch-bundle/r5-macos-1024.png" assets/nightly/nightly-universal-1024.png
-          cp "$RUNNER_TEMP/fork-patch-bundle/r5-macos-1024.png" assets/nightly/nightly-macos-1024.png
-          IMAGEMAGICK="$(command -v magick || command -v convert)"
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 16x16! assets/nightly/nightly-web-favicon-16x16.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 32x32! assets/nightly/nightly-web-favicon-32x32.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 180x180! assets/nightly/nightly-web-apple-touch-180.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 192x192! assets/nightly/nightly-web-icon-192x192.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 512x512! assets/nightly/nightly-web-icon-512x512.png
-
-          node - <<'EOF'
-          const fs = require("node:fs");
-          const images = [
-            { size: 16, contents: fs.readFileSync("assets/nightly/nightly-web-favicon-16x16.png") },
-            { size: 32, contents: fs.readFileSync("assets/nightly/nightly-web-favicon-32x32.png") },
-          ];
-          const headerSize = 6;
-          const directoryEntrySize = 16;
-          const header = Buffer.alloc(headerSize + directoryEntrySize * images.length);
-          header.writeUInt16LE(0, 0);
-          header.writeUInt16LE(1, 2);
-          header.writeUInt16LE(images.length, 4);
-          let imageOffset = header.length;
-          images.forEach((image, index) => {
-            const entryOffset = headerSize + index * directoryEntrySize;
-            header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset);
-            header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset + 1);
-            header.writeUInt8(0, entryOffset + 2);
-            header.writeUInt8(0, entryOffset + 3);
-            header.writeUInt16LE(1, entryOffset + 4);
-            header.writeUInt16LE(32, entryOffset + 6);
-            header.writeUInt32LE(image.contents.length, entryOffset + 8);
-            header.writeUInt32LE(imageOffset, entryOffset + 12);
-            imageOffset += image.contents.length;
-          });
-          fs.writeFileSync(
-            "assets/nightly/nightly-web-favicon.ico",
-            Buffer.concat([header, ...images.map((image) => image.contents)]),
-          );
-          EOF
-
-          cp assets/nightly/nightly-web-favicon.ico apps/web/public/favicon.ico
-          cp assets/nightly/nightly-web-favicon-16x16.png apps/web/public/favicon-16x16.png
-          cp assets/nightly/nightly-web-favicon-32x32.png apps/web/public/favicon-32x32.png
-          cp assets/nightly/nightly-web-apple-touch-180.png apps/web/public/apple-touch-icon.png
-          cp assets/nightly/nightly-web-icon-192x192.png apps/web/public/icon-192x192.png
-          cp assets/nightly/nightly-web-icon-512x512.png apps/web/public/icon-512x512.png
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-patch-bundle" linux
 
       - name: Resolve staged install cache
         id: stage_pnpm
@@ -1254,6 +1318,15 @@ jobs:
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
         run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-unknown-linux-gnu
 
+      - name: Finish installing Linux desktop build libraries
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
+
       - id: package
         name: Build desktop artifact
         shell: bash
@@ -1326,23 +1399,34 @@ jobs:
     name: Build Linux x64
     needs: [prepare]
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-linux
     timeout-minutes: 45
     steps:
-      - name: Checkout upstream commit
+      - name: Setup Namespace cache
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          cache: apt
+          path: |
+            ~/.cache/r5-fork-git
+            ~/.vite-plus
+            ~/.cache/r5-pnpm-store
+            ~/.cache/r5-pnpm-metadata
+            ~/.cache/r5-desktop-stage-pnpm-linux-x64
+            ~/.cache/r5-rust-bins
+            ~/.cache/electron
+            ~/.cache/electron-builder
+
+      - name: Start installing Linux desktop build libraries
         shell: bash
-        env:
-          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
-          GIT_TERMINAL_PROMPT: "0"
         run: |
-          set -euo pipefail
-          git init .
-          git remote add origin "https://github.com/${UPSTREAM_REPO}.git"
-          git fetch --no-tags --depth=1 origin "$UPSTREAM_SHA"
-          git sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -c checkout.workers=0 checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$UPSTREAM_SHA"
+          (
+            set +e
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+              sudo apt-get install -y --no-install-recommends libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 imagemagick
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
       - name: Download fork patch bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1350,124 +1434,84 @@ jobs:
           name: fork-patch-bundle
           path: ${{ runner.temp }}/fork-patch-bundle
 
+      - name: Checkout upstream commit
+        shell: bash
+        env:
+          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" checkout_upstream_mirror "$UPSTREAM_REPO" "$UPSTREAM_SHA"
+
       - name: Apply fork patch bundle
         shell: bash
-        run: |
-          set -euo pipefail
-          git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
-
-      - name: Install Linux desktop build libraries
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1
-          if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
-            sudo apt-get install -y imagemagick
-          fi
-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+        run: git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
 
       - name: Install R5 Code brand assets
         shell: bash
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-patch-bundle" linux
+
+      - name: Resolve Vite+ toolchain
+        id: vp
+        shell: bash
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" resolve_vp
+
+      - name: Setup Vite+
+        if: steps.vp.outputs.cached != 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Record Vite+ toolchain cache stamp
+        if: steps.vp.outputs.cached != 'true'
+        shell: bash
+        env:
+          STAMP: ${{ steps.vp.outputs.stamp }}
         run: |
           set -euo pipefail
-          cp "$RUNNER_TEMP/fork-patch-bundle/r5-macos-1024.png" assets/nightly/nightly-universal-1024.png
-          cp "$RUNNER_TEMP/fork-patch-bundle/r5-macos-1024.png" assets/nightly/nightly-macos-1024.png
-          IMAGEMAGICK="$(command -v magick || command -v convert)"
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 16x16! assets/nightly/nightly-web-favicon-16x16.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 32x32! assets/nightly/nightly-web-favicon-32x32.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 180x180! assets/nightly/nightly-web-apple-touch-180.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 192x192! assets/nightly/nightly-web-icon-192x192.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 512x512! assets/nightly/nightly-web-icon-512x512.png
+          vp pm cache dir >/dev/null
+          printf '%s\n' "$STAMP" > "$HOME/.vite-plus/.r5-stamp"
 
-          node - <<'EOF'
-          const fs = require("node:fs");
-          const images = [
-            { size: 16, contents: fs.readFileSync("assets/nightly/nightly-web-favicon-16x16.png") },
-            { size: 32, contents: fs.readFileSync("assets/nightly/nightly-web-favicon-32x32.png") },
-          ];
-          const headerSize = 6;
-          const directoryEntrySize = 16;
-          const header = Buffer.alloc(headerSize + directoryEntrySize * images.length);
-          header.writeUInt16LE(0, 0);
-          header.writeUInt16LE(1, 2);
-          header.writeUInt16LE(images.length, 4);
-          let imageOffset = header.length;
-          images.forEach((image, index) => {
-            const entryOffset = headerSize + index * directoryEntrySize;
-            header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset);
-            header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset + 1);
-            header.writeUInt8(0, entryOffset + 2);
-            header.writeUInt8(0, entryOffset + 3);
-            header.writeUInt16LE(1, entryOffset + 4);
-            header.writeUInt16LE(32, entryOffset + 6);
-            header.writeUInt32LE(image.contents.length, entryOffset + 8);
-            header.writeUInt32LE(imageOffset, entryOffset + 12);
-            imageOffset += image.contents.length;
-          });
-          fs.writeFileSync(
-            "assets/nightly/nightly-web-favicon.ico",
-            Buffer.concat([header, ...images.map((image) => image.contents)]),
-          );
-          EOF
-
-          cp assets/nightly/nightly-web-favicon.ico apps/web/public/favicon.ico
-          cp assets/nightly/nightly-web-favicon-16x16.png apps/web/public/favicon-16x16.png
-          cp assets/nightly/nightly-web-favicon-32x32.png apps/web/public/favicon-32x32.png
-          cp assets/nightly/nightly-web-apple-touch-180.png apps/web/public/apple-touch-icon.png
-          cp assets/nightly/nightly-web-icon-192x192.png apps/web/public/icon-192x192.png
-          cp assets/nightly/nightly-web-icon-512x512.png apps/web/public/icon-512x512.png
-
-      - name: Resolve staged install cache
-        id: stage_pnpm
+      - name: Install workspace dependencies
         shell: bash
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Restore cached Rust binaries
+        id: rust_bins
+        shell: bash
+        env:
+          RM_HASH: ${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+          CAP_HASH: ${{ hashFiles('native/kde-snap-shot/Cargo.lock', 'native/kde-snap-shot/Cargo.toml', 'native/kde-snap-shot/src/**', 'native/hyprland-snap-shot/Cargo.lock', 'native/hyprland-snap-shot/Cargo.toml', 'native/hyprland-snap-shot/src/**', 'native/hyprland-snap-shot/protocols/**') }}
         run: |
-          echo "dir=$RUNNER_TEMP/desktop-stage-pnpm" >> "$GITHUB_OUTPUT"
-          echo "prefix=desktop-stage-pnpm-v2-linux-x64-$(date -u +%G-%V)-" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          helper="$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh"
+          echo "rm_hash=$RM_HASH" >> "$GITHUB_OUTPUT"
+          echo "cap_hash=$CAP_HASH" >> "$GITHUB_OUTPUT"
 
-      - name: Restore staged install cache
-        id: stage_pnpm_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.stage_pnpm.outputs.dir }}
-          key: ${{ steps.stage_pnpm.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ steps.stage_pnpm.outputs.prefix }}
+          if bash "$helper" restore_rust_bin \
+            "resource-monitor-x86_64-unknown-linux-gnu-${RM_HASH}" \
+            "native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor"; then
+            echo "rm_hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rm_hit=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Mark staged install cache
-        shell: bash
-        run: mkdir -p "${{ steps.stage_pnpm.outputs.dir }}" && touch "$RUNNER_TEMP/desktop-stage-pnpm.marker"
-
-      - name: Cache Linux packaging tool archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/electron-builder/appimage@*/appimage-tools-runtime-*.tar.gz
-            ~/.cache/electron-builder/fpm@*/fpm-*.7z
-            ~/.cache/electron-builder/7zip@*/7zip-linux-*.tar.gz
-          key: electron-builder-linux-tools-x64-${{ hashFiles('node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/linux.js', 'node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/7zip.js') }}
-
-      - name: Cache resource monitor
-        id: resource_monitor_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor
-          key: resource-monitor-x86_64-unknown-linux-gnu-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
-
-      - name: Cache Linux capture helpers
-        id: capture_helper_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            native/kde-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-kde-snap-shot
-            native/hyprland-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-hyprland-snap-shot
-          key: linux-capture-helpers-x86_64-unknown-linux-gnu-${{ hashFiles('native/kde-snap-shot/Cargo.lock', 'native/kde-snap-shot/Cargo.toml', 'native/kde-snap-shot/src/**', 'native/hyprland-snap-shot/Cargo.lock', 'native/hyprland-snap-shot/Cargo.toml', 'native/hyprland-snap-shot/src/**', 'native/hyprland-snap-shot/protocols/**') }}
+          if bash "$helper" restore_rust_bin \
+              "kde-snap-shot-x86_64-unknown-linux-gnu-${CAP_HASH}" \
+              "native/kde-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-kde-snap-shot" && \
+            bash "$helper" restore_rust_bin \
+              "hyprland-snap-shot-x86_64-unknown-linux-gnu-${CAP_HASH}" \
+              "native/hyprland-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-hyprland-snap-shot"; then
+            echo "cap_hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cap_hit=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Rust
-        if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || steps.capture_helper_cache.outputs.cache-hit != 'true'
+        if: steps.rust_bins.outputs.rm_hit != 'true' || steps.rust_bins.outputs.cap_hit != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
@@ -1497,18 +1541,34 @@ jobs:
         run: vp run build:desktop:bundle
 
       - name: Build resource monitor
-        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
-        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
+        if: steps.rust_bins.outputs.rm_hit != 'true'
+        shell: bash
+        env:
+          RM_HASH: ${{ steps.rust_bins.outputs.rm_hash }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
+          bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+            "resource-monitor-x86_64-unknown-linux-gnu-" \
+            "resource-monitor-x86_64-unknown-linux-gnu-${RM_HASH}" \
+            "native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor"
+
+      - name: Finish installing Linux desktop build libraries
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
 
       - id: package
         name: Build desktop artifact
         shell: bash
         env:
-          pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
-          pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
           pnpm_config_prefer_offline: "true"
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
-          T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
+          T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.rust_bins.outputs.cap_hit == 'true' }}
           T3CODE_DESKTOP_PRODUCT_NAME: "R5 Code (Nightly)"
           T3CODE_DESKTOP_APP_ID: "dev.rexios.r5code"
           T3CODE_DESKTOP_ARTIFACT_PREFIX: "R5-Code"
@@ -1516,8 +1576,13 @@ jobs:
           T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
           T3CODE_TELEMETRY_CHANNEL: dev
           VERSION: ${{ needs.prepare.outputs.version }}
+          CAP_HIT: ${{ steps.rust_bins.outputs.cap_hit }}
+          CAP_HASH: ${{ steps.rust_bins.outputs.cap_hash }}
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.cache/r5-desktop-stage-pnpm-linux-x64/cache" "$HOME/.cache/r5-desktop-stage-pnpm-linux-x64/store"
+          export pnpm_config_cache_dir="$HOME/.cache/r5-desktop-stage-pnpm-linux-x64/cache"
+          export pnpm_config_store_dir="$HOME/.cache/r5-desktop-stage-pnpm-linux-x64/store"
           vp run dist:desktop:artifact \
             --platform linux \
             --target AppImage \
@@ -1525,22 +1590,16 @@ jobs:
             --build-version "$VERSION" \
             --skip-build \
             --verbose
-
-      - name: Check staged install cache for new content
-        id: stage_pnpm_changed
-        shell: bash
-        run: |
-          dir="${{ steps.stage_pnpm.outputs.dir }}"
-          new=$(find "$dir/cache/v12" "$dir/store/v11/files" -type f -newer "$RUNNER_TEMP/desktop-stage-pnpm.marker" 2>/dev/null | wc -l | tr -d ' ')
-          echo "Staged installs added $new cached files."
-          echo "changed=$([[ "$new" -gt 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
-      - name: Save staged install cache
-        if: steps.stage_pnpm_changed.outputs.changed == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.stage_pnpm.outputs.dir }}
-          key: ${{ steps.stage_pnpm_cache.outputs.cache-primary-key }}
+          if [[ "$CAP_HIT" != "true" ]]; then
+            bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+              "kde-snap-shot-x86_64-unknown-linux-gnu-" \
+              "kde-snap-shot-x86_64-unknown-linux-gnu-${CAP_HASH}" \
+              "native/kde-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-kde-snap-shot"
+            bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+              "hyprland-snap-shot-x86_64-unknown-linux-gnu-" \
+              "hyprland-snap-shot-x86_64-unknown-linux-gnu-${CAP_HASH}" \
+              "native/hyprland-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-hyprland-snap-shot"
+          fi
 
       - name: Collect release assets
         shell: bash
@@ -1572,23 +1631,22 @@ jobs:
     name: Build Windows x64
     needs: [prepare]
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: namespace-profile-linux
     timeout-minutes: 45
     steps:
-      - name: Checkout upstream commit
-        shell: bash
-        env:
-          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
-          GIT_TERMINAL_PROMPT: "0"
-        run: |
-          set -euo pipefail
-          git init .
-          git remote add origin "https://github.com/${UPSTREAM_REPO}.git"
-          git fetch --no-tags --depth=1 origin "$UPSTREAM_SHA"
-          git sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -c checkout.workers=0 checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$UPSTREAM_SHA"
+      - name: Setup Namespace cache
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          cache: apt
+          path: |
+            ~/.cache/r5-fork-git
+            ~/.vite-plus
+            ~/.cache/r5-pnpm-store
+            ~/.cache/r5-pnpm-metadata
+            ~/.cache/r5-desktop-stage-pnpm-win-x64
+            ~/.cache/r5-rust-bins
+            ~/.cache/electron
+            ~/.cache/electron-builder
 
       - name: Download fork patch bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1596,122 +1654,66 @@ jobs:
           name: fork-patch-bundle
           path: ${{ runner.temp }}/fork-patch-bundle
 
+      - name: Checkout upstream commit
+        shell: bash
+        env:
+          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" checkout_upstream_mirror "$UPSTREAM_REPO" "$UPSTREAM_SHA"
+
       - name: Apply fork patch bundle
         shell: bash
-        run: |
-          set -euo pipefail
-          git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
-
-      - name: Install ImageMagick
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends imagemagick
-          fi
-
-      - name: Setup dependencies
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+        run: git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
 
       - name: Install R5 Code brand assets
         shell: bash
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-patch-bundle" win
+
+      - name: Resolve Vite+ toolchain
+        id: vp
+        shell: bash
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" resolve_vp
+
+      - name: Setup Vite+
+        if: steps.vp.outputs.cached != 'true'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Record Vite+ toolchain cache stamp
+        if: steps.vp.outputs.cached != 'true'
+        shell: bash
+        env:
+          STAMP: ${{ steps.vp.outputs.stamp }}
         run: |
           set -euo pipefail
-          cp "$RUNNER_TEMP/fork-patch-bundle/r5-macos-1024.png" assets/nightly/nightly-universal-1024.png
-          cp "$RUNNER_TEMP/fork-patch-bundle/r5-macos-1024.png" assets/nightly/nightly-macos-1024.png
-          IMAGEMAGICK="$(command -v magick || command -v convert)"
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 16x16! assets/nightly/nightly-web-favicon-16x16.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 32x32! assets/nightly/nightly-web-favicon-32x32.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 180x180! assets/nightly/nightly-web-apple-touch-180.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 192x192! assets/nightly/nightly-web-icon-192x192.png
-          "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize 512x512! assets/nightly/nightly-web-icon-512x512.png
+          vp pm cache dir >/dev/null
+          printf '%s\n' "$STAMP" > "$HOME/.vite-plus/.r5-stamp"
 
-          win_icon_dir="$RUNNER_TEMP/win-icons"
-          mkdir -p "$win_icon_dir"
-          for size in 16 24 32 48 64 128 256; do
-            "$IMAGEMAGICK" assets/nightly/nightly-universal-1024.png -resize "${size}x${size}!" "$win_icon_dir/${size}.png"
-          done
-
-          node - "$win_icon_dir" <<'EOF'
-          const fs = require("node:fs");
-          const path = require("node:path");
-          const [winIconDir] = process.argv.slice(2);
-
-          function writeIco(outputPath, images) {
-            const headerSize = 6;
-            const directoryEntrySize = 16;
-            const header = Buffer.alloc(headerSize + directoryEntrySize * images.length);
-            header.writeUInt16LE(0, 0);
-            header.writeUInt16LE(1, 2);
-            header.writeUInt16LE(images.length, 4);
-            let imageOffset = header.length;
-            images.forEach((image, index) => {
-              const entryOffset = headerSize + index * directoryEntrySize;
-              header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset);
-              header.writeUInt8(image.size === 256 ? 0 : image.size, entryOffset + 1);
-              header.writeUInt8(0, entryOffset + 2);
-              header.writeUInt8(0, entryOffset + 3);
-              header.writeUInt16LE(1, entryOffset + 4);
-              header.writeUInt16LE(32, entryOffset + 6);
-              header.writeUInt32LE(image.contents.length, entryOffset + 8);
-              header.writeUInt32LE(imageOffset, entryOffset + 12);
-              imageOffset += image.contents.length;
-            });
-            fs.writeFileSync(
-              outputPath,
-              Buffer.concat([header, ...images.map((image) => image.contents)]),
-            );
-          }
-
-          writeIco("assets/nightly/nightly-web-favicon.ico", [
-            { size: 16, contents: fs.readFileSync("assets/nightly/nightly-web-favicon-16x16.png") },
-            { size: 32, contents: fs.readFileSync("assets/nightly/nightly-web-favicon-32x32.png") },
-          ]);
-
-          writeIco(
-            "assets/nightly/nightly-windows.ico",
-            [16, 24, 32, 48, 64, 128, 256].map((size) => ({
-              size,
-              contents: fs.readFileSync(path.join(winIconDir, `${size}.png`)),
-            })),
-          );
-          EOF
-
-          cp assets/nightly/nightly-web-favicon.ico apps/web/public/favicon.ico
-          cp assets/nightly/nightly-web-favicon-16x16.png apps/web/public/favicon-16x16.png
-          cp assets/nightly/nightly-web-favicon-32x32.png apps/web/public/favicon-32x32.png
-          cp assets/nightly/nightly-web-apple-touch-180.png apps/web/public/apple-touch-icon.png
-          cp assets/nightly/nightly-web-icon-192x192.png apps/web/public/icon-192x192.png
-          cp assets/nightly/nightly-web-icon-512x512.png apps/web/public/icon-512x512.png
-
-      - name: Resolve staged install cache
-        id: stage_pnpm
+      - name: Install workspace dependencies
         shell: bash
-        run: |
-          echo "dir=$RUNNER_TEMP/desktop-stage-pnpm" >> "$GITHUB_OUTPUT"
-          echo "prefix=desktop-stage-pnpm-v2-win-x64-$(date -u +%G-%V)-" >> "$GITHUB_OUTPUT"
+        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
 
-      - name: Restore staged install cache
-        id: stage_pnpm_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.stage_pnpm.outputs.dir }}
-          key: ${{ steps.stage_pnpm.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ steps.stage_pnpm.outputs.prefix }}
-
-      - name: Mark staged install cache
-        shell: bash
-        run: mkdir -p "${{ steps.stage_pnpm.outputs.dir }}" && touch "$RUNNER_TEMP/desktop-stage-pnpm.marker"
-
-      - name: Cache resource monitor
+      - name: Restore cached resource monitor
         id: resource_monitor_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
-          key: resource-monitor-x86_64-pc-windows-msvc-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+        shell: bash
+        env:
+          RM_HASH: ${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+        run: |
+          set -euo pipefail
+          echo "hash=$RM_HASH" >> "$GITHUB_OUTPUT"
+          if bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" restore_rust_bin \
+            "resource-monitor-x86_64-pc-windows-msvc-${RM_HASH}.exe" \
+            "native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe"; then
+            echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Rust
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
@@ -1726,7 +1728,9 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v clang-cl >/dev/null 2>&1 || ! command -v lld-link >/dev/null 2>&1 || ! command -v llvm-lib >/dev/null 2>&1; then
-            sudo apt-get update
+            sudo apt-get update -o Acquire::Languages=none \
+              -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
             sudo apt-get install -y --no-install-recommends clang lld llvm
           fi
 
@@ -1761,14 +1765,21 @@ jobs:
 
       - name: Build resource monitor
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
-        run: cargo xwin build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
+        shell: bash
+        env:
+          RM_HASH: ${{ steps.resource_monitor_cache.outputs.hash }}
+        run: |
+          set -euo pipefail
+          cargo xwin build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
+          bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+            "resource-monitor-x86_64-pc-windows-msvc-" \
+            "resource-monitor-x86_64-pc-windows-msvc-${RM_HASH}.exe" \
+            "native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe"
 
       - id: package
         name: Build desktop artifact
         shell: bash
         env:
-          pnpm_config_cache_dir: ${{ steps.stage_pnpm.outputs.dir }}/cache
-          pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
           pnpm_config_prefer_offline: "true"
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
           T3CODE_DESKTOP_PRODUCT_NAME: "R5 Code (Nightly)"
@@ -1779,6 +1790,9 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.cache/r5-desktop-stage-pnpm-win-x64/cache" "$HOME/.cache/r5-desktop-stage-pnpm-win-x64/store"
+          export pnpm_config_cache_dir="$HOME/.cache/r5-desktop-stage-pnpm-win-x64/cache"
+          export pnpm_config_store_dir="$HOME/.cache/r5-desktop-stage-pnpm-win-x64/store"
           vp run dist:desktop:artifact \
             --platform win \
             --target nsis \
@@ -1786,22 +1800,6 @@ jobs:
             --build-version "$VERSION" \
             --skip-build \
             --verbose
-
-      - name: Check staged install cache for new content
-        id: stage_pnpm_changed
-        shell: bash
-        run: |
-          dir="${{ steps.stage_pnpm.outputs.dir }}"
-          new=$(find "$dir/cache/v12" "$dir/store/v11/files" -type f -newer "$RUNNER_TEMP/desktop-stage-pnpm.marker" 2>/dev/null | wc -l | tr -d ' ')
-          echo "Staged installs added $new cached files."
-          echo "changed=$([[ "$new" -gt 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
-      - name: Save staged install cache
-        if: steps.stage_pnpm_changed.outputs.changed == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.stage_pnpm.outputs.dir }}
-          key: ${{ steps.stage_pnpm_cache.outputs.cache-primary-key }}
 
       - name: Collect release assets
         shell: bash
@@ -1833,34 +1831,17 @@ jobs:
     name: Publish GitHub Release
     needs: [prepare, build_mac_arm64, build_linux_x64, build_linux_arm64, build_win_x64]
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-linux
     timeout-minutes: 15
     permissions:
       contents: write
       issues: write
     steps:
-      - name: Download macOS arm64 artifacts
+      - name: Download desktop artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop-mac-arm64
-          path: release-assets
-
-      - name: Download Linux x64 artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: desktop-linux-x64
-          path: release-assets
-
-      - name: Download Linux arm64 artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: desktop-linux-arm64
-          path: release-assets
-
-      - name: Download Windows x64 artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: desktop-win-x64
+          pattern: desktop-{mac-arm64,linux-x64,linux-arm64,win-x64}
+          merge-multiple: true
           path: release-assets
 
       - name: Download fork patch bundle
@@ -1908,7 +1889,7 @@ jobs:
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -C "$tag_repo" fetch --depth=1 --no-tags upstream "$UPSTREAM_SHA"
           git -C "$tag_repo" sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -C "$tag_repo" -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          git -C "$tag_repo" -c advice.detachedHead=false -c checkout.workers=0 checkout --detach FETCH_HEAD
 
           git -C "$tag_repo" apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
           if [[ -n "$(git -C "$tag_repo" status --porcelain -- .github/workflows)" ]]; then
@@ -1916,14 +1897,13 @@ jobs:
             exit 1
           fi
 
-          # Publish an orphan snapshot without .github/workflows so GITHUB_TOKEN pushes
-          # never fail when upstream commits modify workflows.
+          # Publish an orphan snapshot without .github/workflows or .repos so GITHUB_TOKEN
+          # pushes stay small and never fail when upstream commits modify workflows.
           git -C "$tag_repo" checkout --orphan release-tag
           git -C "$tag_repo" add -A
-          git -C "$tag_repo" rm -rf --ignore-unmatch .github/workflows
+          git -C "$tag_repo" rm -rf --ignore-unmatch .github/workflows .repos
           git -C "$tag_repo" commit -m "chore(fork): R5 Code unofficial nightly ${VERSION}"
-          git -C "$tag_repo" tag "$TAG"
-          git -C "$tag_repo" -c "http.https://github.com/.extraheader=${auth_header}" push origin "refs/tags/${TAG}"
+          git -C "$tag_repo" -c "http.https://github.com/.extraheader=${auth_header}" push origin "HEAD:refs/tags/${TAG}"
 
       - name: Write release notes
         shell: bash
