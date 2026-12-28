@@ -81,6 +81,15 @@ export function isTerminalPhase(state: Pick<AgentActivityState, "phase">): boole
   return state.phase === "completed" || state.phase === "failed";
 }
 
+export function isAlertablePhase(phase: AgentAwarenessPhase): boolean {
+  return (
+    phase === "waiting_for_approval" ||
+    phase === "waiting_for_input" ||
+    phase === "completed" ||
+    phase === "failed"
+  );
+}
+
 export function agentActivityExpiresAt(
   state: Pick<AgentActivityState, "phase" | "updatedAt">,
 ): number {

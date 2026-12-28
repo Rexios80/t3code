@@ -68,6 +68,10 @@
     {
       "branch": "t3/mobile-split-diff-viewer",
       "description": "Split diff viewer layout option across mobile and mobile-nitro on iOS and Android"
+    },
+    {
+      "branch": "t3/auto-dismiss-handled-push-notifications",
+      "description": "Auto-dismiss push notifications handled or read on another device"
     }
   ]
 }
