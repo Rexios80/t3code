@@ -183,6 +183,8 @@ export interface ApnsSendResult {
   readonly permanentTokenFailure: boolean;
 }
 
+const APNS_TOKEN_PATTERN = /^[0-9a-fA-F]{64,200}$/;
+
 async function sendApns(input: {
   readonly config: ApnsConfig;
   readonly environment: ApnsEnvironment;
@@ -193,12 +195,15 @@ async function sendApns(input: {
   readonly payload: unknown;
   readonly nowEpochSeconds: number;
 }): Promise<ApnsSendResult> {
+  if (!APNS_TOKEN_PATTERN.test(input.token)) {
+    return { ok: false, status: 400, reason: "BadDeviceToken", permanentTokenFailure: true };
+  }
   const jwt = await getApnsJwt(input.config, input.nowEpochSeconds);
   const host =
     input.environment === "production"
       ? "https://api.push.apple.com"
       : "https://api.sandbox.push.apple.com";
-  const response = await fetch(`${host}/3/device/${input.token}`, {
+  const response = await fetch(`${host}/3/device/${encodeURIComponent(input.token)}`, {
     method: "POST",
     headers: {
       authorization: `bearer ${jwt}`,

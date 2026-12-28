@@ -74,6 +74,10 @@ jobs:
             echo "::error::Could not resolve a published release tag on $GITHUB_REPOSITORY." >&2
             exit 1
           fi
+          if [[ ! "$tag" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Invalid release tag format." >&2
+            exit 1
+          fi
           if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
             if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -q -- '-android\.apk$'; then
               echo "Release $tag already has mobile artifacts; skipping duplicate workflow_run build."
@@ -282,6 +286,7 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           export_plist="$RUNNER_TEMP/ExportOptions.plist"
@@ -317,7 +322,7 @@ jobs:
 
           {
             echo "### R5 Code iOS TestFlight upload"
-            echo "- Release tag: \`${{ needs.resolve.outputs.tag }}\`"
+            echo "- Release tag: \`${RELEASE_TAG}\`"
             echo "- Bundle ID: \`${T3CODE_MOBILE_IOS_BUNDLE_ID}\`"
             echo "- Build number: \`$NEXT_BUILD\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -478,11 +483,12 @@ jobs:
             build_tools="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
             aligned_apk="$RUNNER_TEMP/app-aligned.apk"
             "$build_tools/zipalign" -f -p 4 "$raw_apk" "$aligned_apk"
-            "$build_tools/apksigner" sign \
+            ANDROID_KEY_PASSWORD_EFFECTIVE="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" \
+              "$build_tools/apksigner" sign \
               --ks "$ks_path" \
               --ks-key-alias "$ANDROID_KEY_ALIAS" \
-              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
-              --key-pass "pass:${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --key-pass "env:ANDROID_KEY_PASSWORD_EFFECTIVE" \
               --out "$out_apk" \
               "$aligned_apk"
             "$build_tools/apksigner" verify "$out_apk"

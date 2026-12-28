@@ -725,7 +725,7 @@ jobs:
 
           bundle_dir="$RUNNER_TEMP/fork-patch-bundle"
           mkdir -p "$bundle_dir"
-          git -C "$work" diff "$upstream_sha" HEAD > "$bundle_dir/fork-combined.patch"
+          git -C "$work" diff --binary "$upstream_sha" HEAD > "$bundle_dir/fork-combined.patch"
           cp "$PWD/fork/r5-macos-1024.png" "$bundle_dir/r5-macos-1024.png"
           cp "$PWD/fork/dmg-background-nightly.svg" "$bundle_dir/dmg-background-nightly.svg"
 
@@ -741,15 +741,16 @@ jobs:
             skipped: state.skipped.map((p) => `${p.branch} (${p.reason})`),
           };
           fs.writeFileSync(metadataPath, JSON.stringify(metadata, null, 2));
+          const sanitizeOutput = (value) => String(value).replace(/[\r\n]+/g, " ");
           const appliedSummary = metadata.applied.length > 0 ? metadata.applied.join("; ") : "none";
           const skippedSummary = metadata.skipped.length > 0 ? metadata.skipped.join("; ") : "none";
           fs.appendFileSync(
             outputPath,
             [
-              `version=${version}`,
-              `tag=${tag}`,
-              `applied_summary=${appliedSummary}`,
-              `skipped_summary=${skippedSummary}`,
+              `version=${sanitizeOutput(version)}`,
+              `tag=${sanitizeOutput(tag)}`,
+              `applied_summary=${sanitizeOutput(appliedSummary)}`,
+              `skipped_summary=${sanitizeOutput(skippedSummary)}`,
               "",
             ].join("\n"),
           );
