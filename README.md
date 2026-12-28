@@ -1,12 +1,12 @@
 <p align="center">
   <a href="https://github.com/Rexios80/t3code/releases">
-    <img src="./fork/r5-macos-1024.png" width="80" height="80" alt="R5 Code logo" />
+    <img src="./fork/r5-macos-1024.png" width="88" height="88" alt="R5 Code logo" />
   </a>
 </p>
 
 <h1 align="center">R5 Code</h1>
 
-<p align="center">An unofficial fork of T3 Code with extra quality-of-life patches and automated nightly builds.</p>
+<p align="center">An unofficial fork of T3 Code with extra quality-of-life patches and automated nightly builds for desktop and mobile.</p>
 
 <p align="center">
   <a href="https://github.com/Rexios80/t3code/releases"><strong>Download</strong></a> ·
@@ -21,23 +21,39 @@
 
 ## What's added on top of upstream
 
-R5 Code tracks upstream T3 Code nightly releases and applies the patch branches listed in [`fork/patches.json`](./fork/patches.json). Most of the changes are aimed at smoothing out issues with the Antigravity integration, alongside a few general quality-of-life improvements:
+R5 Code tracks upstream T3 Code nightly releases and applies the patch branches listed in [`fork/patches.json`](./fork/patches.json). Many of the changes smooth out workflows with Antigravity and agentic PR review, alongside desktop and mobile quality-of-life improvements:
+
+### Review & PRs
+
+- **Rendered Markdown preview:** Toggle rendered Markdown preview directly inside the Diff panel and PR Code tab.
+- **PR stack navigation:** Header stepper, intent prefetching, and keyboard shortcuts for navigating stacked PRs.
+- **Local PR self-approval:** Head-SHA-pinned local sign-off for self-authored agent PRs across web, mobile, and MCP tools.
+- **Extra git and GitHub MCP tools:** Built-in MCP tools for worktree git/stack/tag operations, PR assignees, admin merge, and issue updates.
+
+### Approvals & Agents
 
 - **LLM approval summaries:** Generates plain-language summaries for tool and command permission requests so approvals are faster to review.
-- **Host battery monitoring and sleep control:** Shows host battery status with low-battery warnings and adds a button to put a remote environment to sleep.
-- **Improved mobile simulator and device tools:** Prefers already-booted simulators in `device_open`, shuts down idle auto-booted virtual devices, includes never-booted iPad simulators in `device_list`, and adds `device_exec`, `device_detail`, and `device_action` MCP tools.
-- **Extra git and GitHub MCP tools:** Built-in MCP tools for worktree git/stack operations, PR assignees, and issue updates.
+- **ACP push-hook approvals in the UI:** Surfaces push-hook approval prompts directly in the UI for ACP providers and remembers approved push-hook digests across PRs, threads, worktrees, and restarts.
 - **Global `AGENTS.md` for Cursor:** Injects `~/.agents/AGENTS.md` as a fallback for the Cursor provider.
-- **ACP push-hook approvals in the UI:** Surfaces push-hook approval prompts directly in the UI for ACP providers.
-- **R5 Code branding:** Separate app name, bundle ID (`dev.rexios.r5code`), Aurora Twilight theme art, and app icon.
+- **Cleaner repo auto-discovery:** Ignores scratch directory repositories in "No project" `trackedFolders` auto-discovery.
+
+### Desktop, Mobile & Environments
+
+- **Mobile split diff viewer:** Side-by-side split diff layout option on iOS and Android.
+- **R5 mobile push notifications & Live Activities:** Dedicated Cloudflare Workers push broker (`fork/push-broker`) powering notifications and Live Activities for the R5 mobile apps.
+- **Host battery monitoring and sleep control:** Shows host battery status with low-battery warnings and adds a button to put a remote environment to sleep.
+- **Sync settings between environments:** Copy portable settings and provider configurations across connected environments.
+- **Auto-install updates when idle:** Automatically installs downloaded desktop updates after all threads have been idle for a configured duration.
+- **Improved simulator and device tools:** Prefers already-booted simulators in `device_open`, shuts down idle auto-booted virtual devices, includes never-booted iPad simulators in `device_list`, and adds `device_exec`, `device_detail`, and `device_action` MCP tools.
+- **R5 Code branding:** Separate app name, bundle IDs (`dev.rexios.r5code` / `dev.rexios.r5code.mobile`), Aurora Twilight theme art, splash screens, and app icons.
 
 Patches that have an upstream PR are dropped automatically once merged upstream.
 
 ## Download
 
-Grab the latest build from [GitHub Releases](https://github.com/Rexios80/t3code/releases). Releases are published as pre-releases and support in-app auto-updates.
+Grab the latest build from [GitHub Releases](https://github.com/Rexios80/t3code/releases) or join the [iOS TestFlight](https://testflight.apple.com/join/gKedTh5g). Releases are published as pre-releases and support in-app auto-updates on desktop.
 
-| Platform | File | Notes |
+| Platform | File / Link | Notes |
 | --- | --- | --- |
 | macOS (Apple Silicon) | `R5-Code-*-arm64.dmg` | Signed and notarized, auto-updates |
 | Windows (x64) | `R5-Code-*-x64.exe` | NSIS installer, auto-updates (unsigned, so SmartScreen may prompt on first run) |
@@ -53,12 +69,13 @@ Grab the latest build from [GitHub Releases](https://github.com/Rexios80/t3code/
 
 ## How nightly builds work
 
-The [`Fork Nightly Release`](./.github/workflows/fork-release.yml) workflow runs every 6 hours (and on manual dispatch):
+The [`Fork Nightly Release`](./.github/workflows/fork-release.yml) workflow runs every 6 hours (and on manual dispatch), followed automatically by [`Fork Mobile Release`](./.github/workflows/fork-mobile-release.yml):
 
 1. Resolves the latest upstream nightly tag from `pingdotgg/t3code`.
 2. Replays every active branch in [`fork/patches.json`](./fork/patches.json), followed by [`fork/build-desktop-artifact.patch`](./fork/build-desktop-artifact.patch) and [`fork/r5-branding.patch`](./fork/r5-branding.patch).
 3. Skips building if the combined upstream + patch fingerprint already matches the latest release.
 4. Builds desktop installers for macOS arm64, Windows x64, Linux x64, and Linux arm64, then publishes the release and updates the `update-feed` release for the desktop auto-updater.
+5. Builds the iOS app (uploaded and distributed to TestFlight) and signed Android APK (attached to the GitHub Release).
 
 ## Reporting issues
 

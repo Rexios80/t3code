@@ -446,10 +446,19 @@ jobs:
       - name: Build Android release APK
         working-directory: apps/mobile/android
         env:
-          NODE_OPTIONS: --max-old-space-size=6144
+          NODE_OPTIONS: --max-old-space-size=4096
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: |
           set -euo pipefail
-          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a --no-daemon
+          taskset -c 0-3 ./gradlew assembleRelease \
+            -x lintVitalAnalyzeRelease \
+            -x lintVitalRelease \
+            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
+            -Dorg.gradle.parallel=false \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
+            -Dkotlin.daemon.jvm.options="-Xmx2048m" \
+            --max-workers=2 \
+            --no-daemon
 
       - name: Sign Android APK
         id: sign

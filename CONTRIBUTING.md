@@ -9,7 +9,7 @@ R5 Code is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code) 
 
 ## How fork changes are structured
 
-This repository's `fork` branch holds only the fork control files (`.github/workflows/fork-release.yml`, `fork/*`, and fork docs). Feature and fix patches live on separate branches registered in [`fork/patches.json`](./fork/patches.json) and are replayed onto the latest upstream nightly during each release build.
+This repository's `fork` branch holds only the fork control files (`.github/workflows/fork-release.yml`, `.github/workflows/fork-mobile-release.yml`, `fork/*`, and fork docs). Feature and fix patches live on separate branches registered in [`fork/patches.json`](./fork/patches.json) and are replayed onto the latest upstream nightly during each release build.
 
 When proposing a change:
 

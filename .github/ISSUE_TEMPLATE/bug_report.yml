@@ -33,7 +33,7 @@ body:
     id: environment
     attributes:
       label: Platform and environment
-      description: OS, architecture, installer type (DMG, AppImage, deb, NSIS), and provider if relevant.
+      description: OS, architecture, build type (DMG, AppImage, deb, NSIS, iOS TestFlight, Android APK), and provider if relevant.
       placeholder: macOS 15.3 (arm64), DMG
     validations:
       required: true
