@@ -585,11 +585,29 @@ jobs:
           export CCACHE_COMPRESS=true
           export CCACHE_COMPRESSLEVEL=1
           ccache --zero-stats
+          trap 'ccache --show-stats || true' EXIT
+
+          # T3CODE_MOBILE_UPDATES_ENABLED=0 disables expo-updates at runtime; replace
+          # createReleaseUpdatesResources with an empty assetDir so Gradle 9's lazy
+          # DirectoryProperty checks pass without running a redundant second Metro bundle.
+          init_script="$RUNNER_TEMP/skip-updates-resources.init.gradle"
+          cat > "$init_script" <<'EOF'
+          allprojects {
+            tasks.configureEach { task ->
+              if (task.name == "createReleaseUpdatesResources") {
+                task.actions.clear()
+                task.doLast {
+                  task.assetDir.get().asFile.mkdirs()
+                }
+              }
+            }
+          }
+          EOF
 
           ./gradlew assembleRelease \
+            --init-script "$init_script" \
             -x lintVitalAnalyzeRelease \
             -x lintVitalRelease \
-            -x createReleaseUpdatesResources \
             -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
             --build-cache \
             -Dorg.gradle.parallel=true \
@@ -597,8 +615,6 @@ jobs:
             -Dkotlin.daemon.jvm.options="-Xmx2048m" \
             --max-workers=4 \
             --no-daemon
-
-          ccache --show-stats
 
           if [[ -n "$android_sdk" && -d "$android_sdk/cmake/3.22.1" && ! -d "$HOME/.cache/r5-android-cmake/3.22.1" ]]; then
             mkdir -p "$HOME/.cache/r5-android-cmake"
