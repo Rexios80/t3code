@@ -84,6 +84,10 @@
     {
       "branch": "t3/add-waiting-sidebar-category",
       "description": "Collapsible Waiting sidebar shelf for passive PR watches, monitors, and scheduled wakeups"
+    },
+    {
+      "branch": "t3/fix-cmd-q-twice-quit",
+      "description": "Restore double-press Cmd+Q / Ctrl+Q quit in hold mode"
     }
   ]
 }
