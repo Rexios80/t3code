@@ -76,6 +76,10 @@
     {
       "branch": "t3/next-prompt-prediction-for-non-native",
       "description": "Predict next prompt via the configured text generation model for providers without native support"
+    },
+    {
+      "branch": "t3/fix-thread-auto-settle",
+      "description": "Prevent premature thread auto-settlement on post-merge failures, quota recovery, automatic wakes, and inherited fork PRs"
     }
   ]
 }
