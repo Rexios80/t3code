@@ -88,6 +88,10 @@
     {
       "branch": "t3/fix-cmd-q-twice-quit",
       "description": "Restore double-press Cmd+Q / Ctrl+Q quit in hold mode"
+    },
+    {
+      "branch": "t3/add-pull_request_upload_asset-mcp-tool",
+      "description": "Add pull_request_upload_asset MCP tool for GitHub user-attachments"
     }
   ]
 }
