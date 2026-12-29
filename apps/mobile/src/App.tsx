@@ -43,6 +43,7 @@ import {
   installAgentNotificationNavigation,
   setAgentNotificationPathname,
 } from "./features/agent-awareness/notificationNavigation";
+import { installDeliveredNotificationReconciliation } from "./features/agent-awareness/notificationReconciliation";
 import {
   installAppShortcuts,
   republishAppShortcuts,
@@ -301,6 +302,7 @@ const appServiceDisposers = [
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
+  installDeliveredNotificationReconciliation(),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
   installStoreUpdateChecks(),

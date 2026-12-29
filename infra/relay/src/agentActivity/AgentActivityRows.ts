@@ -79,6 +79,11 @@ export class AgentActivityRows extends Context.Service<
       ReadonlyArray<RelayAgentActivityState>,
       AgentActivityRowListPersistenceError
     >;
+    readonly getForEnvironmentThread: (input: {
+      readonly environmentId: string;
+      readonly environmentPublicKey: string;
+      readonly threadId: string;
+    }) => Effect.Effect<RelayAgentActivityState | null, AgentActivityRowListPersistenceError>;
     readonly getForUserThread: (input: {
       readonly userId: string;
       readonly environmentId: string;
@@ -233,6 +238,36 @@ const make = Effect.gen(function* () {
           ),
         );
     }),
+
+    getForEnvironmentThread: Effect.fn("relay.agent_activity_rows.get_for_environment_thread")(
+      function* (input) {
+        return yield* db
+          .select({ stateJson: relayAgentActivityRows.stateJson })
+          .from(relayAgentActivityRows)
+          .where(
+            and(
+              eq(relayAgentActivityRows.environmentId, input.environmentId),
+              eq(relayAgentActivityRows.environmentPublicKey, input.environmentPublicKey),
+              eq(relayAgentActivityRows.threadId, input.threadId),
+            ),
+          )
+          .limit(1)
+          .pipe(
+            Effect.map((rows) => {
+              const row = rows[0];
+              if (!row) return null;
+              return Option.getOrNull(decodeRelayAgentActivityState(row.stateJson));
+            }),
+            Effect.mapError(
+              (cause) =>
+                new AgentActivityRowListPersistenceError({
+                  userId: input.environmentId,
+                  cause,
+                }),
+            ),
+          );
+      },
+    ),
 
     getForUserThread: Effect.fn("relay.agent_activity_rows.get_for_user_thread")(function* (input) {
       return yield* db

@@ -1587,6 +1587,18 @@ export const layerServerApi = HttpApiBuilder.group(
               reason: "internal_error",
               traceId,
             }),
+          ApnsDeliveryJobNotificationDismissMissing: (_error, traceId) =>
+            new RelayInternalError({
+              code: "internal_error",
+              reason: "internal_error",
+              traceId,
+            }),
+          ApnsDeliveryJobNotificationDismissPayloadUnexpected: (_error, traceId) =>
+            new RelayInternalError({
+              code: "internal_error",
+              reason: "internal_error",
+              traceId,
+            }),
           ApnsDeliveryJobTimeWindowInvalid: (_error, traceId) =>
             new RelayInternalError({
               code: "internal_error",

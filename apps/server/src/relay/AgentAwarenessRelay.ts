@@ -403,9 +403,10 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   const subagentWait = childDrivesWait ? input.pendingSubagentRequest : null;
   return {
     projectId: input.thread.value.projectId,
-    state: snoozedCompletion(input.thread.value, state)
-      ? null
-      : sanitizeRelayAgentActivityState(state),
+    state:
+      snoozedCompletion(input.thread.value, state) || visitedCompletion(input.thread.value, state)
+        ? null
+        : sanitizeRelayAgentActivityState(state),
     subagentWait,
     waitRequestId:
       subagentWait?.requestId ??
@@ -425,6 +426,18 @@ function snoozedCompletion(
     return false;
   }
   return isSnoozed(thread, completedAt);
+}
+
+// A finished thread read on another client needs no alert and should clear any delivered one.
+function visitedCompletion(
+  thread: AgentAwarenessThread,
+  state: { readonly phase: string } | null,
+): boolean {
+  if ((state?.phase !== "completed" && state?.phase !== "failed") || thread.lastVisitedAt == null) {
+    return false;
+  }
+  const finishedAt = thread.latestRunCompletedAt ?? thread.updatedAt;
+  return DateTime.toEpochMillis(thread.lastVisitedAt) >= DateTime.toEpochMillis(finishedAt);
 }
 
 function terminalWorkSinceStart(thread: AgentAwarenessThread, startedAt: number): boolean {
@@ -1313,6 +1326,20 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       yield* forkParked(
         Stream.runForEach(threads.streamReactorEvents("withTurnItems"), (event) => {
           const threadId = eventThreadId(event);
+          if (event.type === "thread.visited" || event.type === "thread.visit-recorded") {
+            return Ref.get(publishedStateByThreadRef).pipe(
+              Effect.flatMap((publishedStates) =>
+                hasLivePublishedState(publishedStates, threadId) ||
+                heldCompletions.has(threadId) ||
+                pendingRemovals.has(threadId)
+                  ? Effect.logDebug("agent activity publishing queued thread publish", {
+                      eventType: event.type,
+                      threadId,
+                    }).pipe(Effect.andThen(enqueueThreadPublish(threadId)))
+                  : Effect.void,
+              ),
+            );
+          }
           if (!shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))) {
             return Effect.void;
           }

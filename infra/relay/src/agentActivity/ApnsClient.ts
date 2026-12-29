@@ -11,7 +11,11 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { ApnsEnvironment, type ApnsCredentials } from "../Config.ts";
 import { aggregateExpiresAt } from "./agentActivityAggregate.ts";
 import { MAX_SUMMARY_TEXT_LENGTH, truncateText } from "./agentActivityPayloads.ts";
-import type { ApnsLiveActivityAlert, ApnsNotificationPayload } from "./apnsDeliveryJobs.ts";
+import type {
+  ApnsLiveActivityAlert,
+  ApnsNotificationDismissPayload,
+  ApnsNotificationPayload,
+} from "./apnsDeliveryJobs.ts";
 import type { ApnsJwtEncodingError, ApnsJwtSigningError } from "./apnsJwt.ts";
 import * as ApnsProviderTokens from "./ApnsProviderTokens.ts";
 
@@ -31,7 +35,11 @@ const MIN_FITTED_TEXT_LENGTH = 8;
 const ApnsLiveActivityEventSchema = Schema.Literals(["update", "end"]);
 export type ApnsLiveActivityEvent = typeof ApnsLiveActivityEventSchema.Type;
 
-const ApnsRequestKindSchema = Schema.Literals(["live-activity", "push-notification"]);
+const ApnsRequestKindSchema = Schema.Literals([
+  "live-activity",
+  "push-notification",
+  "notification-dismiss",
+]);
 
 interface ApnsLiveActivityRequest {
   readonly token: string;
@@ -43,6 +51,12 @@ interface ApnsLiveActivityRequest {
 interface ApnsPushNotificationRequest {
   readonly token: string;
   readonly priority: "10";
+  readonly payload: unknown;
+}
+
+interface ApnsNotificationDismissRequest {
+  readonly token: string;
+  readonly priority: "5";
   readonly payload: unknown;
 }
 
@@ -217,10 +231,31 @@ function staleDateSeconds(state: RelayAgentActivityAggregateState, nowSeconds: n
   return expiresAtSeconds > staleAt ? expiresAtSeconds : staleAt;
 }
 
-function notificationThreadId(notification: ApnsNotificationPayload): string {
+function notificationThreadId(
+  notification: Pick<ApnsNotificationPayload, "environmentId" | "threadId">,
+): string {
   return notification.threadId.length > 0
     ? `${notification.environmentId}/${notification.threadId}`
     : "t3-agent-alerts";
+}
+
+function makeNotificationDismissRequest(input: {
+  readonly token: string;
+  readonly dismissal: ApnsNotificationDismissPayload;
+}): ApnsNotificationDismissRequest {
+  return {
+    token: input.token,
+    priority: "5",
+    payload: {
+      aps: {
+        "content-available": 1,
+      },
+      t3_action: "dismiss_notifications",
+      environmentId: input.dismissal.environmentId,
+      threadId: input.dismissal.threadId,
+      threadIdentifier: notificationThreadId(input.dismissal),
+    },
+  };
 }
 
 function makePushNotificationRequest(input: {
@@ -274,6 +309,7 @@ export class ApnsClient extends Context.Service<
   {
     readonly makeLiveActivityRequest: typeof makeLiveActivityRequest;
     readonly makePushNotificationRequest: typeof makePushNotificationRequest;
+    readonly makeNotificationDismissRequest: typeof makeNotificationDismissRequest;
     readonly sendLiveActivityRequest: (input: {
       readonly credentials: ApnsCredentials;
       readonly request: ApnsLiveActivityRequest;
@@ -282,6 +318,11 @@ export class ApnsClient extends Context.Service<
     readonly sendPushNotificationRequest: (input: {
       readonly credentials: ApnsCredentials;
       readonly request: ApnsPushNotificationRequest;
+      readonly issuedAtUnixSeconds: number;
+    }) => Effect.Effect<ApnsDeliveryResult, ApnsError>;
+    readonly sendNotificationDismissRequest: (input: {
+      readonly credentials: ApnsCredentials;
+      readonly request: ApnsNotificationDismissRequest;
       readonly issuedAtUnixSeconds: number;
     }) => Effect.Effect<ApnsDeliveryResult, ApnsError>;
   }
@@ -353,74 +394,104 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const sendDevicePush = Effect.fnUntraced(function* (input: {
+    readonly credentials: ApnsCredentials;
+    readonly request: {
+      readonly token: string;
+      readonly priority: "5" | "10";
+      readonly payload: unknown;
+    };
+    readonly issuedAtUnixSeconds: number;
+    readonly pushType: "alert" | "background";
+    readonly requestKind: "push-notification" | "notification-dismiss";
+    readonly spanEvent: "push_notification" | "notification_dismiss";
+  }) {
+    yield* Effect.annotateCurrentSpan({ "relay.apns.event": input.spanEvent });
+    const jwt = yield* providerTokens.getJwt({
+      ...input.credentials,
+      issuedAtUnixSeconds: input.issuedAtUnixSeconds,
+    });
+    const host =
+      input.credentials.environment === "production"
+        ? "https://api.push.apple.com"
+        : "https://api.sandbox.push.apple.com";
+    const response = yield* HttpClientRequest.post(`${host}/3/device/${input.request.token}`).pipe(
+      HttpClientRequest.setHeaders({
+        authorization: `bearer ${jwt}`,
+        "apns-priority": input.request.priority,
+        "apns-push-type": input.pushType,
+        "apns-topic": input.credentials.bundleId,
+      }),
+      HttpClientRequest.bodyJson(input.request.payload),
+      Effect.flatMap(httpClient.execute),
+      withoutClientSpan,
+      Effect.timeout(APNS_HTTP_STAGE_TIMEOUT),
+      Effect.mapError(
+        (cause) =>
+          new ApnsHttpRequestError({
+            requestKind: input.requestKind,
+            event: null,
+            environment: input.credentials.environment,
+            bundleId: input.credentials.bundleId,
+            tokenSuffix: input.request.token.slice(-8),
+            stage: "send",
+            status: null,
+            cause: causeWithoutRequestUrl(cause),
+          }),
+      ),
+    );
+    const responseText = yield* response.text.pipe(
+      Effect.timeout(APNS_HTTP_STAGE_TIMEOUT),
+      Effect.mapError(
+        (cause) =>
+          new ApnsHttpRequestError({
+            requestKind: input.requestKind,
+            event: null,
+            environment: input.credentials.environment,
+            bundleId: input.credentials.bundleId,
+            tokenSuffix: input.request.token.slice(-8),
+            stage: "read-response",
+            status: response.status,
+            cause: causeWithoutRequestUrl(cause),
+          }),
+      ),
+    );
+    const reason = apnsReasonFromBody(responseText);
+    return {
+      ok: response.status >= 200 && response.status < 300,
+      status: response.status,
+      ...(reason === undefined ? {} : { reason }),
+      apnsId: Option.getOrNull(Headers.get(response.headers, "apns-id")),
+    };
+  });
+
   const sendPushNotificationRequest: ApnsClient["Service"]["sendPushNotificationRequest"] =
     Effect.fn("relay.apns.send_push_notification_request")(function* (input) {
-      yield* Effect.annotateCurrentSpan({ "relay.apns.event": "push_notification" });
-      const jwt = yield* providerTokens.getJwt({
-        ...input.credentials,
-        issuedAtUnixSeconds: input.issuedAtUnixSeconds,
+      return yield* sendDevicePush({
+        ...input,
+        pushType: "alert",
+        requestKind: "push-notification",
+        spanEvent: "push_notification",
       });
-      const host =
-        input.credentials.environment === "production"
-          ? "https://api.push.apple.com"
-          : "https://api.sandbox.push.apple.com";
-      const response = yield* HttpClientRequest.post(
-        `${host}/3/device/${input.request.token}`,
-      ).pipe(
-        HttpClientRequest.setHeaders({
-          authorization: `bearer ${jwt}`,
-          "apns-priority": input.request.priority,
-          "apns-push-type": "alert",
-          "apns-topic": input.credentials.bundleId,
-        }),
-        HttpClientRequest.bodyJson(input.request.payload),
-        Effect.flatMap(httpClient.execute),
-        withoutClientSpan,
-        Effect.timeout(APNS_HTTP_STAGE_TIMEOUT),
-        Effect.mapError(
-          (cause) =>
-            new ApnsHttpRequestError({
-              requestKind: "push-notification",
-              event: null,
-              environment: input.credentials.environment,
-              bundleId: input.credentials.bundleId,
-              tokenSuffix: input.request.token.slice(-8),
-              stage: "send",
-              status: null,
-              cause: causeWithoutRequestUrl(cause),
-            }),
-        ),
-      );
-      const responseText = yield* response.text.pipe(
-        Effect.timeout(APNS_HTTP_STAGE_TIMEOUT),
-        Effect.mapError(
-          (cause) =>
-            new ApnsHttpRequestError({
-              requestKind: "push-notification",
-              event: null,
-              environment: input.credentials.environment,
-              bundleId: input.credentials.bundleId,
-              tokenSuffix: input.request.token.slice(-8),
-              stage: "read-response",
-              status: response.status,
-              cause: causeWithoutRequestUrl(cause),
-            }),
-        ),
-      );
-      const reason = apnsReasonFromBody(responseText);
-      return {
-        ok: response.status >= 200 && response.status < 300,
-        status: response.status,
-        ...(reason === undefined ? {} : { reason }),
-        apnsId: Option.getOrNull(Headers.get(response.headers, "apns-id")),
-      };
+    });
+
+  const sendNotificationDismissRequest: ApnsClient["Service"]["sendNotificationDismissRequest"] =
+    Effect.fn("relay.apns.send_notification_dismiss_request")(function* (input) {
+      return yield* sendDevicePush({
+        ...input,
+        pushType: "background",
+        requestKind: "notification-dismiss",
+        spanEvent: "notification_dismiss",
+      });
     });
 
   return ApnsClient.of({
     makeLiveActivityRequest,
     makePushNotificationRequest,
+    makeNotificationDismissRequest,
     sendLiveActivityRequest,
     sendPushNotificationRequest,
+    sendNotificationDismissRequest,
   });
 });
 

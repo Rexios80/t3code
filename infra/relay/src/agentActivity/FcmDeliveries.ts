@@ -24,7 +24,12 @@ import * as FcmDeliveryQueueSender from "./FcmDeliveryQueueSender.ts";
 import * as FcmClient from "./FcmClient.ts";
 import { androidActivityData, androidRecipientData, fitFcmData } from "./fcmPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
-import { isExpiredAgentActivityState, notificationForActivity } from "./agentActivityPayloads.ts";
+import {
+  isAlertablePhase,
+  isExpiredAgentActivityState,
+  notificationForActivity,
+  type DismissedThread,
+} from "./agentActivityPayloads.ts";
 import {
   alertForActivityRows,
   attentionTransitionRows,
@@ -37,6 +42,13 @@ export const FcmDeliveryJob = Schema.Struct({
   deviceId: Schema.String,
   token: Schema.String,
   state: Schema.NullOr(RelayAgentActivityState),
+  dismissedThread: Schema.optional(
+    Schema.Struct({
+      environmentId: Schema.String,
+      threadId: Schema.String,
+      dismissedAt: Schema.optional(Schema.String),
+    }),
+  ),
   queuedAt: Schema.Number,
   replay: Schema.optional(Schema.Boolean),
 });
@@ -55,6 +67,10 @@ export class FcmDeliveryError extends Schema.TaggedError<FcmDeliveryError>()("Fc
   override get message() {
     return `Failed to ${this.operation} Android notification delivery.`;
   }
+}
+
+function androidAlertGroup(environmentId: string, threadId: string): string {
+  return JSON.stringify([environmentId, threadId]);
 }
 
 export function androidAlertForState(
@@ -136,6 +152,7 @@ export class FcmDeliveries extends Context.Service<
     readonly enqueue: (input: {
       readonly target: LiveActivities.TargetRow;
       readonly state: RelayAgentActivityState | null;
+      readonly dismissedThread?: DismissedThread | null;
       readonly replay?: boolean;
     }) => Effect.Effect<RelayDeliveryResult | null, FcmDeliveryError>;
     readonly process: (
@@ -185,6 +202,7 @@ const make = Effect.gen(function* () {
           deviceId: input.target.device_id,
           token: input.target.push_token,
           state: input.state,
+          ...(input.dismissedThread ? { dismissedThread: input.dismissedThread } : {}),
           ...(input.replay ? { replay: true } : {}),
           queuedAt: now.epochMilliseconds,
         })
@@ -280,15 +298,53 @@ const make = Effect.gen(function* () {
           alert = androidAlertForState(state, preferences.value, now.epochMilliseconds);
         }
       }
+      let dismissAlertGroup: string | null = null;
+      if (job.dismissedThread && preferences.value.notificationsEnabled) {
+        const current = yield* rows.getForUserThread({
+          userId: job.userId,
+          environmentId: job.dismissedThread.environmentId,
+          threadId: job.dismissedThread.threadId,
+        });
+        const stillDismissible =
+          current === null ||
+          !isAlertablePhase(current.phase) ||
+          (job.dismissedThread.dismissedAt !== undefined &&
+            current.updatedAt <= job.dismissedThread.dismissedAt);
+        if (stillDismissible) {
+          const dismissLinks = yield* environmentLinks.listDeliveryPreferences({
+            userId: job.userId,
+            environmentIds: [job.dismissedThread.environmentId],
+          });
+          const dismissAllowed =
+            dismissLinks.get(job.dismissedThread.environmentId)?.notificationsEnabled === true;
+          if (dismissAllowed) {
+            const group = androidAlertGroup(
+              job.dismissedThread.environmentId,
+              job.dismissedThread.threadId,
+            );
+            if (alert === null || alert.alert_group !== group) {
+              dismissAlertGroup = group;
+            }
+          }
+        }
+      }
       const displayedAggregate = preferences.value.liveActivitiesEnabled ? aggregate : null;
       const active = (displayedAggregate?.activeCount ?? 0) > 0;
-      if (!displayedAggregate && !alert && !previousAggregate && job.state !== null) return;
+      if (
+        !displayedAggregate &&
+        !alert &&
+        !previousAggregate &&
+        !dismissAlertGroup &&
+        job.state !== null
+      )
+        return;
       const data: Record<string, string> = {
         t3_kind: "agent_activity",
         ...androidRecipientData(job.userId, job.deviceId, target.app_version),
         updated_at: String(now.epochMilliseconds),
         ...androidActivityData(displayedAggregate),
         ...alert,
+        ...(dismissAlertGroup ? { dismiss_alert_group: dismissAlertGroup } : {}),
       };
       if (alert) {
         // Hash the full stable group identity to stay within the payload budget.
@@ -302,6 +358,7 @@ const make = Effect.gen(function* () {
         token: job.token,
         packageName: target.bundle_id,
         alert: alert !== null,
+        ...(dismissAlertGroup !== null ? { noCollapse: true } : {}),
         data: fitFcmData(data),
       });
       if (result.unregistered) {

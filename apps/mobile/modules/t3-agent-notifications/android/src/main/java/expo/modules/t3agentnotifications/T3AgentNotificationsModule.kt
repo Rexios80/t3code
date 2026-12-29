@@ -34,6 +34,16 @@ class T3AgentNotificationsModule : Module() {
       AgentNotifications.setThreadOnScreen(path)
     }
 
+    Function("activeAlertGroups") {
+      appContext.reactContext?.let {
+        AgentNotifications.activeAlertGroups(it)
+      } ?: emptyList<String>()
+    }
+
+    Function("dismissThread") { group: String ->
+      appContext.reactContext?.let { AgentNotifications.dismissThread(it, group) }
+    }
+
     Function("openLiveUpdateSettings") {
       val context = appContext.reactContext
       if (context == null || Build.VERSION.SDK_INT < 36) {

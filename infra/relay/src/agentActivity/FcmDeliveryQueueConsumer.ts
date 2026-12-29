@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as FcmDeliveries from "./FcmDeliveries.ts";
+import { isAlertablePhase } from "./agentActivityPayloads.ts";
 
 type Message = Cloudflare.Queues.Message<unknown>;
 
@@ -28,10 +29,27 @@ const threadOf = ({ job }: Delivery) => ({
   userId: job.userId,
   deviceId: job.deviceId,
   token: job.token,
-  environmentId: job.state?.environmentId ?? null,
-  threadId: job.state?.threadId ?? null,
+  environmentId: job.state?.environmentId ?? job.dismissedThread?.environmentId ?? null,
+  threadId: job.state?.threadId ?? job.dismissedThread?.threadId ?? null,
   replay: job.replay === true,
 });
+
+function mergeDismissedThread(winner: Delivery, loser: Delivery): Delivery {
+  if (
+    winner.job.dismissedThread !== undefined ||
+    loser.job.dismissedThread === undefined ||
+    (winner.job.state !== null && isAlertablePhase(winner.job.state.phase))
+  ) {
+    return winner;
+  }
+  return {
+    ...winner,
+    job: {
+      ...winner.job,
+      dismissedThread: loser.job.dismissedThread,
+    },
+  };
+}
 
 // Processing re-reads the device's current card and thread state, so an older job for the same
 // device and thread would only resend what the newest one sends. The newest job takes the first
@@ -40,8 +58,10 @@ function newestPerThread(deliveries: ReadonlyArray<Delivery>) {
   const newest = MutableHashMap.empty<ReturnType<typeof threadOf>, Delivery>();
   for (const delivery of deliveries) {
     MutableHashMap.modifyAt(newest, threadOf(delivery), (current) =>
-      Option.isSome(current) && Order.isGreaterThan(byStateThenQueueTime)(current.value, delivery)
-        ? current
+      Option.isSome(current)
+        ? Order.isGreaterThan(byStateThenQueueTime)(current.value, delivery)
+          ? Option.some(mergeDismissedThread(current.value, delivery))
+          : Option.some(mergeDismissedThread(delivery, current.value))
         : Option.some(delivery),
     );
   }

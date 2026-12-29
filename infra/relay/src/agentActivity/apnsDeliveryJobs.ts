@@ -19,6 +19,7 @@ const ApnsDeliveryKindSchema = Schema.Literals([
   "live_activity_update",
   "live_activity_end",
   "push_notification",
+  "notification_dismiss",
 ]);
 const LiveActivityStartOrUpdateKindSchema = Schema.Literals(["live_activity_update"]);
 const LiveActivityKindSchema = Schema.Literals(["live_activity_update", "live_activity_end"]);
@@ -46,6 +47,13 @@ export const ApnsLiveActivityAlert = Schema.Struct({
 });
 export type ApnsLiveActivityAlert = typeof ApnsLiveActivityAlert.Type;
 
+export const ApnsNotificationDismissPayload = Schema.Struct({
+  environmentId: Schema.String,
+  threadId: Schema.String,
+  dismissedAt: Schema.optional(Schema.String),
+});
+export type ApnsNotificationDismissPayload = typeof ApnsNotificationDismissPayload.Type;
+
 export const ApnsDeliveryJobPayload = Schema.Struct({
   version: Schema.Literal(1),
   jobId: Schema.String,
@@ -59,6 +67,7 @@ export const ApnsDeliveryJobPayload = Schema.Struct({
   }),
   aggregate: Schema.NullOr(RelayAgentActivityAggregateState),
   notification: Schema.NullOr(ApnsNotificationPayload),
+  dismissal: Schema.optional(Schema.NullOr(ApnsNotificationDismissPayload)),
   alert: Schema.optional(Schema.NullOr(ApnsLiveActivityAlert)),
   createdAt: Schema.String,
   expiresAt: Schema.String,
@@ -123,6 +132,24 @@ export class ApnsDeliveryJobPushNotificationAggregateUnexpected extends Schema.T
 ) {
   override get message(): string {
     return `APNs push notification job ${this.jobId} must not carry aggregate state.`;
+  }
+}
+
+export class ApnsDeliveryJobNotificationDismissMissing extends Schema.TaggedError<ApnsDeliveryJobNotificationDismissMissing>()(
+  "ApnsDeliveryJobNotificationDismissMissing",
+  ApnsDeliveryJobContext,
+) {
+  override get message(): string {
+    return `APNs notification dismiss job ${this.jobId} requires a dismissal payload.`;
+  }
+}
+
+export class ApnsDeliveryJobNotificationDismissPayloadUnexpected extends Schema.TaggedError<ApnsDeliveryJobNotificationDismissPayloadUnexpected>()(
+  "ApnsDeliveryJobNotificationDismissPayloadUnexpected",
+  ApnsDeliveryJobContext,
+) {
+  override get message(): string {
+    return `APNs notification dismiss job ${this.jobId} must not carry aggregate or notification payloads.`;
   }
 }
 
@@ -198,6 +225,8 @@ export const ApnsDeliveryJobInvalid = Schema.Union([
   ApnsDeliveryJobLiveActivityNotificationUnexpected,
   ApnsDeliveryJobPushNotificationMissing,
   ApnsDeliveryJobPushNotificationAggregateUnexpected,
+  ApnsDeliveryJobNotificationDismissMissing,
+  ApnsDeliveryJobNotificationDismissPayloadUnexpected,
   ApnsDeliveryJobCreatedAtInvalid,
   ApnsDeliveryJobExpiresAtInvalid,
   ApnsDeliveryJobTimeWindowInvalid,
@@ -234,6 +263,7 @@ export function makeApnsDeliveryJobPayload(input: {
   readonly apsEnvironment?: "sandbox" | "production" | null | undefined;
   readonly aggregate: ApnsDeliveryJobPayload["aggregate"];
   readonly notification?: ApnsNotificationPayload | null;
+  readonly dismissal?: ApnsNotificationDismissPayload | null | undefined;
   readonly alert?: ApnsLiveActivityAlert | null | undefined;
   readonly createdAt: string;
   readonly expiresAt: string;
@@ -253,6 +283,7 @@ export function makeApnsDeliveryJobPayload(input: {
     aggregate: input.aggregate,
     notification: input.notification ?? null,
     // Omit absent fields to preserve signatures from older relay builds.
+    ...(input.dismissal ? { dismissal: input.dismissal } : {}),
     ...(input.alert ? { alert: input.alert } : {}),
     createdAt: input.createdAt,
     expiresAt: input.expiresAt,
@@ -303,6 +334,22 @@ function validatePayloadShape(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobI
       }
       if (payload.aggregate !== null) {
         return new ApnsDeliveryJobPushNotificationAggregateUnexpected({
+          jobId: payload.jobId,
+          userId: payload.target.userId,
+          deviceId: payload.target.deviceId,
+        });
+      }
+      return null;
+    case "notification_dismiss":
+      if (payload.dismissal == null) {
+        return new ApnsDeliveryJobNotificationDismissMissing({
+          jobId: payload.jobId,
+          userId: payload.target.userId,
+          deviceId: payload.target.deviceId,
+        });
+      }
+      if (payload.aggregate !== null || payload.notification !== null) {
+        return new ApnsDeliveryJobNotificationDismissPayloadUnexpected({
           jobId: payload.jobId,
           userId: payload.target.userId,
           deviceId: payload.target.deviceId,

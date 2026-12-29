@@ -214,6 +214,30 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
           }),
         ),
 
+        // Clearing the completed thread sends a silent background dismiss push and still skips quiet device.
+        Story.External.clearRecorded("apns"),
+        Story.advance("5 seconds"),
+        Story.Host.publishActivity(box, "thread-1", { removed: true }),
+        Story.ok(),
+        Story.drainApns(),
+        Story.expect("clearing completed thread sends silent APNs dismiss push", ({ ctx }) => {
+          const dismiss = ctx.http.apnsRequests.find((req) =>
+            req.url.includes("api.sandbox.push.apple.com/3/device/push-only-1"),
+          );
+          expect(dismiss?.headers["apns-push-type"]).toBe("background");
+          expect(dismiss?.headers["apns-priority"]).toBe("5");
+          expect(decodeJson(dismiss?.bodyText ?? "{}")).toEqual({
+            aps: { "content-available": 1 },
+            t3_action: "dismiss_notifications",
+            environmentId: box.id,
+            threadId: "thread-1",
+            threadIdentifier: `${box.id}/thread-1`,
+          });
+          expect(
+            ctx.http.apnsRequests.filter((req) => req.url.includes("push-quiet-1")),
+          ).toHaveLength(0);
+        }),
+
         // APNs 410 Unregistered clears the dead Live Activity token in Postgres.
         Story.External.setApnsResponder((req) =>
           req.url.includes("la-prod-token-1")
@@ -533,6 +557,37 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
           expect(modernBurst[0]?.data.alert_title).toBeDefined();
           expect(messages.filter((m) => m.token === "fcm-off-v1")).toHaveLength(0);
         }),
+
+        // Resuming the completed thread on another device dismisses the thread's alert on Android.
+        Story.External.clearRecorded("fcm"),
+        Story.advance("5 seconds"),
+        Story.Host.publishActivity(box, "thread-a", { phase: "running", headline: "Follow-up" }),
+        Story.ok(),
+        Story.drainFcm(),
+        Story.expect(
+          "resuming completed thread sends dismiss_alert_group without collapse_key",
+          ({ ctx }) => {
+            const modernReq = ctx.http.fcmRequests
+              .map(
+                (req) =>
+                  (
+                    decodeJson(req.bodyText) as {
+                      readonly message: {
+                        readonly token: string;
+                        readonly data: Record<string, string>;
+                        readonly android?: { readonly collapse_key?: string };
+                      };
+                    }
+                  ).message,
+              )
+              .find((m) => m.token === "fcm-modern-v1");
+            expect(modernReq?.data.dismiss_alert_group).toBe(JSON.stringify([box.id, "thread-a"]));
+            expect(modernReq?.android?.collapse_key).toBeUndefined();
+            expect(
+              parseFcmMessages(ctx.http.fcmRequests).filter((m) => m.token === "fcm-off-v1"),
+            ).toHaveLength(0);
+          },
+        ),
 
         // Rotating push token before queue drain drops stale queued job.
         Story.External.clearRecorded("fcm"),

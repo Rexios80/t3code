@@ -14,7 +14,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { isTerminalPhase } from "./agentActivityPayloads.ts";
+import {
+  isAlertablePhase,
+  isTerminalPhase,
+  type DismissedThread,
+} from "./agentActivityPayloads.ts";
 
 export { isExpiredAgentActivityState } from "./agentActivityPayloads.ts";
 import * as AgentActivityRows from "./AgentActivityRows.ts";
@@ -91,6 +95,7 @@ const make = Effect.gen(function* () {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
     readonly targets: ReadonlyArray<LiveActivities.TargetRow>;
     readonly state: RelayAgentActivityState | null;
+    readonly dismissedThread: DismissedThread | null;
     readonly nowMs: number;
   }) {
     const { targets } = input;
@@ -109,12 +114,18 @@ const make = Effect.gen(function* () {
       targets,
       Effect.fnUntraced(function* (target) {
         if (target.platform === "android") {
-          return yield* fcmDeliveries.enqueue({ target, state: input.state });
+          return yield* fcmDeliveries.enqueue({
+            target,
+            state: input.state,
+            dismissedThread: input.dismissedThread,
+          });
         }
         return yield* apnsDeliveries.sendForTarget({
           target,
           aggregate: liveActivityAggregate,
           state: input.deliveryUser.notificationsEnabled ? input.state : null,
+          dismissedThread: input.dismissedThread,
+          notificationsEnabled: input.deliveryUser.notificationsEnabled,
           nowMs: input.nowMs,
         });
       }),
@@ -216,6 +227,11 @@ const make = Effect.gen(function* () {
         "relay.thread_id": input.threadId,
         "relay.agent_activity.phase": input.state?.phase ?? "deleted",
       });
+      const previousState = yield* rows.getForEnvironmentThread({
+        environmentId: input.environmentId,
+        environmentPublicKey: input.environmentPublicKey,
+        threadId: input.threadId,
+      });
       // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
       const applied = yield* rows.write(input);
       if (!applied) {
@@ -230,6 +246,19 @@ const make = Effect.gen(function* () {
         environmentPublicKey: input.environmentPublicKey,
       });
       const now = yield* DateTime.now;
+      const dismissedThread: DismissedThread | null =
+        (previousState !== null &&
+          isAlertablePhase(previousState.phase) &&
+          (input.state === null ||
+            input.state.phase !== previousState.phase ||
+            input.state.updatedAt !== previousState.updatedAt)) ||
+        (previousState === null && input.state === null)
+          ? {
+              environmentId: input.environmentId,
+              threadId: input.threadId,
+              dismissedAt: previousState?.updatedAt ?? DateTime.formatIso(now),
+            }
+          : null;
       const deliveriesByUser = yield* Effect.forEach(
         deliveryTargets,
         ({ deliveryUser, targets }) =>
@@ -237,6 +266,7 @@ const make = Effect.gen(function* () {
             deliveryUser,
             targets,
             state: input.state,
+            dismissedThread,
             nowMs: now.epochMilliseconds,
           }),
         { concurrency: 4 },

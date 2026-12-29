@@ -56,7 +56,10 @@ export class ApnsDeliveryQueue extends Context.Service<
   ApnsDeliveryQueue,
   {
     readonly enqueueLiveActivity: (input: {
-      readonly kind: ApnsDeliveryJobPayload["kind"];
+      readonly kind: Extract<
+        ApnsDeliveryJobPayload["kind"],
+        "live_activity_update" | "live_activity_end"
+      >;
       readonly userId: string;
       readonly deviceId: string;
       readonly token: string;
@@ -73,6 +76,14 @@ export class ApnsDeliveryQueue extends Context.Service<
       readonly apsEnvironment?: "sandbox" | "production" | null;
       readonly notification: NonNullable<ApnsDeliveryJobPayload["notification"]>;
     }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryQueueError>;
+    readonly enqueueNotificationDismiss: (input: {
+      readonly userId: string;
+      readonly deviceId: string;
+      readonly token: string;
+      readonly bundleId?: string | null;
+      readonly apsEnvironment?: "sandbox" | "production" | null;
+      readonly dismissal: NonNullable<ApnsDeliveryJobPayload["dismissal"]>;
+    }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryQueueError>;
   }
 >()("t3code-relay/agentActivity/ApnsDeliveryQueue") {}
 
@@ -82,6 +93,77 @@ const make = Effect.gen(function* () {
   const config = yield* RelayConfiguration.RelayConfiguration;
   const mac = yield* Mac.Mac;
 
+  const enqueueSignedJob = Effect.fnUntraced(function* (input: {
+    readonly jobKind: ApnsDeliveryJobPayload["kind"];
+    readonly deliveryKind: Exclude<RelayDeliveryKindSchema, "live_activity_start">;
+    readonly userId: string;
+    readonly deviceId: string;
+    readonly token: string;
+    readonly bundleId?: string | null;
+    readonly apsEnvironment?: "sandbox" | "production" | null;
+    readonly aggregate: ApnsDeliveryJobPayload["aggregate"];
+    readonly notification?: ApnsDeliveryJobPayload["notification"];
+    readonly dismissal?: ApnsDeliveryJobPayload["dismissal"];
+    readonly alert?: ApnsDeliveryJobPayload["alert"];
+  }) {
+    const now = yield* DateTime.now;
+    const jobId = yield* random.uuidV4().pipe(
+      Effect.mapError(
+        (cause) =>
+          new ApnsDeliveryQueueSendError({
+            operation: "generate-job-id",
+            jobId: null,
+            kind: input.deliveryKind,
+            userId: input.userId,
+            deviceId: input.deviceId,
+            cause,
+          }),
+      ),
+    );
+    yield* Effect.annotateCurrentSpan({ "relay.delivery.job_id": jobId });
+    const payload = makeApnsDeliveryJobPayload({
+      kind: input.jobKind,
+      userId: input.userId,
+      deviceId: input.deviceId,
+      token: input.token,
+      bundleId: input.bundleId,
+      apsEnvironment: input.apsEnvironment,
+      aggregate: input.aggregate,
+      notification: input.notification ?? null,
+      dismissal: input.dismissal ?? null,
+      alert: input.alert ?? null,
+      jobId,
+      createdAt: DateTime.formatIso(now),
+      expiresAt: expiresAtForJob(now.epochMilliseconds),
+    });
+    const signed = yield* signApnsDeliveryJob({
+      secret: config.apnsDeliveryJobSigningSecret,
+      payload,
+    }).pipe(Effect.provideService(Mac.Mac, mac));
+    yield* sender.send(signed).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ApnsDeliveryQueueSendError({
+            operation: "send",
+            jobId,
+            kind: input.deliveryKind,
+            userId: input.userId,
+            deviceId: input.deviceId,
+            cause,
+          }),
+      ),
+    );
+    return {
+      deviceId: input.deviceId,
+      kind: input.deliveryKind,
+      ok: true,
+      queued: true,
+      apnsStatus: null,
+      apnsReason: null,
+      apnsId: null,
+    };
+  });
+
   return ApnsDeliveryQueue.of({
     enqueueLiveActivity: Effect.fn("relay.apns_delivery_queue.enqueue_live_activity")(
       function* (input) {
@@ -89,55 +171,13 @@ const make = Effect.gen(function* () {
           "relay.mobile.device_id": input.deviceId,
           "relay.delivery.kind": input.kind,
         });
-        const now = yield* DateTime.now;
-        const jobId = yield* random.uuidV4().pipe(
-          Effect.mapError(
-            (cause) =>
-              new ApnsDeliveryQueueSendError({
-                operation: "generate-job-id",
-                jobId: null,
-                kind: input.kind,
-                userId: input.userId,
-                deviceId: input.deviceId,
-                cause,
-              }),
-          ),
-        );
-        yield* Effect.annotateCurrentSpan({ "relay.delivery.job_id": jobId });
-        const payload = makeApnsDeliveryJobPayload({
+        return yield* enqueueSignedJob({
           ...input,
+          jobKind: input.kind,
+          deliveryKind: input.kind,
           aggregate:
             input.aggregate === null ? null : sanitizeAgentActivityAggregateState(input.aggregate),
-          jobId,
-          createdAt: DateTime.formatIso(now),
-          expiresAt: expiresAtForJob(now.epochMilliseconds),
         });
-        const signed = yield* signApnsDeliveryJob({
-          secret: config.apnsDeliveryJobSigningSecret,
-          payload,
-        }).pipe(Effect.provideService(Mac.Mac, mac));
-        yield* sender.send(signed).pipe(
-          Effect.mapError(
-            (cause) =>
-              new ApnsDeliveryQueueSendError({
-                operation: "send",
-                jobId,
-                kind: input.kind,
-                userId: input.userId,
-                deviceId: input.deviceId,
-                cause,
-              }),
-          ),
-        );
-        return {
-          deviceId: input.deviceId,
-          kind: input.kind,
-          ok: true,
-          queued: true,
-          apnsStatus: null,
-          apnsReason: null,
-          apnsId: null,
-        };
       },
     ),
     enqueuePushNotification: Effect.fn("relay.apns_delivery_queue.enqueue_push_notification")(
@@ -148,60 +188,30 @@ const make = Effect.gen(function* () {
           "relay.environment_id": input.notification.environmentId,
           "relay.thread_id": input.notification.threadId,
         });
-        const now = yield* DateTime.now;
-        const jobId = yield* random.uuidV4().pipe(
-          Effect.mapError(
-            (cause) =>
-              new ApnsDeliveryQueueSendError({
-                operation: "generate-job-id",
-                jobId: null,
-                kind: "push_notification",
-                userId: input.userId,
-                deviceId: input.deviceId,
-                cause,
-              }),
-          ),
-        );
-        yield* Effect.annotateCurrentSpan({ "relay.delivery.job_id": jobId });
-        const payload = makeApnsDeliveryJobPayload({
-          kind: "push_notification",
-          userId: input.userId,
-          deviceId: input.deviceId,
-          token: input.token,
-          bundleId: input.bundleId,
-          apsEnvironment: input.apsEnvironment,
+        return yield* enqueueSignedJob({
+          ...input,
+          jobKind: "push_notification",
+          deliveryKind: "push_notification",
           aggregate: null,
           notification: sanitizeApnsNotificationPayload(input.notification),
-          jobId,
-          createdAt: DateTime.formatIso(now),
-          expiresAt: expiresAtForJob(now.epochMilliseconds),
         });
-        const signed = yield* signApnsDeliveryJob({
-          secret: config.apnsDeliveryJobSigningSecret,
-          payload,
-        }).pipe(Effect.provideService(Mac.Mac, mac));
-        yield* sender.send(signed).pipe(
-          Effect.mapError(
-            (cause) =>
-              new ApnsDeliveryQueueSendError({
-                operation: "send",
-                jobId,
-                kind: "push_notification",
-                userId: input.userId,
-                deviceId: input.deviceId,
-                cause,
-              }),
-          ),
-        );
-        return {
-          deviceId: input.deviceId,
-          kind: "push_notification" as const,
-          ok: true,
-          queued: true,
-          apnsStatus: null,
-          apnsReason: null,
-          apnsId: null,
-        };
+      },
+    ),
+    enqueueNotificationDismiss: Effect.fn("relay.apns_delivery_queue.enqueue_notification_dismiss")(
+      function* (input) {
+        yield* Effect.annotateCurrentSpan({
+          "relay.mobile.device_id": input.deviceId,
+          "relay.delivery.kind": "notification_dismiss",
+          "relay.environment_id": input.dismissal.environmentId,
+          "relay.thread_id": input.dismissal.threadId,
+        });
+        return yield* enqueueSignedJob({
+          ...input,
+          jobKind: "notification_dismiss",
+          deliveryKind: "push_notification",
+          aggregate: null,
+          dismissal: input.dismissal,
+        });
       },
     ),
   });

@@ -791,6 +791,73 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect(
+    "publishes a tombstone when a completed thread is visited and suppresses completions visited during the hold",
+    () =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const pulls = yield* Queue.unbounded<void>();
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          domainEvents: Stream.fromEffectRepeat(
+            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+          ),
+        });
+        yield* relay.start();
+        yield* Queue.take(pulls);
+        yield* relay.publishThread(THREAD_ID);
+        const completedAt = yield* DateTime.now;
+        const terminal = shell({ status: "completed", latestRunCompletedAt: completedAt });
+        yield* Ref.set(currentShell, terminal);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications[1]?.state?.phase, "completed");
+
+        const visitedAt = yield* DateTime.now;
+        yield* Ref.set(currentShell, { ...terminal, lastVisitedAt: visitedAt });
+        yield* Queue.offer(events, {
+          id: EventId.make("event:visit"),
+          type: "thread.visit-recorded",
+          threadId: THREAD_ID,
+          occurredAt: visitedAt,
+          payload: { lastVisitedAt: visitedAt },
+        });
+        yield* Queue.take(pulls);
+        yield* relay.drain;
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.length, 3);
+        assert.equal(publications[2]?.state, null);
+
+        // Next run completes while already viewed on another device: clears without re-alerting.
+        yield* Ref.set(currentShell, shell({ status: "running" }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications[3]?.state?.phase, "running");
+        const secondCompletedAt = yield* DateTime.now;
+        const secondTerminal = shell({
+          status: "completed",
+          latestRunCompletedAt: secondCompletedAt,
+          lastVisitedAt: visitedAt,
+        });
+        yield* Ref.set(currentShell, secondTerminal);
+        yield* relay.publishThread(THREAD_ID);
+        const secondVisitedAt = yield* DateTime.now;
+        yield* Ref.set(currentShell, { ...secondTerminal, lastVisitedAt: secondVisitedAt });
+        yield* Queue.offer(events, {
+          id: EventId.make("event:visit-2"),
+          type: "thread.visit-recorded",
+          threadId: THREAD_ID,
+          occurredAt: secondVisitedAt,
+          payload: { lastVisitedAt: secondVisitedAt },
+        });
+        yield* Queue.take(pulls);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.length, 5);
+        assert.equal(publications[4]?.state, null);
+      }),
+  );
+
   it.effect("holds a completion through a continuation gap, then publishes it once", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();
