@@ -8341,5 +8341,8 @@
   "422555fc3d8132fd": "External power",
   "34ffd802b74af5cc": "Battery power",
   "4d3b41ca094c86c0": "Plug in the machine so running agents are not interrupted.",
-  "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"]
+  "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"],
+  "74dc3956b380d314": "Desativado",
+  "a5cced4559d9c58a": "Instala automaticamente atualizações prontas do T3 Code depois que todas as threads ficarem ociosas por este tempo.",
+  "2b295c68a27f4d02": "Instalar atualizações automaticamente ao ficar ocioso"
 }

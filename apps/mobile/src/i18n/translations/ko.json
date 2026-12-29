@@ -7657,5 +7657,8 @@
   "422555fc3d8132fd": "External power",
   "34ffd802b74af5cc": "Battery power",
   "4d3b41ca094c86c0": "Plug in the machine so running agents are not interrupted.",
-  "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"]
+  "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"],
+  "74dc3956b380d314": "끔",
+  "a5cced4559d9c58a": "모든 스레드가 이 시간 동안 유휴 상태이면 준비된 T3 Code 업데이트를 자동으로 설치합니다.",
+  "2b295c68a27f4d02": "유휴 상태일 때 업데이트 자동 설치"
 }

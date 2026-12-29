@@ -1070,6 +1070,15 @@ const SETTINGS_ROWS = [
     scope: "environment-defaults",
   },
   {
+    id: "auto-install-updates-when-idle",
+    title: msg("Auto-install updates when idle"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("automatic update restart idle threads unattended delay minutes hours server desktop"),
+    ],
+  },
+  {
     id: "continue-threads-after-server-update",
     title: msg("Continue threads after restarts"),
     to: "/settings/maintenance",
@@ -1898,7 +1907,11 @@ const SETTINGS_SUBSECTIONS = {
   },
   updates: {
     title: msg("Updates"),
-    rows: ["provider-update-checks", "continue-threads-after-server-update"],
+    rows: [
+      "provider-update-checks",
+      "auto-install-updates-when-idle",
+      "continue-threads-after-server-update",
+    ],
   },
   background: {
     title: msg("Background activity"),

@@ -8393,5 +8393,8 @@
   "422555fc3d8132fd": "External power",
   "34ffd802b74af5cc": "Battery power",
   "4d3b41ca094c86c0": "Plug in the machine so running agents are not interrupted.",
-  "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"]
+  "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"],
+  "74dc3956b380d314": "オフ",
+  "a5cced4559d9c58a": "すべてのスレッドがこの時間アイドル状態になった後、準備完了済みの T3 Code アップデートを自動的にインストールします。",
+  "2b295c68a27f4d02": "アイドル時にアップデートを自動インストール"
 }

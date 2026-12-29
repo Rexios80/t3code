@@ -13233,5 +13233,12 @@
   "880c55a3a41b53c8": [["percent"], "% battery left and not charging. Plug it in so running agents are not interrupted."],
   "632be467bf55be64": "Battery",
   "6db033a506470e27": [["percent"], "% · Charging"],
-  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"]
+  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"],
+  "74dc3956b380d314": "Desactivado",
+  "86df38dc79ddadb3": [["count", "plural", { "one": [["count"], " hora"], "other": [["count"], " horas"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " minuto"], "other": [["count"], " minutos"] }]],
+  "a5cced4559d9c58a": "Instala automáticamente las actualizaciones listas de T3 Code cuando todos los hilos lleven este tiempo inactivos.",
+  "a2e6ad306f5a46a8": "Restablecer la instalación automática de actualizaciones al estar inactivo",
+  "2b295c68a27f4d02": "Instalar actualizaciones automáticamente al estar inactivo",
+  "1648d3e84b86c068": "automático actualización reinicio inactivo hilos desatendido espera minutos horas servidor escritorio"
 }

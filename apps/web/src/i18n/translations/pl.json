@@ -14100,5 +14100,12 @@
   "880c55a3a41b53c8": [["percent"], "% battery left and not charging. Plug it in so running agents are not interrupted."],
   "632be467bf55be64": "Battery",
   "6db033a506470e27": [["percent"], "% · Charging"],
-  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"]
+  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"],
+  "74dc3956b380d314": "Wyłączone",
+  "86df38dc79ddadb3": [["count", "plural", { "few": [["count"], " godziny"], "many": [["count"], " godzin"], "one": [["count"], " godzina"], "other": [["count"], " godzin"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "few": [["count"], " minuty"], "many": [["count"], " minut"], "one": [["count"], " minuta"], "other": [["count"], " minut"] }]],
+  "a5cced4559d9c58a": "Automatycznie instaluj gotowe aktualizacje T3 Code, gdy wszystkie wątki są bezczynne przez ten czas.",
+  "a2e6ad306f5a46a8": "Przywróć domyślne ustawienie automatycznej instalacji aktualizacji przy bezczynności",
+  "2b295c68a27f4d02": "Automatycznie instaluj aktualizacje przy bezczynności",
+  "1648d3e84b86c068": "automatyczna aktualizacja restart bezczynność wątki opóźnienie minuty godziny serwer pulpit"
 }

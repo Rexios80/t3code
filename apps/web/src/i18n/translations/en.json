@@ -12693,5 +12693,12 @@
   "880c55a3a41b53c8": [["percent"], "% battery left and not charging. Plug it in so running agents are not interrupted."],
   "632be467bf55be64": "Battery",
   "6db033a506470e27": [["percent"], "% · Charging"],
-  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"]
+  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"],
+  "74dc3956b380d314": "Off",
+  "86df38dc79ddadb3": [["count", "plural", { "one": [["count"], " hour"], "other": [["count"], " hours"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " minute"], "other": [["count"], " minutes"] }]],
+  "a5cced4559d9c58a": "Automatically install ready T3 Code updates after all threads have been idle for this long.",
+  "a2e6ad306f5a46a8": "Reset auto-install updates when idle to default",
+  "2b295c68a27f4d02": "Auto-install updates when idle",
+  "1648d3e84b86c068": "automatic update restart idle threads unattended delay minutes hours server desktop"
 }

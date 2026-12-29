@@ -13481,5 +13481,12 @@
   "880c55a3a41b53c8": [["percent"], "% battery left and not charging. Plug it in so running agents are not interrupted."],
   "632be467bf55be64": "Battery",
   "6db033a506470e27": [["percent"], "% · Charging"],
-  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"]
+  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"],
+  "74dc3956b380d314": "Aus",
+  "86df38dc79ddadb3": [["count", "plural", { "one": [["count"], " Stunde"], "other": [["count"], " Stunden"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "one": [["count"], " Minute"], "other": [["count"], " Minuten"] }]],
+  "a5cced4559d9c58a": "Bereite T3 Code-Updates automatisch installieren, nachdem alle Threads so lange inaktiv waren.",
+  "a2e6ad306f5a46a8": "Automatische Update-Installation bei Inaktivität zurücksetzen",
+  "2b295c68a27f4d02": "Updates bei Inaktivität automatisch installieren",
+  "1648d3e84b86c068": "automatisch update neustart inaktiv threads unbeaufsichtigt verzögerung minuten stunden server desktop"
 }

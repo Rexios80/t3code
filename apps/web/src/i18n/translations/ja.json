@@ -13309,5 +13309,12 @@
   "880c55a3a41b53c8": [["percent"], "% battery left and not charging. Plug it in so running agents are not interrupted."],
   "632be467bf55be64": "Battery",
   "6db033a506470e27": [["percent"], "% · Charging"],
-  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"]
+  "1f1b0ca36dc5ff2a": [["percent"], "% · Charged"],
+  "74dc3956b380d314": "オフ",
+  "86df38dc79ddadb3": [["count", "plural", { "other": [["count"], " 時間"] }]],
+  "cf569fa5c17be3bc": [["count", "plural", { "other": [["count"], " 分"] }]],
+  "a5cced4559d9c58a": "すべてのスレッドがこの時間アイドル状態になった後、準備完了済みの T3 Code アップデートを自動的にインストールします。",
+  "a2e6ad306f5a46a8": "アイドル時のアップデート自動インストールをデフォルトに戻す",
+  "2b295c68a27f4d02": "アイドル時にアップデートを自動インストール",
+  "1648d3e84b86c068": "自動 アップデート 更新 再起動 アイドル スレッド 無人 遅延 分 時間 サーバー デスクトップ"
 }
