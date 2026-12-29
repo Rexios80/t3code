@@ -1,12 +1,27 @@
 name: Fork Nightly Release
 
 on:
+  push:
+    branches:
+      - fork
+    paths-ignore:
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "fork/push-broker/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/SECURITY.md"
+      - ".github/pull_request_template.md"
   schedule:
-    - cron: "23 */6 * * *"
+    - cron: "23 8 * * *"
   workflow_dispatch:
     inputs:
+      sync_upstream:
+        description: "Merge latest upstream nightly into fork before building"
+        required: false
+        default: true
+        type: boolean
       force:
-        description: "Build and publish even when the fingerprint matches the latest fork nightly"
+        description: "Build and publish even when fork HEAD matches the latest fork nightly"
         required: false
         default: false
         type: boolean
@@ -20,22 +35,21 @@ permissions:
 
 jobs:
   prepare:
-    name: Prepare fork patch bundle
+    name: Sync upstream and prepare build
     runs-on: namespace-profile-linux
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: write
       issues: write
     outputs:
-      should_build: ${{ steps.resolve.outputs.should_build }}
-      upstream_repo: ${{ steps.resolve.outputs.upstream_repo }}
-      upstream_tag: ${{ steps.resolve.outputs.upstream_tag }}
-      upstream_sha: ${{ steps.resolve.outputs.upstream_sha }}
-      version: ${{ steps.apply.outputs.version }}
-      tag: ${{ steps.apply.outputs.tag }}
-      fingerprint: ${{ steps.resolve.outputs.fingerprint }}
-      applied_summary: ${{ steps.apply.outputs.applied_summary }}
-      skipped_summary: ${{ steps.apply.outputs.skipped_summary }}
+      should_build: ${{ steps.prep.outputs.should_build }}
+      fork_sha: ${{ steps.prep.outputs.fork_sha }}
+      upstream_repo: ${{ steps.prep.outputs.upstream_repo }}
+      upstream_tag: ${{ steps.prep.outputs.upstream_tag }}
+      upstream_sha: ${{ steps.prep.outputs.upstream_sha }}
+      upstream_synced: ${{ steps.prep.outputs.upstream_synced }}
+      version: ${{ steps.prep.outputs.version }}
+      tag: ${{ steps.prep.outputs.tag }}
     steps:
       - name: Checkout fork control files
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -48,250 +62,15 @@ jobs:
           cache: apt
           path: ~/.cache/r5-fork-git
 
-      - id: resolve
-        name: Resolve upstream nightly and fingerprint
+      - id: prep
+        name: Sync upstream nightly and prepare brand bundle
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          SYNC_UPSTREAM_INPUT: ${{ inputs.sync_upstream == true }}
           FORCE_BUILD: ${{ inputs.force == true }}
-        run: |
-          set -euo pipefail
-          node - <<'EOF'
-          const crypto = require("node:crypto");
-          const fs = require("node:fs");
-          const path = require("node:path");
-
-          const repo = process.env.GITHUB_REPOSITORY;
-          const token = process.env.GH_TOKEN;
-          const forceBuild = process.env.FORCE_BUILD === "true";
-          const patchesConfig = JSON.parse(fs.readFileSync("fork/patches.json", "utf8"));
-          const upstreamRepo = patchesConfig.upstreamRepo || "pingdotgg/t3code";
-          const sha256File = (filePath) =>
-            crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
-          const buildPatchSha = sha256File("fork/build-desktop-artifact.patch");
-          const brandingPatchSha = sha256File("fork/r5-branding.patch");
-          const macIconSha = sha256File("fork/r5-macos-1024.png");
-          const dmgBackgroundSha = sha256File("fork/dmg-background-nightly.svg");
-
-          const nightlyPattern = /^v(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)$/;
-          const parseNightly = (tag) => {
-            const match = nightlyPattern.exec(tag || "");
-            return match ? match.slice(1).map(Number) : null;
-          };
-          const compareNightlies = (a, b) => {
-            for (let i = 0; i < a.length; i += 1) {
-              if (a[i] !== b[i]) return a[i] - b[i];
-            }
-            return 0;
-          };
-
-          async function ghApiJson(endpoint) {
-            const res = await fetch(`https://api.github.com/${endpoint}`, {
-              headers: {
-                Accept: "application/vnd.github+json",
-                Authorization: `Bearer ${token}`,
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "r5-code-fork-release",
-              },
-              signal: AbortSignal.timeout(30_000),
-            });
-            if (!res.ok) {
-              const body = await res.text().catch(() => "");
-              throw new Error(`GitHub API GET /${endpoint} failed (${res.status}): ${body.slice(0, 300)}`);
-            }
-            return res.json();
-          }
-
-          async function resolveUpstreamTag() {
-            const feedUrl = `https://github.com/${upstreamRepo}/releases/download/update-feed/nightly.json`;
-            try {
-              const res = await fetch(feedUrl, { signal: AbortSignal.timeout(30_000) });
-              if (res.ok) {
-                const payload = await res.json();
-                if (parseNightly(payload?.tag_name)) {
-                  return payload.tag_name;
-                }
-              }
-            } catch (error) {
-              console.warn(`Could not read ${feedUrl}, falling back to GitHub releases API: ${error.message}`);
-            }
-
-            const releases = await ghApiJson(`repos/${upstreamRepo}/releases?per_page=30`);
-            let best = null;
-            for (const release of releases) {
-              if (release.draft) continue;
-              const parsed = parseNightly(release.tag_name);
-              if (!parsed) continue;
-              if (!best || compareNightlies(parsed, best.parsed) > 0) {
-                best = { tag: release.tag_name, parsed };
-              }
-            }
-            if (!best) {
-              throw new Error(`No non-draft nightly release found on ${upstreamRepo}.`);
-            }
-            return best.tag;
-          }
-
-          async function main() {
-            const [upstreamTag, forkReleases, patchResults] = await Promise.all([
-              resolveUpstreamTag(),
-              ghApiJson(`repos/${repo}/releases?per_page=50`),
-              Promise.all(
-                (patchesConfig.patches || []).map(async (patch) => {
-                  if (patch.pr !== undefined && patch.pr !== null) {
-                    const pr = await ghApiJson(`repos/${upstreamRepo}/pulls/${patch.pr}`);
-                    if (pr.merged === true || pr.merged_at !== null) {
-                      return {
-                        kind: "skipped",
-                        entry: {
-                          branch: patch.branch,
-                          description: patch.description,
-                          pr: patch.pr,
-                          reason: `merged upstream in PR #${patch.pr}`,
-                        },
-                      };
-                    }
-                  }
-                  const commit = await ghApiJson(
-                    `repos/${repo}/commits/${encodeURIComponent(patch.branch)}`,
-                  );
-                  return {
-                    kind: "active",
-                    entry: {
-                      branch: patch.branch,
-                      description: patch.description,
-                      pr: patch.pr ?? null,
-                      sha: commit.sha,
-                    },
-                  };
-                }),
-              ),
-            ]);
-
-            const upstreamCommit = await ghApiJson(
-              `repos/${upstreamRepo}/commits/${encodeURIComponent(upstreamTag)}`,
-            );
-            const upstreamSha = upstreamCommit.sha;
-
-            const active = [];
-            const skipped = [];
-            for (const result of patchResults) {
-              if (result.kind === "skipped") skipped.push(result.entry);
-              else active.push(result.entry);
-            }
-
-            const fingerprintInput = [
-              `upstream=${upstreamSha}`,
-              ...active.map((patch) => `patch:${patch.branch}=${patch.sha}`),
-              `build-patch=${buildPatchSha}`,
-              `branding-patch=${brandingPatchSha}`,
-              `macos-icon=${macIconSha}`,
-              `dmg-background=${dmgBackgroundSha}`,
-            ].join("\n");
-            const fingerprint = crypto
-              .createHash("sha256")
-              .update(fingerprintInput)
-              .digest("hex");
-
-            let latestForkRelease = null;
-            for (const release of forkReleases) {
-              if (release.draft) continue;
-              const parsed = parseNightly(release.tag_name);
-              if (!parsed) continue;
-              if (!latestForkRelease || compareNightlies(parsed, latestForkRelease.parsed) > 0) {
-                latestForkRelease = { release, parsed };
-              }
-            }
-
-            const previousBody = latestForkRelease?.release?.body || "";
-            const previousUpstreamTag =
-              /\*\*Upstream nightly:\*\*\s*`([^`]+)`/.exec(previousBody)?.[1] ?? null;
-            const previousPatches = new Map();
-            const appliedSection =
-              /### Applied Fork Patches\r?\n([\s\S]*?)(?:\r?\n### |\r?\n<!-- |$)/.exec(previousBody)?.[1] || "";
-            for (const line of appliedSection.split(/\r?\n/)) {
-              const match = /^- `([^`\s]+) \((.*), ([0-9a-f]{7,40})\)`$/.exec(line.trim());
-              if (match) previousPatches.set(match[1], { branch: match[1], description: match[2], sha12: match[3] });
-            }
-            const activeBranches = new Set(active.map((patch) => patch.branch));
-            const skippedByBranch = new Map(skipped.map((patch) => [patch.branch, patch]));
-            const patchChanges = latestForkRelease
-              ? {
-                  added: active.filter((patch) => !previousPatches.has(patch.branch)),
-                  updated: active.filter((patch) => {
-                    const prev = previousPatches.get(patch.branch);
-                    return prev && !patch.sha.startsWith(prev.sha12);
-                  }),
-                  removed: [...previousPatches.values()]
-                    .filter((prev) => !activeBranches.has(prev.branch))
-                    .map((prev) => ({
-                      branch: prev.branch,
-                      description: skippedByBranch.get(prev.branch)?.description || prev.description,
-                      mergedUpstream: skippedByBranch.has(prev.branch),
-                    })),
-                }
-              : null;
-
-            const marker = `<!-- fork-fingerprint: ${fingerprint} -->`;
-            const matchesLatest = Boolean(previousBody.includes(marker));
-            const shouldBuild = forceBuild || !matchesLatest;
-
-            const outputPath = process.env.GITHUB_OUTPUT;
-            fs.appendFileSync(
-              outputPath,
-              [
-                `should_build=${shouldBuild}`,
-                `upstream_repo=${upstreamRepo}`,
-                `upstream_tag=${upstreamTag}`,
-                `upstream_sha=${upstreamSha}`,
-                `fingerprint=${fingerprint}`,
-                "",
-              ].join("\n"),
-            );
-
-            fs.writeFileSync(
-              path.join(process.env.RUNNER_TEMP, "patches-state.json"),
-              JSON.stringify(
-                {
-                  upstreamRepo,
-                  upstreamTag,
-                  upstreamSha,
-                  previousUpstreamTag,
-                  fingerprint,
-                  active,
-                  skipped,
-                  patchChanges,
-                },
-                null,
-                2,
-              ),
-            );
-
-            const summary = [
-              `### Fork Release Prepare`,
-              `- Upstream nightly: \`${upstreamTag}\` (\`${upstreamSha}\`)`,
-              `- Fingerprint: \`${fingerprint}\``,
-              `- Matched latest release (${latestForkRelease?.release?.tag_name ?? "none"}): \`${matchesLatest}\``,
-              `- Force build: \`${forceBuild}\``,
-              `- Build required: \`${shouldBuild}\``,
-              "",
-            ].join("\n");
-            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-          }
-
-          main().catch((error) => {
-            console.error(error);
-            process.exit(1);
-          });
-          EOF
-
-      - id: apply
-        name: Apply patches and build patch bundle
-        if: steps.resolve.outputs.should_build == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FORCE_BUILD: ${{ inputs.force == true }}
+          EVENT_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_STARTED_AT: ${{ github.run_started_at }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -301,51 +80,79 @@ jobs:
         run: |
           set -euo pipefail
 
-          state_file="$RUNNER_TEMP/patches-state.json"
-          conflicts_file="$RUNNER_TEMP/conflicts.json"
-          printf '[]\n' > "$conflicts_file"
-          upstream_repo="$(jq -r '.upstreamRepo' "$state_file")"
-          upstream_tag="$(jq -r '.upstreamTag' "$state_file")"
-          upstream_sha="$(jq -r '.upstreamSha' "$state_file")"
-          fingerprint="$(jq -r '.fingerprint' "$state_file")"
+          should_sync="false"
+          if [[ "$EVENT_NAME" == "schedule" || ( "$EVENT_NAME" == "workflow_dispatch" && "$SYNC_UPSTREAM_INPUT" == "true" ) ]]; then
+            should_sync="true"
+          fi
 
-          record_sync_conflict() {
-            local failing_patch="$1"
-            local kind="$2"
-            local detail="$3"
-            local status_out
-            status_out="$(git -C "$work" status --short || true)"
-            local files_json
-            files_json="$(git -C "$work" diff --name-only --diff-filter=U | jq -R . | jq -s .)"
+          upstream_repo="$(jq -r '.upstreamRepo // "pingdotgg/t3code"' fork/upstream-state.json)"
+          upstream_tag="$(jq -r '.upstreamTag' fork/upstream-state.json)"
+          upstream_sha="$(jq -r '.upstreamSha' fork/upstream-state.json)"
+          upstream_synced="false"
 
-            echo "::error::Conflict while applying ${failing_patch}: ${detail}"
-            jq \
-              --arg target "$failing_patch" \
-              --arg kind "$kind" \
-              --arg detail "$detail" \
-              --arg status "$status_out" \
-              --argjson files "$files_json" \
-              '. + [{target: $target, kind: $kind, detail: $detail, files: $files, status: $status}]' \
-              "$conflicts_file" > "${conflicts_file}.tmp"
-            mv "${conflicts_file}.tmp" "$conflicts_file"
+          # Install ImageMagick in the background if missing so icon generation adds zero wait.
+          im_pid=""
+          if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
+            (
+              sudo apt-get update -o Acquire::Languages=none \
+                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
+                sudo apt-get install -y --no-install-recommends imagemagick
+            ) > "$RUNNER_TEMP/imagemagick.log" 2>&1 < /dev/null &
+            im_pid=$!
+          fi
+
+          mirror="$HOME/.cache/r5-fork-git/repo.git"
+          mkdir -p "$mirror"
+          if ! git -C "$mirror" rev-parse --is-bare-repository >/dev/null 2>&1; then
+            find "$mirror" -mindepth 1 -delete
+            git init --bare "$mirror"
+          fi
+          rm -f "$mirror"/shallow.lock "$mirror"/FETCH_HEAD.lock "$mirror"/packed-refs.lock "$mirror"/gc.pid
+          rm -rf "$mirror/worktrees"
+          git -C "$mirror" worktree prune
+          git -C "$mirror" config extensions.worktreeConfig true
+          git -C "$mirror" remote set-url upstream "https://github.com/${upstream_repo}.git" 2>/dev/null || \
+            git -C "$mirror" remote add upstream "https://github.com/${upstream_repo}.git"
+          git -C "$mirror" remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git" 2>/dev/null || \
+            git -C "$mirror" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -C "$mirror" -c "http.https://github.com/.extraheader=${auth_header}" \
+            fetch --filter=blob:none --no-tags origin "+refs/heads/fork:refs/remotes/origin/fork"
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            fork_sha="$EVENT_SHA"
+            if ! git -C "$mirror" --no-lazy-fetch cat-file -e "${fork_sha}^{commit}" 2>/dev/null; then
+              git -C "$mirror" -c "http.https://github.com/.extraheader=${auth_header}" \
+                fetch --filter=blob:none --no-tags origin "+${fork_sha}:refs/r5/event-sha"
+            fi
+          else
+            fork_sha="$(git -C "$mirror" rev-parse refs/remotes/origin/fork)"
+          fi
+
+          work="$RUNNER_TEMP/fork-work"
+          cleanup_worktree() {
+            git -C "$mirror" worktree remove --force "$work" >/dev/null 2>&1 || true
+            git -C "$mirror" worktree prune >/dev/null 2>&1 || true
+            rm -rf "$work"
           }
+          trap cleanup_worktree EXIT
 
-          rollback_worktree() {
-            local rev="$1"
-            git -C "$work" cherry-pick --abort 2>/dev/null || true
-            git -C "$work" reset --hard "$rev"
-            git -C "$work" clean -fd
-          }
+          report_sync_conflict() {
+            local target_tag="$1"
+            local target_sha="$2"
+            local conflict_fingerprint="$3"
+            local status_out="$4"
+            local files_json="$5"
 
-          report_sync_conflicts() {
-            node - "$state_file" "$conflicts_file" <<'EOF'
-          const crypto = require("node:crypto");
+            node - "$upstream_repo" "$target_tag" "$target_sha" "$conflict_fingerprint" "$status_out" "$files_json" <<'EOF'
           const fs = require("node:fs");
+          const crypto = require("node:crypto");
           const { execFileSync } = require("node:child_process");
 
-          const [statePath, conflictsPath] = process.argv.slice(2);
-          const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-          const conflicts = JSON.parse(fs.readFileSync(conflictsPath, "utf8"));
+          const [upstreamRepo, upstreamTag, upstreamSha, fingerprint, statusOut, filesJson] = process.argv.slice(2);
+          const files = JSON.parse(filesJson);
           const repo = process.env.GITHUB_REPOSITORY;
           const runUrl = process.env.RUN_URL;
           const runId = process.env.RUN_ID || "";
@@ -382,40 +189,34 @@ jobs:
               "--color",
               "D93F0B",
               "--description",
-              "Automated fork patch rebase conflict",
+              "Automated fork upstream merge conflict",
             ]);
           }
 
-          const issueTitle = `Fork nightly sync conflict on ${state.upstreamTag}`;
-          const conflictSections = conflicts
-            .map((conflict) => {
-              const filesLine =
-                conflict.files.length > 0
-                  ? `- **Conflicted files:** ${conflict.files.map((f) => `\`${f}\``).join(", ")}`
-                  : "- **Conflicted files:** none reported";
-              return [
-                `### \`${conflict.target}\` (${conflict.kind})`,
-                `- **Detail:** ${conflict.detail}`,
-                filesLine,
-                "",
-                "<details><summary>Working tree status</summary>",
-                "",
-                "```",
-                conflict.status || "<clean>",
-                "```",
-                "</details>",
-              ].join("\n");
-            })
-            .join("\n\n");
-
-          const fingerprintMarker = `<!-- fork-fingerprint: ${state.fingerprint} -->`;
+          const issueTitle = `Fork nightly sync conflict on ${upstreamTag}`;
+          const filesLine =
+            files.length > 0
+              ? `- **Conflicted files:** ${files.map((f) => `\`${f}\``).join(", ")}`
+              : "- **Conflicted files:** none reported";
+          const fingerprintMarker = `<!-- fork-fingerprint: ${fingerprint} -->`;
           const issueBody = [
-            `Automated fork release preparation failed to apply ${conflicts.length} patch(es) onto upstream nightly \`${state.upstreamTag}\` (\`${state.upstreamSha}\`).`,
+            `Automated merge of upstream nightly \`${upstreamTag}\` (\`${upstreamSha}\`) into \`fork\` hit merge conflicts.`,
             "",
-            `- **Conflicting patches:** ${conflicts.map((c) => `\`${c.target}\``).join(", ")}`,
             `- **Workflow run:** ${runUrl}`,
+            filesLine,
             "",
-            conflictSections,
+            "<details><summary>Working tree status</summary>",
+            "",
+            "```",
+            statusOut || "<clean>",
+            "```",
+            "</details>",
+            "",
+            "### Resolution instructions (see `fork/AGENTS.md`)",
+            `1. Branch off \`origin/fork\`, fetch upstream tag \`${upstreamTag}\`, and configure merge drivers (\`merge.ours.driver=true\`, \`merge.json-i18n.driver\` pointing to \`fork/scripts/merge-json-i18n.cjs\`).`,
+            `2. Run \`git merge --no-commit --no-ff ${upstreamSha}\` and keep \`.github/workflows/\` pinned to \`HEAD\` (\`git rm -rf --quiet --ignore-unmatch .github/workflows && git checkout HEAD -- .github/workflows\`).`,
+            `3. Resolve the conflicted files, update \`fork/upstream-state.json\` to \`${upstreamTag}\` / \`${upstreamSha}\`, dry-run \`node fork/scripts/apply-branding.mjs\` (do not commit its edits), and commit the merge.`,
+            `4. Merge the PR into \`fork\` with a **regular merge commit (never squash-merge)** so \`fork\` retains \`${upstreamSha}\` as an ancestor.`,
             "",
             fingerprintMarker,
             "",
@@ -489,7 +290,7 @@ jobs:
           async function notifyWebhook() {
             if (alreadyReportedFingerprint && !forceBuild) {
               console.log(
-                `Open fork-sync issue #${issueNumber} already matches fingerprint ${state.fingerprint}; skipping webhook notification.`,
+                `Open fork-sync issue #${issueNumber} already matches fingerprint ${fingerprint}; skipping webhook notification.`,
               );
               return;
             }
@@ -500,19 +301,28 @@ jobs:
               return;
             }
 
+            const conflicts = [
+              {
+                target: "fork",
+                kind: "merge",
+                detail: `Failed merging ${upstreamTag} (${upstreamSha}) into fork.`,
+                files,
+                status: statusOut,
+              },
+            ];
             const payload = {
               event: "fork_sync_conflict",
               repository: repo,
-              upstreamRepo: state.upstreamRepo,
-              upstreamTag: state.upstreamTag,
-              upstreamSha: state.upstreamSha,
-              fingerprint: state.fingerprint,
-              dedupeKey: forceBuild && runId ? `${state.fingerprint}:${runId}` : state.fingerprint,
+              upstreamRepo,
+              upstreamTag,
+              upstreamSha,
+              fingerprint,
+              dedupeKey: forceBuild && runId ? `${fingerprint}:${runId}` : fingerprint,
               runId,
               runUrl,
               issueNumber,
               issueUrl,
-              conflictingTargets: conflicts.map((c) => c.target).join(", "),
+              conflictingTargets: "fork",
               conflicts,
             };
 
@@ -548,286 +358,292 @@ jobs:
           EOF
           }
 
-          # Install ImageMagick in the background if missing so icon generation adds zero wait.
-          im_pid=""
-          if ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
-            (
-              sudo apt-get update -o Acquire::Languages=none \
-                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
-                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
-                sudo apt-get install -y --no-install-recommends imagemagick
-            ) > "$RUNNER_TEMP/imagemagick.log" 2>&1 < /dev/null &
-            im_pid=$!
-          fi
-
-          mirror="$HOME/.cache/r5-fork-git/repo.git"
-          mkdir -p "$mirror"
-          if ! git -C "$mirror" rev-parse --is-bare-repository >/dev/null 2>&1; then
-            find "$mirror" -mindepth 1 -delete
-            git init --bare "$mirror"
-          fi
-          rm -f "$mirror"/shallow.lock "$mirror"/FETCH_HEAD.lock "$mirror"/packed-refs.lock "$mirror"/gc.pid
-          rm -rf "$mirror/worktrees"
-          git -C "$mirror" worktree prune
-          git -C "$mirror" config extensions.worktreeConfig true
-          git -C "$mirror" remote set-url upstream "https://github.com/${upstream_repo}.git" 2>/dev/null || \
-            git -C "$mirror" remote add upstream "https://github.com/${upstream_repo}.git"
-          git -C "$mirror" remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git" 2>/dev/null || \
-            git -C "$mirror" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-
-          git -C "$mirror" fetch --filter=blob:none --no-tags upstream \
-            "+refs/heads/main:refs/remotes/upstream/main" \
-            "+refs/tags/${upstream_tag}:refs/tags/${upstream_tag}"
-
-          mapfile -t active_entries < <(jq -r '.active[] | "\(.branch)\t\(.sha)"' "$state_file")
-          if (( ${#active_entries[@]} > 0 )); then
-            fetch_specs=()
-            for entry in "${active_entries[@]}"; do
-              IFS=$'\t' read -r branch expected_sha <<< "$entry"
-              fetch_specs+=("+refs/heads/${branch}:refs/remotes/origin/${branch}")
-            done
-            git -C "$mirror" fetch --no-tags origin "${fetch_specs[@]}"
-          fi
-
-          work="$RUNNER_TEMP/fork-work"
-          rm -rf "$work"
-          mkdir -p "$work"
-          cleanup_worktree() {
-            git -C "$mirror" worktree remove --force "$work" >/dev/null 2>&1 || true
-            git -C "$mirror" worktree prune >/dev/null 2>&1 || true
-            rm -rf "$work"
-          }
-          trap cleanup_worktree EXIT
-
-          git -C "$mirror" worktree add --detach --no-checkout "$work" "$upstream_sha"
-          git -C "$work" config --worktree core.bare false
-          git -C "$work" config --worktree user.name "Rexios Fork Bot"
-          git -C "$work" config --worktree user.email "rexios@rexios.dev"
-
-          i18n_merge_driver="$RUNNER_TEMP/merge-json-i18n.cjs"
-          cat <<'EOF' > "$i18n_merge_driver"
-          const fs = require("node:fs");
-
-          const [basePath, oursPath, theirsPath] = process.argv.slice(2);
-          const isPlainObject = (value) =>
-            typeof value === "object" && value !== null && !Array.isArray(value);
-
-          const deepEqual = (a, b) => {
-            if (Object.is(a, b)) return true;
-            if (Array.isArray(a) && Array.isArray(b)) {
-              return a.length === b.length && a.every((item, index) => deepEqual(item, b[index]));
-            }
-            if (isPlainObject(a) && isPlainObject(b)) {
-              const aKeys = Object.keys(a);
-              const bKeys = Object.keys(b);
-              if (aKeys.length !== bKeys.length) return false;
-              return aKeys.every((key) => Object.hasOwn(b, key) && deepEqual(a[key], b[key]));
-            }
-            return false;
+          if [[ "$should_sync" == "true" ]]; then
+            resolved_upstream="$(node - "$upstream_repo" <<'EOF'
+          const [upstreamRepo] = process.argv.slice(2);
+          const token = process.env.GH_TOKEN;
+          const nightlyPattern = /^v(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)$/;
+          const parseNightly = (tag) => {
+            const match = nightlyPattern.exec(tag || "");
+            return match ? match.slice(1).map(Number) : null;
           };
-
-          let base;
-          let ours;
-          let theirs;
-          try {
-            base = JSON.parse(fs.readFileSync(basePath, "utf8"));
-            ours = JSON.parse(fs.readFileSync(oursPath, "utf8"));
-            theirs = JSON.parse(fs.readFileSync(theirsPath, "utf8"));
-          } catch {
-            process.exit(1);
-          }
-
-          if (!isPlainObject(base) || !isPlainObject(ours) || !isPlainObject(theirs)) {
-            process.exit(1);
-          }
-
-          const merged = { ...ours };
-          const allKeys = new Set([
-            ...Object.keys(base),
-            ...Object.keys(ours),
-            ...Object.keys(theirs),
-          ]);
-          const conflicts = [];
-
-          for (const key of allKeys) {
-            const inBase = Object.hasOwn(base, key);
-            const inOurs = Object.hasOwn(ours, key);
-            const inTheirs = Object.hasOwn(theirs, key);
-
-            const oursEqTheirs = inOurs === inTheirs && (!inOurs || deepEqual(ours[key], theirs[key]));
-            if (oursEqTheirs) continue;
-
-            const theirsEqBase = inTheirs === inBase && (!inTheirs || deepEqual(theirs[key], base[key]));
-            if (theirsEqBase) continue;
-
-            const oursEqBase = inOurs === inBase && (!inOurs || deepEqual(ours[key], base[key]));
-            if (oursEqBase) {
-              if (inTheirs) merged[key] = theirs[key];
-              else delete merged[key];
-              continue;
+          const compareNightlies = (a, b) => {
+            for (let i = 0; i < a.length; i += 1) {
+              if (a[i] !== b[i]) return a[i] - b[i];
             }
-
-            conflicts.push(key);
+            return 0;
+          };
+          async function ghApiJson(endpoint) {
+            const res = await fetch(`https://api.github.com/${endpoint}`, {
+              headers: {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${token}`,
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "r5-code-fork-release",
+              },
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (!res.ok) {
+              const body = await res.text().catch(() => "");
+              throw new Error(`GitHub API GET /${endpoint} failed (${res.status}): ${body.slice(0, 300)}`);
+            }
+            return res.json();
           }
-
-          if (conflicts.length > 0) {
-            console.error(`i18n JSON merge conflict on key(s): ${conflicts.join(", ")}`);
+          async function resolveUpstreamTag() {
+            const feedUrl = `https://github.com/${upstreamRepo}/releases/download/update-feed/nightly.json`;
+            try {
+              const res = await fetch(feedUrl, { signal: AbortSignal.timeout(30_000) });
+              if (res.ok) {
+                const payload = await res.json();
+                if (parseNightly(payload?.tag_name)) return payload.tag_name;
+              }
+            } catch (error) {
+              console.warn(`Could not read ${feedUrl}, falling back to GitHub releases API: ${error.message}`);
+            }
+            const releases = await ghApiJson(`repos/${upstreamRepo}/releases?per_page=30`);
+            let best = null;
+            for (const release of releases) {
+              if (release.draft) continue;
+              const parsed = parseNightly(release.tag_name);
+              if (!parsed) continue;
+              if (!best || compareNightlies(parsed, best.parsed) > 0) {
+                best = { tag: release.tag_name, parsed };
+              }
+            }
+            if (!best) throw new Error(`No non-draft nightly release found on ${upstreamRepo}.`);
+            return best.tag;
+          }
+          async function main() {
+            const tag = await resolveUpstreamTag();
+            const commit = await ghApiJson(`repos/${upstreamRepo}/commits/${encodeURIComponent(tag)}`);
+            process.stdout.write(JSON.stringify({ tag, sha: commit.sha }));
+          }
+          main().catch((error) => {
+            console.error(error);
             process.exit(1);
-          }
-
-          fs.writeFileSync(oursPath, `${JSON.stringify(merged, null, 2)}\n`);
+          });
           EOF
+          )"
+            latest_upstream_tag="$(jq -r '.tag' <<< "$resolved_upstream")"
+            latest_upstream_sha="$(jq -r '.sha' <<< "$resolved_upstream")"
 
-          git -C "$work" config --worktree merge.json-i18n.name "3-way JSON object merge for i18n translations"
-          git -C "$work" config --worktree merge.json-i18n.driver "node \"$i18n_merge_driver\" %O %A %B"
-          git_common_dir="$(git -C "$work" rev-parse --git-common-dir)"
-          mkdir -p "$git_common_dir/info"
-          if ! grep -qxF 'apps/*/src/i18n/translations/*.json merge=json-i18n' "$git_common_dir/info/attributes" 2>/dev/null; then
-            printf '%s\n' 'apps/*/src/i18n/translations/*.json merge=json-i18n' >> "$git_common_dir/info/attributes"
-          fi
+            git -C "$mirror" fetch --filter=blob:none --no-tags upstream \
+              "+refs/tags/${latest_upstream_tag}:refs/tags/${latest_upstream_tag}"
 
-          git -C "$work" sparse-checkout set --no-cone '/*' '!/.repos/'
-          git -C "$work" -c advice.detachedHead=false -c checkout.workers=0 checkout --detach "$upstream_sha"
+            if git -C "$mirror" merge-base --is-ancestor "$latest_upstream_sha" "$fork_sha"; then
+              echo "Upstream nightly ${latest_upstream_tag} (${latest_upstream_sha}) is already merged into fork (${fork_sha})."
+              upstream_synced="true"
+            else
+              echo "Merging upstream nightly ${latest_upstream_tag} (${latest_upstream_sha}) into fork (${fork_sha})..."
+              rm -rf "$work"
+              mkdir -p "$work"
+              git -C "$mirror" worktree add --detach --no-checkout "$work" "$fork_sha"
+              git -C "$work" config --worktree core.bare false
+              git -C "$work" config --worktree user.name "Rexios Fork Bot"
+              git -C "$work" config --worktree user.email "rexios@rexios.dev"
+              git -C "$work" config --worktree merge.ours.driver true
+              git -C "$work" config --worktree merge.json-i18n.name "3-way JSON object merge for i18n translations"
+              git -C "$work" config --worktree merge.json-i18n.driver "node \"$PWD/fork/scripts/merge-json-i18n.cjs\" %O %A %B"
+              git -C "$work" sparse-checkout set --no-cone '/*' '!/.repos/'
+              git -C "$work" -c advice.detachedHead=false -c checkout.workers=0 checkout --detach "$fork_sha"
 
-          for entry in "${active_entries[@]}"; do
-            IFS=$'\t' read -r branch expected_sha <<< "$entry"
-            if ! git -C "$mirror" --no-lazy-fetch cat-file -e "${expected_sha}^{commit}" 2>/dev/null; then
-              git -C "$mirror" fetch --no-tags origin "$expected_sha"
-            fi
-            base="$(git -C "$work" merge-base refs/remotes/upstream/main "$expected_sha")"
-            mapfile -t commits < <(git -C "$work" rev-list --no-merges --reverse "${base}..${expected_sha}")
-            if (( ${#commits[@]} == 0 )); then
-              echo "No non-merge commits to cherry-pick for ${branch}."
-              continue
-            fi
-
-            branch_start="$(git -C "$work" rev-parse HEAD)"
-            branch_applied=true
-            failed_detail=""
-            for commit in "${commits[@]}"; do
-              if git -C "$work" cherry-pick --empty=drop "$commit"; then
-                continue
+              merge_ok=true
+              if ! git -C "$work" merge --no-commit --no-ff "$latest_upstream_sha"; then
+                merge_ok=false
               fi
 
+              # Keep .github/workflows pinned to fork so GITHUB_TOKEN can always push merges.
+              git -C "$work" rm -rf --quiet --ignore-unmatch .github/workflows
+              git -C "$work" checkout HEAD -- .github/workflows
+
               mapfile -t conflicted_files < <(git -C "$work" diff --name-only --diff-filter=U)
-              non_runtime_only=false
               if (( ${#conflicted_files[@]} > 0 )); then
-                non_runtime_only=true
+                budget_only=true
                 for file in "${conflicted_files[@]}"; do
-                  if [[ ! "$file" =~ (\.(test|spec)\.[cm]?[jt]sx?$|^evals/|^apps/server/src/provider/agentContextBudget\.json$) ]]; then
-                    non_runtime_only=false
+                  if [[ "$file" != "apps/server/src/provider/agentContextBudget.json" ]]; then
+                    budget_only=false
                     break
                   fi
                 done
+                if [[ "$budget_only" == "true" ]]; then
+                  echo "::warning::Auto-resolving agentContextBudget.json conflict by keeping fork version."
+                  git -C "$work" checkout --ours -- apps/server/src/provider/agentContextBudget.json
+                  git -C "$work" add -- apps/server/src/provider/agentContextBudget.json
+                  conflicted_files=()
+                fi
               fi
 
-              if [[ "$non_runtime_only" == "true" ]]; then
-                echo "::warning::Auto-resolving non-runtime conflict(s) in ${branch} (${commit:0:12}) by keeping HEAD version: ${conflicted_files[*]}"
-                for file in "${conflicted_files[@]}"; do
-                  if git -C "$work" cat-file -e "HEAD:${file}" 2>/dev/null; then
-                    git -C "$work" checkout --ours -- "$file"
-                    git -C "$work" add -- "$file"
-                  else
-                    git -C "$work" rm -f -- "$file"
-                  fi
-                done
-                if git -C "$work" diff --cached --quiet; then
-                  git -C "$work" cherry-pick --skip
-                elif ! git -C "$work" -c core.editor=true cherry-pick --continue; then
-                  branch_applied=false
-                  failed_detail="Failed continuing cherry-pick of ${commit} (${base}..origin/${branch}) after auto-resolving non-runtime conflicts onto ${upstream_tag}."
-                  break
-                fi
-              else
-                branch_applied=false
-                break
+              if (( ${#conflicted_files[@]} > 0 )); then
+                status_out="$(git -C "$work" status --short || true)"
+                files_json="$(printf '%s\n' "${conflicted_files[@]}" | jq -R . | jq -s .)"
+                conflict_fp="$(printf 'fork=%s\nupstream=%s\n' "$fork_sha" "$latest_upstream_sha" | sha256sum | awk '{print $1}')"
+                echo "::error::Merge conflict applying upstream ${latest_upstream_tag} into fork: ${conflicted_files[*]}"
+                report_sync_conflict "$latest_upstream_tag" "$latest_upstream_sha" "$conflict_fp" "$status_out" "$files_json"
+                exit 1
               fi
-            done
 
-            if [[ "$branch_applied" != "true" ]]; then
-              if [[ -z "$failed_detail" && -n "$(git -C "$work" rev-list --merges "${base}..${expected_sha}")" ]]; then
-                echo "Cherry-pick hit conflict in branch with merge commits (${branch}); retrying via resolved branch diff."
-                rollback_worktree "$branch_start"
-                if ! (git -C "$work" diff --binary "${base}..${expected_sha}" | git -C "$work" apply --3way); then
-                  record_sync_conflict "$branch" "branch" "Failed applying resolved diff (${base}..origin/${branch}) onto ${upstream_tag}."
-                  rollback_worktree "$branch_start"
-                  continue
-                fi
-                git -C "$work" add -A
-                if ! git -C "$work" diff --cached --quiet; then
-                  git -C "$work" commit -m "chore(fork): apply ${branch}"
-                fi
-              else
-                record_sync_conflict "$branch" "branch" "${failed_detail:-Failed cherry-picking ${base}..origin/${branch} onto ${upstream_tag}.}"
-                rollback_worktree "$branch_start"
-                continue
+              if [[ -n "$(git -C "$work" diff --name-only HEAD -- .github/workflows)" ]]; then
+                echo "::error::Refusing to push upstream merge that modifies .github/workflows/*." >&2
+                exit 1
               fi
-            fi
-          done
 
-          for rel_patch in "fork/build-desktop-artifact.patch" "fork/r5-branding.patch"; do
-            patch_start="$(git -C "$work" rev-parse HEAD)"
-            patch_file="$PWD/${rel_patch}"
-            if ! git -C "$work" apply --3way "$patch_file"; then
-              record_sync_conflict "$rel_patch" "patch" "Failed applying ${rel_patch} onto ${upstream_tag}."
-              rollback_worktree "$patch_start"
-              continue
-            fi
-            git -C "$work" add -A
-            if ! git -C "$work" diff --cached --quiet; then
-              git -C "$work" commit -m "chore(fork): apply $(basename "$rel_patch")"
-            fi
-          done
+              jq -n \
+                --arg upstreamRepo "$upstream_repo" \
+                --arg upstreamTag "$latest_upstream_tag" \
+                --arg upstreamSha "$latest_upstream_sha" \
+                '{upstreamRepo: $upstreamRepo, upstreamTag: $upstreamTag, upstreamSha: $upstreamSha}' \
+                > "$work/fork/upstream-state.json"
+              git -C "$work" add fork/upstream-state.json
+              git -C "$work" commit -m "chore(fork): merge upstream ${latest_upstream_tag} (${latest_upstream_sha:0:12})"
+              git -C "$work" -c "http.https://github.com/.extraheader=${auth_header}" push origin "HEAD:refs/heads/fork"
 
-          if (( $(jq 'length' "$conflicts_file") > 0 )); then
-            report_sync_conflicts
-            exit 1
+              fork_sha="$(git -C "$work" rev-parse HEAD)"
+              upstream_tag="$latest_upstream_tag"
+              upstream_sha="$latest_upstream_sha"
+              upstream_synced="true"
+              echo "Merged and pushed upstream ${upstream_tag} -> fork ${fork_sha}."
+            fi
           fi
 
-          if git -C "$work" diff --name-only "$upstream_sha" HEAD | grep -q '^\.github/workflows/'; then
-            echo "::error::Combined fork patch unexpectedly modifies .github/workflows/*." >&2
-            exit 1
-          fi
+          # Read authoritative upstream-state.json from fork_sha
+          state_json="$(git -C "$mirror" show "${fork_sha}:fork/upstream-state.json")"
+          upstream_repo="$(jq -r '.upstreamRepo // "pingdotgg/t3code"' <<< "$state_json")"
+          upstream_tag="$(jq -r '.upstreamTag' <<< "$state_json")"
+          upstream_sha="$(jq -r '.upstreamSha' <<< "$state_json")"
 
-          nightly_date="$(date -u -d "$RUN_STARTED_AT" +%Y%m%d)"
-          desktop_pkg_version="$(jq -r '.version' "$work/apps/desktop/package.json")"
-          stable_core="${desktop_pkg_version%%[-+]*}"
-          if [[ ! "$stable_core" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "::error::Invalid desktop package version: $desktop_pkg_version" >&2
-            exit 1
-          fi
-          base_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
-          version="${base_version}-nightly.${nightly_date}.${RUN_NUMBER}"
-          tag="v${version}"
+          resolve_out="$(node - "$fork_sha" "$upstream_repo" "$upstream_tag" "$upstream_sha" <<'EOF'
+          const [forkSha, upstreamRepo, upstreamTag, upstreamSha] = process.argv.slice(2);
+          const repo = process.env.GITHUB_REPOSITORY;
+          const token = process.env.GH_TOKEN;
+          const forceBuild = process.env.FORCE_BUILD === "true";
 
-          bundle_dir="$RUNNER_TEMP/fork-patch-bundle"
-          icons_dir="$bundle_dir/icons"
-          mkdir -p "$icons_dir"
-          git -C "$work" diff --binary "$upstream_sha" HEAD > "$bundle_dir/fork-combined.patch"
-          cp "$PWD/fork/r5-macos-1024.png" "$bundle_dir/r5-macos-1024.png"
-          cp "$PWD/fork/dmg-background-nightly.svg" "$bundle_dir/dmg-background-nightly.svg"
-          cp "$PWD/fork/scripts/ci-helpers.sh" "$bundle_dir/ci-helpers.sh"
+          const nightlyPattern = /^v(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)$/;
+          const parseNightly = (tag) => {
+            const match = nightlyPattern.exec(tag || "");
+            return match ? match.slice(1).map(Number) : null;
+          };
+          const compareNightlies = (a, b) => {
+            for (let i = 0; i < a.length; i += 1) {
+              if (a[i] !== b[i]) return a[i] - b[i];
+            }
+            return 0;
+          };
 
-          if [[ -n "$im_pid" ]]; then
-            if ! wait "$im_pid"; then
-              cat "$RUNNER_TEMP/imagemagick.log" >&2 || true
+          async function main() {
+            const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=50`, {
+              headers: {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${token}`,
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "r5-code-fork-release",
+              },
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (!res.ok) {
+              const body = await res.text().catch(() => "");
+              throw new Error(`GitHub API releases fetch failed (${res.status}): ${body.slice(0, 300)}`);
+            }
+            const forkReleases = await res.json();
+
+            let latestForkRelease = null;
+            for (const release of forkReleases) {
+              if (release.draft) continue;
+              const parsed = parseNightly(release.tag_name);
+              if (!parsed) continue;
+              if (!latestForkRelease || compareNightlies(parsed, latestForkRelease.parsed) > 0) {
+                latestForkRelease = { release, parsed };
+              }
+            }
+
+            const previousBody = latestForkRelease?.release?.body || "";
+            const previousForkSha = /<!-- fork-sha:\s*([0-9a-f]{7,40})\s*-->/.exec(previousBody)?.[1] ?? null;
+            const previousUpstreamTag =
+              /\*\*Upstream nightly:\*\*\s*`([^`]+)`/.exec(previousBody)?.[1] ?? null;
+            const matchesLatest = previousForkSha === forkSha;
+            const shouldBuild = forceBuild || !matchesLatest;
+
+            process.stdout.write(
+              JSON.stringify({
+                shouldBuild,
+                matchesLatest,
+                latestReleaseTag: latestForkRelease?.release?.tag_name ?? null,
+                previousForkSha,
+                previousUpstreamTag,
+              }),
+            );
+          }
+
+          main().catch((error) => {
+            console.error(error);
+            process.exit(1);
+          });
+          EOF
+          )"
+
+          should_build="$(jq -r '.shouldBuild' <<< "$resolve_out")"
+          matches_latest="$(jq -r '.matchesLatest' <<< "$resolve_out")"
+          latest_release_tag="$(jq -r '.latestReleaseTag // "none"' <<< "$resolve_out")"
+          previous_fork_sha="$(jq -r '.previousForkSha // ""' <<< "$resolve_out")"
+          previous_upstream_tag="$(jq -r '.previousUpstreamTag // ""' <<< "$resolve_out")"
+
+          {
+            echo "### Fork Release Prepare"
+            echo "- Fork commit: \`${fork_sha}\`"
+            echo "- Upstream nightly: \`${upstream_tag}\` (\`${upstream_sha}\`)"
+            echo "- Matched latest release (${latest_release_tag}): \`${matches_latest}\`"
+            echo "- Force build: \`${FORCE_BUILD}\`"
+            echo "- Build required: \`${should_build}\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          version=""
+          tag=""
+          if [[ "$should_build" == "true" ]]; then
+            nightly_date="$(date -u -d "$RUN_STARTED_AT" +%Y%m%d)"
+            desktop_pkg_version="$(git -C "$mirror" show "${fork_sha}:apps/desktop/package.json" | jq -r '.version')"
+            stable_core="${desktop_pkg_version%%[-+]*}"
+            if [[ ! "$stable_core" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "::error::Invalid desktop package version: $desktop_pkg_version" >&2
               exit 1
             fi
-          fi
-          IMAGEMAGICK="$(command -v magick || command -v convert)"
-          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 16x16! "$icons_dir/nightly-web-favicon-16x16.png"
-          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 32x32! "$icons_dir/nightly-web-favicon-32x32.png"
-          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 180x180! "$icons_dir/nightly-web-apple-touch-180.png"
-          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 192x192! "$icons_dir/nightly-web-icon-192x192.png"
-          "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 512x512! "$icons_dir/nightly-web-icon-512x512.png"
+            base_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+            version="${base_version}-nightly.${nightly_date}.${RUN_NUMBER}"
+            tag="v${version}"
 
-          win_icon_dir="$RUNNER_TEMP/win-icons"
-          mkdir -p "$win_icon_dir"
-          for size in 16 24 32 48 64 128 256; do
-            "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize "${size}x${size}!" "$win_icon_dir/${size}.png"
-          done
+            fork_commits_json='[]'
+            if [[ -n "$previous_fork_sha" ]] && git -C "$mirror" merge-base --is-ancestor "$previous_fork_sha" "$fork_sha" 2>/dev/null; then
+              fork_commits_json="$(git -C "$mirror" log --first-parent --no-merges --format=%s "${previous_fork_sha}..${fork_sha}" \
+                | grep -v '^chore(fork): merge upstream ' \
+                | jq -R -s 'split("\n") | map(select(length > 0))')"
+            fi
 
-          node - "$icons_dir" "$win_icon_dir" <<'EOF'
+            bundle_dir="$RUNNER_TEMP/fork-brand-bundle"
+            icons_dir="$bundle_dir/icons"
+            mkdir -p "$icons_dir"
+            git -C "$mirror" show "${fork_sha}:fork/r5-macos-1024.png" > "$bundle_dir/r5-macos-1024.png"
+            git -C "$mirror" show "${fork_sha}:fork/dmg-background-nightly.svg" > "$bundle_dir/dmg-background-nightly.svg"
+            git -C "$mirror" show "${fork_sha}:fork/scripts/ci-helpers.sh" > "$bundle_dir/ci-helpers.sh"
+
+            if [[ -n "$im_pid" ]]; then
+              if ! wait "$im_pid"; then
+                cat "$RUNNER_TEMP/imagemagick.log" >&2 || true
+                exit 1
+              fi
+            fi
+            IMAGEMAGICK="$(command -v magick || command -v convert)"
+            "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 16x16! "$icons_dir/nightly-web-favicon-16x16.png"
+            "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 32x32! "$icons_dir/nightly-web-favicon-32x32.png"
+            "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 180x180! "$icons_dir/nightly-web-apple-touch-180.png"
+            "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 192x192! "$icons_dir/nightly-web-icon-192x192.png"
+            "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize 512x512! "$icons_dir/nightly-web-icon-512x512.png"
+
+            win_icon_dir="$RUNNER_TEMP/win-icons"
+            mkdir -p "$win_icon_dir"
+            for size in 16 24 32 48 64 128 256; do
+              "$IMAGEMAGICK" "$bundle_dir/r5-macos-1024.png" -resize "${size}x${size}!" "$win_icon_dir/${size}.png"
+            done
+
+            node - "$icons_dir" "$win_icon_dir" <<'EOF'
           const fs = require("node:fs");
           const path = require("node:path");
           const [iconsDir, winIconDir] = process.argv.slice(2);
@@ -872,39 +688,46 @@ jobs:
           );
           EOF
 
-          node - "$state_file" "$bundle_dir/metadata.json" "$version" "$tag" "$GITHUB_OUTPUT" <<'EOF'
-          const fs = require("node:fs");
-          const [statePath, metadataPath, version, tag, outputPath] = process.argv.slice(2);
-          const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-          const metadata = {
-            ...state,
-            version,
-            tag,
-            applied: state.active.map((p) => `${p.branch} (${p.description}, ${p.sha.slice(0, 12)})`),
-            skipped: state.skipped.map((p) => `${p.branch} (${p.reason})`),
-          };
-          fs.writeFileSync(metadataPath, JSON.stringify(metadata, null, 2));
-          const sanitizeOutput = (value) => String(value).replace(/[\r\n]+/g, " ");
-          const appliedSummary = metadata.applied.length > 0 ? metadata.applied.join("; ") : "none";
-          const skippedSummary = metadata.skipped.length > 0 ? metadata.skipped.join("; ") : "none";
-          fs.appendFileSync(
-            outputPath,
-            [
-              `version=${sanitizeOutput(version)}`,
-              `tag=${sanitizeOutput(tag)}`,
-              `applied_summary=${sanitizeOutput(appliedSummary)}`,
-              `skipped_summary=${sanitizeOutput(skippedSummary)}`,
-              "",
-            ].join("\n"),
-          );
-          EOF
+            jq -n \
+              --arg forkSha "$fork_sha" \
+              --arg previousForkSha "$previous_fork_sha" \
+              --arg upstreamRepo "$upstream_repo" \
+              --arg upstreamTag "$upstream_tag" \
+              --arg upstreamSha "$upstream_sha" \
+              --arg previousUpstreamTag "$previous_upstream_tag" \
+              --arg version "$version" \
+              --arg tag "$tag" \
+              --argjson forkCommits "$fork_commits_json" \
+              '{
+                forkSha: $forkSha,
+                previousForkSha: (if $previousForkSha == "" then null else $previousForkSha end),
+                upstreamRepo: $upstreamRepo,
+                upstreamTag: $upstreamTag,
+                upstreamSha: $upstreamSha,
+                previousUpstreamTag: (if $previousUpstreamTag == "" then null else $previousUpstreamTag end),
+                version: $version,
+                tag: $tag,
+                forkCommits: $forkCommits
+              }' > "$bundle_dir/metadata.json"
+          fi
 
-      - name: Upload fork patch bundle
-        if: steps.resolve.outputs.should_build == 'true'
+          {
+            echo "should_build=${should_build}"
+            echo "fork_sha=${fork_sha}"
+            echo "upstream_repo=${upstream_repo}"
+            echo "upstream_tag=${upstream_tag}"
+            echo "upstream_sha=${upstream_sha}"
+            echo "upstream_synced=${upstream_synced}"
+            echo "version=${version}"
+            echo "tag=${tag}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload fork brand bundle
+        if: steps.prep.outputs.should_build == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fork-patch-bundle
-          path: ${{ runner.temp }}/fork-patch-bundle
+          name: fork-brand-bundle
+          path: ${{ runner.temp }}/fork-brand-bundle
           if-no-files-found: error
           retention-days: 1
 
@@ -954,32 +777,32 @@ jobs:
             ~/Library/Caches/electron
             ~/Library/Caches/electron-builder
 
-      - name: Download fork patch bundle
+      - name: Download fork brand bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: fork-patch-bundle
-          path: ${{ runner.temp }}/fork-patch-bundle
+          name: fork-brand-bundle
+          path: ${{ runner.temp }}/fork-brand-bundle
 
-      - name: Checkout upstream commit
+      - name: Checkout fork commit
         shell: bash
         env:
-          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          GH_TOKEN: ${{ github.token }}
+          FORK_SHA: ${{ needs.prepare.outputs.fork_sha }}
           GIT_TERMINAL_PROMPT: "0"
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" checkout_upstream_mirror "$UPSTREAM_REPO" "$UPSTREAM_SHA"
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" checkout_repo_mirror "$GITHUB_REPOSITORY" "$FORK_SHA"
 
-      - name: Apply fork patch bundle
+      - name: Apply R5 Code branding
         shell: bash
-        run: git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
+        run: node fork/scripts/apply-branding.mjs
 
       - name: Install R5 Code brand assets
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-patch-bundle" mac
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-brand-bundle" mac
 
       - name: Resolve Vite+ toolchain
         id: vp
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" resolve_vp
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" resolve_vp
 
       - name: Setup Vite+
         if: steps.vp.outputs.cached != 'true'
@@ -1003,7 +826,7 @@ jobs:
 
       - name: Install workspace dependencies
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
 
       - name: Restore cached resource monitor
         id: resource_monitor_cache
@@ -1013,7 +836,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "hash=$RM_HASH" >> "$GITHUB_OUTPUT"
-          if bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" restore_rust_bin \
+          if bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" restore_rust_bin \
             "resource-monitor-aarch64-apple-darwin-${RM_HASH}" \
             "native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor"; then
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
@@ -1059,7 +882,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
-          bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+          bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" save_rust_bin \
             "resource-monitor-aarch64-apple-darwin-" \
             "resource-monitor-aarch64-apple-darwin-${RM_HASH}" \
             "native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor"
@@ -1192,32 +1015,31 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
-      - name: Checkout upstream commit
+      - name: Checkout fork commit
         shell: bash
         env:
-          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          GH_TOKEN: ${{ github.token }}
+          FORK_SHA: ${{ needs.prepare.outputs.fork_sha }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
           git init .
-          git remote add origin "https://github.com/${UPSTREAM_REPO}.git"
-          git fetch --no-tags --depth=1 origin "$UPSTREAM_SHA"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${auth_header}" fetch --no-tags --depth=1 origin "$FORK_SHA"
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$UPSTREAM_SHA"
+          test "$(git rev-parse HEAD)" = "$FORK_SHA"
 
-      - name: Download fork patch bundle
+      - name: Download fork brand bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: fork-patch-bundle
-          path: ${{ runner.temp }}/fork-patch-bundle
+          name: fork-brand-bundle
+          path: ${{ runner.temp }}/fork-brand-bundle
 
-      - name: Apply fork patch bundle
+      - name: Apply R5 Code branding
         shell: bash
-        run: |
-          set -euo pipefail
-          git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
+        run: node fork/scripts/apply-branding.mjs
 
       - name: Start installing Linux desktop build libraries
         shell: bash
@@ -1238,7 +1060,7 @@ jobs:
 
       - name: Install R5 Code brand assets
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-patch-bundle" linux
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-brand-bundle" linux
 
       - name: Resolve staged install cache
         id: stage_pnpm
@@ -1428,32 +1250,32 @@ jobs:
             echo "$?" > "$RUNNER_TEMP/apt-status"
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
-      - name: Download fork patch bundle
+      - name: Download fork brand bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: fork-patch-bundle
-          path: ${{ runner.temp }}/fork-patch-bundle
+          name: fork-brand-bundle
+          path: ${{ runner.temp }}/fork-brand-bundle
 
-      - name: Checkout upstream commit
+      - name: Checkout fork commit
         shell: bash
         env:
-          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          GH_TOKEN: ${{ github.token }}
+          FORK_SHA: ${{ needs.prepare.outputs.fork_sha }}
           GIT_TERMINAL_PROMPT: "0"
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" checkout_upstream_mirror "$UPSTREAM_REPO" "$UPSTREAM_SHA"
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" checkout_repo_mirror "$GITHUB_REPOSITORY" "$FORK_SHA"
 
-      - name: Apply fork patch bundle
+      - name: Apply R5 Code branding
         shell: bash
-        run: git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
+        run: node fork/scripts/apply-branding.mjs
 
       - name: Install R5 Code brand assets
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-patch-bundle" linux
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-brand-bundle" linux
 
       - name: Resolve Vite+ toolchain
         id: vp
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" resolve_vp
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" resolve_vp
 
       - name: Setup Vite+
         if: steps.vp.outputs.cached != 'true'
@@ -1477,7 +1299,7 @@ jobs:
 
       - name: Install workspace dependencies
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
 
       - name: Restore cached Rust binaries
         id: rust_bins
@@ -1487,7 +1309,7 @@ jobs:
           CAP_HASH: ${{ hashFiles('native/kde-snap-shot/Cargo.lock', 'native/kde-snap-shot/Cargo.toml', 'native/kde-snap-shot/src/**', 'native/hyprland-snap-shot/Cargo.lock', 'native/hyprland-snap-shot/Cargo.toml', 'native/hyprland-snap-shot/src/**', 'native/hyprland-snap-shot/protocols/**') }}
         run: |
           set -euo pipefail
-          helper="$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh"
+          helper="$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh"
           echo "rm_hash=$RM_HASH" >> "$GITHUB_OUTPUT"
           echo "cap_hash=$CAP_HASH" >> "$GITHUB_OUTPUT"
 
@@ -1548,7 +1370,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-unknown-linux-gnu
-          bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+          bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" save_rust_bin \
             "resource-monitor-x86_64-unknown-linux-gnu-" \
             "resource-monitor-x86_64-unknown-linux-gnu-${RM_HASH}" \
             "native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor"
@@ -1591,11 +1413,11 @@ jobs:
             --skip-build \
             --verbose
           if [[ "$CAP_HIT" != "true" ]]; then
-            bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+            bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" save_rust_bin \
               "kde-snap-shot-x86_64-unknown-linux-gnu-" \
               "kde-snap-shot-x86_64-unknown-linux-gnu-${CAP_HASH}" \
               "native/kde-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-kde-snap-shot"
-            bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+            bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" save_rust_bin \
               "hyprland-snap-shot-x86_64-unknown-linux-gnu-" \
               "hyprland-snap-shot-x86_64-unknown-linux-gnu-${CAP_HASH}" \
               "native/hyprland-snap-shot/target/x86_64-unknown-linux-gnu/release/t3-hyprland-snap-shot"
@@ -1649,32 +1471,32 @@ jobs:
             ~/.cache/electron
             ~/.cache/electron-builder
 
-      - name: Download fork patch bundle
+      - name: Download fork brand bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: fork-patch-bundle
-          path: ${{ runner.temp }}/fork-patch-bundle
+          name: fork-brand-bundle
+          path: ${{ runner.temp }}/fork-brand-bundle
 
-      - name: Checkout upstream commit
+      - name: Checkout fork commit
         shell: bash
         env:
-          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          GH_TOKEN: ${{ github.token }}
+          FORK_SHA: ${{ needs.prepare.outputs.fork_sha }}
           GIT_TERMINAL_PROMPT: "0"
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" checkout_upstream_mirror "$UPSTREAM_REPO" "$UPSTREAM_SHA"
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" checkout_repo_mirror "$GITHUB_REPOSITORY" "$FORK_SHA"
 
-      - name: Apply fork patch bundle
+      - name: Apply R5 Code branding
         shell: bash
-        run: git apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
+        run: node fork/scripts/apply-branding.mjs
 
       - name: Install R5 Code brand assets
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-patch-bundle" win
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" install_brand_assets "$RUNNER_TEMP/fork-brand-bundle" win
 
       - name: Resolve Vite+ toolchain
         id: vp
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" resolve_vp
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" resolve_vp
 
       - name: Setup Vite+
         if: steps.vp.outputs.cached != 'true'
@@ -1698,7 +1520,7 @@ jobs:
 
       - name: Install workspace dependencies
         shell: bash
-        run: bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+        run: bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" install_workspace_deps --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
 
       - name: Restore cached resource monitor
         id: resource_monitor_cache
@@ -1708,7 +1530,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "hash=$RM_HASH" >> "$GITHUB_OUTPUT"
-          if bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" restore_rust_bin \
+          if bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" restore_rust_bin \
             "resource-monitor-x86_64-pc-windows-msvc-${RM_HASH}.exe" \
             "native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe"; then
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
@@ -1731,7 +1553,7 @@ jobs:
           RM_HASH: ${{ steps.resource_monitor_cache.outputs.hash }}
         run: |
           set -euo pipefail
-          bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+          bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" save_rust_bin \
             "resource-monitor-x86_64-pc-windows-msvc-" \
             "resource-monitor-x86_64-pc-windows-msvc-${RM_HASH}.exe" \
             "native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe"
@@ -1792,7 +1614,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo xwin build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
-          bash "$RUNNER_TEMP/fork-patch-bundle/ci-helpers.sh" save_rust_bin \
+          bash "$RUNNER_TEMP/fork-brand-bundle/ci-helpers.sh" save_rust_bin \
             "resource-monitor-x86_64-pc-windows-msvc-" \
             "resource-monitor-x86_64-pc-windows-msvc-${RM_HASH}.exe" \
             "native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe"
@@ -1865,11 +1687,11 @@ jobs:
           merge-multiple: true
           path: release-assets
 
-      - name: Download fork patch bundle
+      - name: Download fork brand bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: fork-patch-bundle
-          path: ${{ runner.temp }}/fork-patch-bundle
+          name: fork-brand-bundle
+          path: ${{ runner.temp }}/fork-brand-bundle
 
       - name: Verify release assets
         shell: bash
@@ -1892,8 +1714,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          UPSTREAM_REPO: ${{ needs.prepare.outputs.upstream_repo }}
-          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          FORK_SHA: ${{ needs.prepare.outputs.fork_sha }}
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
           GIT_TERMINAL_PROMPT: "0"
@@ -1905,21 +1726,17 @@ jobs:
           git -C "$tag_repo" config user.name "Rexios Fork Bot"
           git -C "$tag_repo" config user.email "rexios@rexios.dev"
           git -C "$tag_repo" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git -C "$tag_repo" remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
 
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -C "$tag_repo" fetch --depth=1 --no-tags upstream "$UPSTREAM_SHA"
+          git -C "$tag_repo" -c "http.https://github.com/.extraheader=${auth_header}" \
+            fetch --depth=1 --no-tags origin "$FORK_SHA"
           git -C "$tag_repo" sparse-checkout set --no-cone '/*' '!/.repos/'
           git -C "$tag_repo" -c advice.detachedHead=false -c checkout.workers=0 checkout --detach FETCH_HEAD
 
-          git -C "$tag_repo" apply "$RUNNER_TEMP/fork-patch-bundle/fork-combined.patch"
-          if [[ -n "$(git -C "$tag_repo" status --porcelain -- .github/workflows)" ]]; then
-            echo "::error::Refusing to commit tag touching .github/workflows/*." >&2
-            exit 1
-          fi
+          node "$tag_repo/fork/scripts/apply-branding.mjs" "$tag_repo"
 
           # Publish an orphan snapshot without .github/workflows or .repos so GITHUB_TOKEN
-          # pushes stay small and never fail when upstream commits modify workflows.
+          # pushes stay small and never touch workflow files.
           git -C "$tag_repo" checkout --orphan release-tag
           git -C "$tag_repo" add -A
           git -C "$tag_repo" rm -rf --ignore-unmatch .github/workflows .repos
@@ -1932,7 +1749,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ needs.build_mac_arm64.outputs.signed }}
           NOTARIZED: ${{ needs.build_mac_arm64.outputs.notarized }}
-          METADATA_PATH: ${{ runner.temp }}/fork-patch-bundle/metadata.json
+          METADATA_PATH: ${{ runner.temp }}/fork-brand-bundle/metadata.json
         run: |
           set -euo pipefail
           node - <<'EOF'
@@ -2046,27 +1863,9 @@ jobs:
             }
           }
 
-          const forkBullets = [];
-          const changes = metadata.patchChanges;
-          const updatedPatches = changes?.updated || [];
-          for (const patch of changes?.added || []) {
-            forkBullets.push(`**Added fork patch.** ${patchDetail(patch)}.`);
-          }
-          for (const patch of changes?.removed || []) {
-            const label = patch.mergedUpstream ? "Merged upstream." : "Removed fork patch.";
-            forkBullets.push(`**${label}** ${patchDetail(patch)}.`);
-          }
-          if (updatedPatches.length === 1) {
-            forkBullets.push(`**Updated fork patch.** ${patchDetail(updatedPatches[0])}.`);
-          } else if (updatedPatches.length > 1) {
-            const detail =
-              updatedPatches.length <= 3
-                ? updatedPatches.map((p) => p.branch).join(", ")
-                : "Refreshed existing fork patches for this build";
-            forkBullets.push(`**Updated ${updatedPatches.length} fork patches.** ${detail}.`);
-          }
-          const forkChangeCount =
-            (changes?.added?.length || 0) + (changes?.removed?.length || 0) + updatedPatches.length;
+          const forkCommits = Array.isArray(metadata.forkCommits) ? metadata.forkCommits : [];
+          const forkBullets = forkCommits.slice(0, 5).map((subject) => `**Fork change.** ${subject.replace(/\.$/, "")}.`);
+          const forkChangeCount = forkCommits.length;
 
           const parsedUpstream = upstreamReleases.map((release) => ({
             tag: release.tag_name,
@@ -2135,12 +1934,10 @@ jobs:
                 ? `See upstream release [${metadata.upstreamTag}](https://github.com/${metadata.upstreamRepo}/releases/tag/${encodeURIComponent(metadata.upstreamTag)}).`
                 : `No upstream changes since \`${metadata.upstreamTag}\`.`;
 
-          const appliedLines = metadata.applied.length
-            ? metadata.applied.map((entry) => `- \`${entry}\``).join("\n")
-            : "- None";
-          const skippedSection = metadata.skipped.length
-            ? ["", "### Skipped Patches (Merged Upstream)", metadata.skipped.map((entry) => `- \`${entry}\``).join("\n")]
-            : [];
+          const forkCommitsSection =
+            forkCommits.length > 0
+              ? ["", "### Fork Changes Since Previous Release", ...forkCommits.map((subject) => `- ${subject}`)]
+              : [];
 
           const notes = [
             `**v${metadata.version}** · ${headerStats}`,
@@ -2158,16 +1955,14 @@ jobs:
             `> **Unofficial Fork Build:** This is an unofficial fork release built from the open-source [T3 Code](https://github.com/${metadata.upstreamRepo}) source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.`,
             "",
             `- **Upstream nightly:** \`${metadata.upstreamTag}\` (\`${metadata.upstreamSha}\`)`,
+            `- **Fork commit:** \`${metadata.forkSha}\``,
             `- **Desktop targets:** macOS arm64 (Apple Silicon), Linux x64 & arm64 (AppImage, deb), Windows x64 (NSIS)`,
             `- **Mobile:** [iOS TestFlight](https://testflight.apple.com/join/gKedTh5g) · Android APK (attached after the mobile build completes)`,
             `- **macOS code signing:** ${signingStatus}`,
             `- **Windows code signing:** Unsigned (SmartScreen may prompt on first run)`,
+            ...forkCommitsSection,
             "",
-            "### Applied Fork Patches",
-            appliedLines,
-            ...skippedSection,
-            "",
-            `<!-- fork-fingerprint: ${metadata.fingerprint} -->`,
+            `<!-- fork-sha: ${metadata.forkSha} -->`,
             "",
           ].join("\n");
 
@@ -2216,6 +2011,7 @@ jobs:
           gh release edit update-feed --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
 
       - name: Close open fork-sync issues
+        if: needs.prepare.outputs.upstream_synced == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
