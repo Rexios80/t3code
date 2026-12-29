@@ -236,6 +236,10 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         Effect.flatMap(resolve("generateBranchName"), (service) =>
           service.generateBranchName(input),
         ),
+      generateThreadSettlementDecision: (input) =>
+        Effect.flatMap(resolve("generateThreadSettlementDecision"), (service) =>
+          service.generateThreadSettlementDecision(input),
+        ),
       generateThreadTitle: (input) =>
         Effect.flatMap(resolve("generateThreadTitle"), (service) =>
           service.generateThreadTitle(input),

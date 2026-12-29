@@ -1,3 +1,5 @@
+import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
+import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -7,9 +9,12 @@ import { resolveProjectScripts, settleProjectScript } from "@t3tools/shared/proj
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  isCompactionCommandMessage,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -17,6 +22,7 @@ import type { ThreadPullRequestSnapshot } from "@t3tools/contracts/threadPullReq
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -37,6 +43,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { makeForegroundWorkTracker } from "./foregroundWork.ts";
@@ -60,6 +67,76 @@ type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const SETTLE_SCRIPT_SLOT_TIMEOUT = "5 minutes";
+const SETTLEMENT_DECISION_RESPONSE_TIMEOUT = "30 seconds";
+// Gives provider cold start and installation-gate admission headroom beyond responseTimeout.
+const SETTLEMENT_DECISION_OUTER_TIMEOUT = "60 seconds";
+const MAX_SETTLEMENT_CONTEXT = 8_000;
+const MAX_SETTLEMENT_MESSAGE = 4_000;
+const MAX_SETTLEMENT_MESSAGES = 8;
+const MAX_SETTLEMENT_MESSAGE_FETCH = 32;
+const MIN_SETTLEMENT_MESSAGE_BUDGET = 20;
+const MAX_LOGGED_SETTLEMENT_REASON = 200;
+const EARLIER_MESSAGES_OMITTED = "[Earlier messages omitted]\n\n";
+
+function isAutomatedSettlementNotice(message: OrchestrationV2ConversationMessage): boolean {
+  return (
+    message.notification !== undefined ||
+    (message.createdBy === "agent" && message.creationSource === "server")
+  );
+}
+
+function sliceTailPreservingSurrogates(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const firstCode = text.charCodeAt(start);
+  if (firstCode >= 0xdc00 && firstCode <= 0xdfff && start + 1 < text.length) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
+function formatThreadSettlementConversation(
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+): string {
+  const kept: Array<string> = [];
+  let remaining = MAX_SETTLEMENT_CONTEXT - EARLIER_MESSAGES_OMITTED.length;
+  let omitted = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (
+      message.streaming ||
+      (message.role !== "user" && message.role !== "assistant") ||
+      isCompactionCommandMessage(message) ||
+      isAutomatedSettlementNotice(message) ||
+      isAttachmentOnlyBootstrapPrompt(message.text)
+    ) {
+      continue;
+    }
+    const text = assistantCitationsToPlainText(message.text).trim();
+    if (!text) continue;
+    // Without a completed assistant reply at the end, there are no post-merge assistant action items.
+    if (kept.length === 0 && message.role !== "assistant") return "";
+    if (kept.length >= MAX_SETTLEMENT_MESSAGES) {
+      omitted = true;
+      break;
+    }
+    const prefix = `${message.role.toUpperCase()}:\n`;
+    const budget = Math.min(MAX_SETTLEMENT_MESSAGE, remaining) - prefix.length - 2;
+    if (budget < MIN_SETTLEMENT_MESSAGE_BUDGET) {
+      omitted = true;
+      break;
+    }
+    const body =
+      text.length <= budget ? text : `...\n${sliceTailPreservingSurrogates(text, budget - 4)}`;
+    if (body !== text) omitted = true;
+    const entry = prefix + body;
+    kept.push(entry);
+    remaining -= entry.length + 2;
+  }
+  if (kept.length === 0) return "";
+  kept.reverse();
+  return `${omitted ? EARLIER_MESSAGES_OMITTED : ""}${kept.join("\n\n")}`;
+}
 
 function toMillis(value: DateTime.Utc | null | undefined): number | null {
   return value == null ? null : DateTime.toEpochMillis(value);
@@ -151,6 +228,15 @@ function settlementPullRequestLinks(
   });
 }
 
+function isInheritedForkLink(
+  thread: Pick<ProjectionStore.ProjectionSettlementCandidate, "lineage" | "createdAt">,
+  link: Pick<SettlementPullRequestLink, "linkedAt">,
+): boolean {
+  if (thread.lineage.relationshipToParent !== "fork") return false;
+  const linkedAtMs = Date.parse(link.linkedAt);
+  return !Number.isNaN(linkedAtMs) && linkedAtMs < DateTime.toEpochMillis(thread.createdAt);
+}
+
 // Agents also link PRs they handle from another checkout. A branch name alone
 // can match a different repository or a fork.
 function threadOwnsPullRequest(
@@ -159,11 +245,12 @@ function threadOwnsPullRequest(
 ) {
   const branch = thread.branchPullRequest && legacyThreadPullRequestKey(thread.branchPullRequest);
   return (link: SettlementPullRequestLink) =>
-    link === branchLink ||
-    link.source === "created" ||
-    link.source === "manual" ||
-    link.reviewTarget === true ||
-    (branch != null && threadPullRequestKeysEqual(link, branch));
+    !isInheritedForkLink(thread, link) &&
+    (link === branchLink ||
+      link.source === "created" ||
+      link.source === "manual" ||
+      link.reviewTarget === true ||
+      (branch != null && threadPullRequestKeysEqual(link, branch)));
 }
 
 function latestOwnedPullRequest(
@@ -222,7 +309,12 @@ export function threadHasQueuedTurnStart(
 function pullRequestSettles(
   thread: Pick<
     ProjectionStore.ProjectionSettlementCandidate,
-    "createdAt" | "latestResumingMessageAt" | "settledOverride" | "snoozedAt"
+    | "createdAt"
+    | "latestResumingMessageAt"
+    | "latestRunCompletedAt"
+    | "status"
+    | "settledOverride"
+    | "snoozedAt"
   >,
   pullRequest: SettlementPullRequest,
   autoSettleOnMerge: boolean,
@@ -240,6 +332,12 @@ function pullRequestSettles(
   if (userAnchorMs === null) return false;
   const pullRequestAtMs = Date.parse(terminalAt);
   if (Number.isNaN(pullRequestAtMs)) return false;
+  if (
+    (thread.status === "failed" || thread.status === "interrupted") &&
+    (toMillis(thread.latestRunCompletedAt) ?? Number.NEGATIVE_INFINITY) >= pullRequestAtMs
+  ) {
+    return false;
+  }
   return pullRequestAtMs >= userAnchorMs;
 }
 
@@ -294,14 +392,24 @@ export function worktreeUsedByOtherThread(
   );
 }
 
-export function resolveAutoSettlementAt(input: {
+type AutoSettlementDecision =
+  | {
+      readonly reason: "pullRequest";
+      readonly settledAt: DateTime.Utc;
+      readonly pullRequestState: "merged" | "closed";
+      readonly terminalAt: string;
+    }
+  | { readonly reason: "inactivity"; readonly settledAt: DateTime.Utc };
+
+function resolveAutoSettlementDecision(input: {
   readonly thread: ProjectionStore.ProjectionSettlementCandidate;
   readonly pullRequest: SettlementPullRequest | null;
   readonly nowMs: number;
   readonly autoSettleAfterDays: number | null;
   readonly autoSettleOnMerge: boolean;
   readonly autoSettleKeepPullRequests?: boolean;
-}): DateTime.Utc | null {
+  readonly allowPullRequestSettlement?: boolean;
+}): AutoSettlementDecision | null {
   const { thread } = input;
   let pullRequest = input.pullRequest;
   let savedLinks = thread.pullRequests ?? [];
@@ -312,47 +420,65 @@ export function resolveAutoSettlementAt(input: {
     const key = pullRequest.explicitlyLinkedKey;
     const index = savedLinks.findIndex((link) => threadPullRequestKeyOf(link) === key);
     const link = savedLinks[index];
-    if (!link?.snapshot || link.snapshot.state === "open") return null;
-    // Either read can predate a reopen. A merge is final; otherwise use the latest close.
-    const { snapshot } = link;
-    branchLink = {
-      ...link,
-      snapshot: {
-        ...snapshot,
-        state: snapshot.state === "merged" ? "merged" : pullRequest.state,
-        mergedAt: snapshot.mergedAt ?? pullRequest.mergedAt,
-        closedAt:
-          terminalTimeMs(snapshot.closedAt) > terminalTimeMs(pullRequest.closedAt)
-            ? snapshot.closedAt
-            : pullRequest.closedAt,
-      },
-    };
-    savedLinks = savedLinks.with(index, branchLink);
+    if (link !== undefined && isInheritedForkLink(thread, link)) {
+      pullRequest = null;
+    } else if (!link?.snapshot || link.snapshot.state === "open") {
+      return null;
+    } else {
+      // Either read can predate a reopen. A merge is final; otherwise use the latest close.
+      const { snapshot } = link;
+      branchLink = {
+        ...link,
+        snapshot: {
+          ...snapshot,
+          state: snapshot.state === "merged" ? "merged" : pullRequest.state,
+          mergedAt: snapshot.mergedAt ?? pullRequest.mergedAt,
+          closedAt:
+            terminalTimeMs(snapshot.closedAt) > terminalTimeMs(pullRequest.closedAt)
+              ? snapshot.closedAt
+              : pullRequest.closedAt,
+        },
+      };
+      savedLinks = savedLinks.with(index, branchLink);
+    }
   }
   const links = settlementPullRequestLinks(savedLinks);
   if (branchLink && !links.includes(branchLink)) return null;
+  const ownLinks = links.filter((link) => !isInheritedForkLink(thread, link));
   // An open or never-synced link means the pull request may not have finished,
   // so only inactivity can settle the thread, never a merged or closed lookup.
-  const hasUnfinishedLink = links.some(
+  const hasUnfinishedLink = ownLinks.some(
     (link) => link.snapshot === null || link.snapshot.state === "open",
   );
   if (hasUnfinishedLink) {
     pullRequest = null;
   } else if (links.length > 0) {
-    pullRequest = latestOwnedPullRequest(thread, links, branchLink) ?? input.pullRequest;
+    pullRequest = latestOwnedPullRequest(thread, links, branchLink) ?? pullRequest;
   }
   if (!isAutoSettlementCandidate(thread, input.nowMs)) return null;
   const activityAtMs = threadActivityAtMs(thread);
-  if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
-    return DateTime.makeUnsafe(activityAtMs);
+  if (
+    input.allowPullRequestSettlement !== false &&
+    pullRequest !== null &&
+    pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)
+  ) {
+    const pullRequestState = pullRequest.state === "merged" ? "merged" : "closed";
+    const terminalAt =
+      (pullRequestState === "merged" ? pullRequest.mergedAt : pullRequest.closedAt) ?? "";
+    return {
+      reason: "pullRequest",
+      settledAt: DateTime.makeUnsafe(activityAtMs),
+      pullRequestState,
+      terminalAt,
+    };
   }
   // Snooze defers inactivity settlement only; a finished pull request still settles the thread.
   if (isSnoozed(thread, input.nowMs)) return null;
   const hasPullRequest =
-    links.length > 0 ||
+    ownLinks.length > 0 ||
     pullRequest !== null ||
-    thread.linkedPullRequest != null ||
-    thread.branchPullRequest != null;
+    (thread.lineage.relationshipToParent !== "fork" &&
+      (thread.linkedPullRequest != null || thread.branchPullRequest != null));
   if (input.autoSettleKeepPullRequests === true && hasPullRequest) return null;
   if (input.autoSettleAfterDays === null) return null;
   const snoozedUntilMs = toMillis(thread.snoozedUntil);
@@ -361,8 +487,19 @@ export function resolveAutoSettlementAt(input: {
   const inactivityAtMs =
     latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs;
   return inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS
-    ? DateTime.makeUnsafe(inactivityAtMs)
+    ? { reason: "inactivity", settledAt: DateTime.makeUnsafe(inactivityAtMs) }
     : null;
+}
+
+export function resolveAutoSettlementAt(input: {
+  readonly thread: ProjectionStore.ProjectionSettlementCandidate;
+  readonly pullRequest: SettlementPullRequest | null;
+  readonly nowMs: number;
+  readonly autoSettleAfterDays: number | null;
+  readonly autoSettleOnMerge: boolean;
+  readonly autoSettleKeepPullRequests?: boolean;
+}): DateTime.Utc | null {
+  return resolveAutoSettlementDecision(input)?.settledAt ?? null;
 }
 
 class ThreadSettlementServiceV2 extends Context.Service<
@@ -423,6 +560,163 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const textGeneration = yield* TextGeneration.TextGeneration;
+  // Cache model verdicts per thread state so repeated sweeps do not re-query until a run or PR changes.
+  const settlementVerdicts = new Map<
+    ThreadId,
+    { readonly key: string; readonly shouldSettle: boolean }
+  >();
+  const settlementVerdictGenerations = new Map<ThreadId, number>();
+  const inFlightSettlementVerdicts = new Map<string, Deferred.Deferred<boolean>>();
+  const settlementVerdictKey = (
+    thread: ProjectionStore.ProjectionSettlementCandidate,
+    pullRequestState: "merged" | "closed",
+    terminalAt: string,
+  ) =>
+    JSON.stringify([
+      thread.latestRunId,
+      toMillis(thread.latestRunCompletedAt),
+      toMillis(thread.latestUserMessageAt),
+      pullRequestState,
+      terminalAt,
+    ]);
+  const hasHeldPullRequestVerdict = (
+    thread: ProjectionStore.ProjectionSettlementCandidate,
+    pullRequestState: "merged" | "closed",
+    terminalAt: string,
+  ) => {
+    const cached = settlementVerdicts.get(thread.id);
+    return (
+      cached !== undefined &&
+      cached.key === settlementVerdictKey(thread, pullRequestState, terminalAt) &&
+      !cached.shouldSettle
+    );
+  };
+  const resolveDecisionWithCachedHold = (
+    decisionInput: Parameters<typeof resolveAutoSettlementDecision>[0],
+  ): AutoSettlementDecision | null => {
+    const decision = resolveAutoSettlementDecision(decisionInput);
+    if (decision === null) return null;
+    if (
+      decision.reason === "pullRequest" &&
+      hasHeldPullRequestVerdict(
+        decisionInput.thread,
+        decision.pullRequestState,
+        decision.terminalAt,
+      )
+    ) {
+      return resolveAutoSettlementDecision({
+        ...decisionInput,
+        allowPullRequestSettlement: false,
+      });
+    }
+    return decision;
+  };
+  const evaluatePullRequestSettlement = Effect.fn(
+    "ThreadSettlementServiceV2.evaluatePullRequestSettlement",
+  )(function* (
+    thread: ProjectionStore.ProjectionSettlementCandidate,
+    pullRequestState: "merged" | "closed",
+    terminalAt: string,
+    modelSelection: ModelSelection,
+  ) {
+    const key = settlementVerdictKey(thread, pullRequestState, terminalAt);
+    const cached = settlementVerdicts.get(thread.id);
+    if (cached?.key === key) return cached.shouldSettle;
+
+    const inFlightKey = `${thread.id}\0${key}`;
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const existing = inFlightSettlementVerdicts.get(inFlightKey);
+        if (existing !== undefined) {
+          return yield* restore(Deferred.await(existing));
+        }
+
+        const deferredVerdict = yield* Deferred.make<boolean>();
+        inFlightSettlementVerdicts.set(inFlightKey, deferredVerdict);
+        const generation = (settlementVerdictGenerations.get(thread.id) ?? 0) + 1;
+        settlementVerdictGenerations.set(thread.id, generation);
+        const recordVerdict = (shouldSettle: boolean) => {
+          if (settlementVerdictGenerations.get(thread.id) === generation) {
+            settlementVerdicts.set(thread.id, { key, shouldSettle });
+          }
+        };
+
+        return yield* restore(
+          Effect.gen(function* () {
+            const records = yield* projections.getThreadRecords(thread.id, ["messages"], {
+              messageRoles: ["user", "assistant"],
+              recentMessageLimit: MAX_SETTLEMENT_MESSAGE_FETCH,
+            });
+            const conversation = formatThreadSettlementConversation(records.messages);
+            if (conversation.length === 0) {
+              recordVerdict(true);
+              return true;
+            }
+            const project = yield* projectStore.get(thread.projectId);
+            if (Option.isNone(project)) return true;
+            const worktreeExists =
+              thread.worktreePath !== null &&
+              (yield* fileSystem
+                .exists(thread.worktreePath)
+                .pipe(Effect.orElseSucceed(() => false)));
+            const cwd = worktreeExists ? thread.worktreePath : project.value.workspaceRoot;
+
+            const decision = yield* textGeneration
+              .generateThreadSettlementDecision({
+                cwd,
+                threadTitle: records.thread.title,
+                pullRequestState,
+                conversation,
+                modelSelection,
+                projectId: thread.projectId,
+                responseTimeout: SETTLEMENT_DECISION_RESPONSE_TIMEOUT,
+              })
+              .pipe(
+                Effect.timeoutOption(SETTLEMENT_DECISION_OUTER_TIMEOUT),
+                Effect.map((result) => Option.getOrUndefined(result)),
+              );
+
+            if (decision === undefined) {
+              yield* Effect.logWarning(
+                "post-merge settlement check timed out; falling back to auto-settle",
+                { threadId: thread.id, pullRequestState },
+              );
+              return true;
+            }
+            recordVerdict(decision.shouldSettle);
+            if (!decision.shouldSettle) {
+              yield* Effect.logInfo("holding thread open after pull request terminal state", {
+                threadId: thread.id,
+                pullRequestState,
+                reason: decision.reason.slice(0, MAX_LOGGED_SETTLEMENT_REASON),
+              });
+            }
+            return decision.shouldSettle;
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning(
+                    "post-merge settlement check failed; falling back to auto-settle",
+                    {
+                      threadId: thread.id,
+                      pullRequestState,
+                      cause: Cause.pretty(cause),
+                    },
+                  ).pipe(Effect.as(true)),
+            ),
+          ),
+        ).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              inFlightSettlementVerdicts.delete(inFlightKey);
+            }).pipe(Effect.andThen(Deferred.done(deferredVerdict, exit)), Effect.ignore),
+          ),
+        );
+      }),
+    );
+  });
   // A shell merge or close sends no event, and the branch lookup caches an open pull request for
   // a minute, so these threads' next lookup reads the host fresh.
   const shellClosedThreads = new Set<ThreadId>();
@@ -507,17 +801,45 @@ export const make = Effect.gen(function* () {
           thread.projectId,
         ).settings;
         const decisionNow = yield* DateTime.now;
-        const settledAt = resolveAutoSettlementAt({
+        const decisionInput = {
           thread,
           pullRequest,
           nowMs: DateTime.toEpochMillis(decisionNow),
           autoSettleAfterDays: currentSettings.sidebarAutoSettleAfterDays,
           autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
-        });
-        if (settledAt === null) return thread;
+        };
+        const decision = resolveDecisionWithCachedHold(decisionInput);
+        if (decision === null) return thread;
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        let settledAt: DateTime.Utc | null = decision.settledAt;
+        if (decision.reason === "pullRequest") {
+          const shouldSettle = yield* evaluatePullRequestSettlement(
+            thread,
+            decision.pullRequestState,
+            decision.terminalAt,
+            currentSettings.textGenerationModelSelection,
+          );
+          // Recheck settings and active terminals after the model call in case either changed in flight.
+          const freshSettings = resolveProjectSettings(
+            yield* settingsService.getSettings,
+            thread.projectId,
+          ).settings;
+          const freshNow = yield* DateTime.now;
+          settledAt =
+            resolveAutoSettlementDecision({
+              thread,
+              pullRequest,
+              nowMs: DateTime.toEpochMillis(freshNow),
+              autoSettleAfterDays: freshSettings.sidebarAutoSettleAfterDays,
+              autoSettleOnMerge: freshSettings.sidebarAutoSettleOnMerge,
+              autoSettleKeepPullRequests: freshSettings.sidebarAutoSettleKeepPullRequests,
+              allowPullRequestSettlement: shouldSettle,
+            })?.settledAt ?? null;
+          if (settledAt === null) return null;
+          if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        }
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
@@ -665,7 +987,7 @@ export const make = Effect.gen(function* () {
       return group.some((thread) => {
         const { settings } = resolveProjectSettings(currentSettings, thread.projectId);
         return (
-          resolveAutoSettlementAt({
+          resolveDecisionWithCachedHold({
             thread,
             pullRequest,
             nowMs: DateTime.toEpochMillis(decisionNow),
@@ -1142,12 +1464,16 @@ export const make = Effect.gen(function* () {
     const foreground = isForegroundItem(event);
     switch (event.type) {
       case "thread.settled":
+        settlementVerdicts.delete(event.threadId);
+        settlementVerdictGenerations.delete(event.threadId);
         return cleanUpSettledThread(event.threadId).pipe(
           Effect.andThen(retryHeldSettleScripts),
           Effect.andThen(enqueueFullSweep()),
         );
       case "thread.archived":
       case "thread.deleted":
+        settlementVerdicts.delete(event.threadId);
+        settlementVerdictGenerations.delete(event.threadId);
         return retryHeldSettleScripts.pipe(Effect.andThen(enqueueFullSweep()));
       case "thread.metadata-updated":
         return retryHeldSettleScripts;

@@ -39,6 +39,7 @@ import {
   buildPrContentPrompt,
   buildPromptSuggestionPrompt,
   buildThreadTitlePrompt,
+  buildThreadSettlementDecisionPrompt,
 } from "@t3tools/provider-core/server/textGenerationPrompts";
 import {
   sanitizeCommitSubject,
@@ -404,6 +405,27 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     );
     return { branch: formatGeneratedBranchName(generated.branch) };
   });
+  const generateThreadSettlementDecision: ProviderTextGeneration["generateThreadSettlementDecision"] =
+    Effect.fn("MuseTextGeneration.generateThreadSettlementDecision")(function* (input) {
+      const generated = yield* runMuseJson({
+        operation: "generateThreadSettlementDecision",
+        ...buildThreadSettlementDecisionPrompt({
+          threadTitle: input.threadTitle,
+          pullRequestState: input.pullRequestState,
+          conversation: input.conversation,
+        }),
+        modelSelection: input.modelSelection,
+      }).pipe(
+        timeoutResponse({
+          operation: "generateThreadSettlementDecision",
+          responseTimeout: input.responseTimeout,
+        }),
+      );
+      return {
+        shouldSettle: generated.shouldSettle,
+        reason: generated.reason.trim(),
+      };
+    });
   const generateThreadTitle: ProviderTextGeneration["generateThreadTitle"] = Effect.fn(
     "MuseTextGeneration.generateThreadTitle",
   )(function* (input) {
@@ -448,6 +470,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
+    generateThreadSettlementDecision,
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,

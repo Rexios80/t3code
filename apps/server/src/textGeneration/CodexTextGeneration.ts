@@ -75,6 +75,7 @@ const CODEX_THREAD_SOURCE = {
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
   generateBranchName: "branch_name",
+  generateThreadSettlementDecision: "thread_settlement",
   generateReviewGuide: "review_guide",
   generateTranscriptionPostProcessing: "transcription_post_processing",
   generatePromptSuggestion: "prompt_suggestion",

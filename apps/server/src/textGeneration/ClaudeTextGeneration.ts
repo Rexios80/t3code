@@ -212,7 +212,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
   const runClaudeJson = Effect.fn("runClaudeJson")(function* <S extends Schema.Top>({
     operation,
-    cwd,
+    cwd: requestedCwd,
     prompt,
     outputSchema: outputSchemaJson,
     modelSelection,
@@ -223,6 +223,16 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     TextGenerationError,
     S["DecodingServices"] | Scope.Scope
   > {
+    const settlementDirectory = path.join(serverConfig.providerStatusCacheDir, "claude-title");
+    const cwd =
+      operation === "generateThreadSettlementDecision"
+        ? yield* fileSystem.makeDirectory(settlementDirectory, { recursive: true }).pipe(
+            Effect.as(settlementDirectory),
+            Effect.mapError((cause) =>
+              normalizeCliError("claude", operation, cause, "Failed to create title directory"),
+            ),
+          )
+        : requestedCwd;
     // One fixed folder: Claude Code keeps a ~/.claude/projects entry for every cwd it runs in.
     const titleDirectory = path.join(serverConfig.providerStatusCacheDir, "claude-title");
     const workingDirectory =

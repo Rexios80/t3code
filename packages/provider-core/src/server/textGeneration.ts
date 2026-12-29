@@ -76,6 +76,22 @@ export interface BranchNameGenerationResult {
   branch: string;
 }
 
+export interface ThreadSettlementDecisionInput {
+  cwd: string;
+  threadTitle?: string | undefined;
+  pullRequestState: "merged" | "closed";
+  conversation: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+  /** How long to wait for the model's answer once the provider is ready, not for it to start. */
+  responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+}
+
+export interface ThreadSettlementDecisionResult {
+  shouldSettle: boolean;
+  reason: string;
+}
+
 export interface ThreadTitleGenerationInput {
   linkedContext?: string | undefined;
   cwd: string;
@@ -180,6 +196,10 @@ export interface ProviderTextGeneration {
   readonly generateBranchName: (
     input: BranchNameGenerationInput,
   ) => Effect.Effect<BranchNameGenerationResult, TextGenerationError>;
+
+  readonly generateThreadSettlementDecision: (
+    input: ThreadSettlementDecisionInput,
+  ) => Effect.Effect<ThreadSettlementDecisionResult, TextGenerationError>;
 
   readonly generateThreadTitle: (
     input: ThreadTitleGenerationInput,

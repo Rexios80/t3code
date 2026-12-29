@@ -9606,10 +9606,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
     const continuedTaskId = taskOwnerRun?.delegatedTaskId;
 
+    // Background wakes, delegated completions and scheduled-task runs continue work the user
+    // already snoozed or explicitly kept open, so only a message someone actually sent resets them.
+    const automaticWake =
+      options?.createsThread === true ||
+      command.restartContinuationOfRunId !== undefined ||
+      command.notification !== undefined ||
+      command.delegatedCompletion !== undefined ||
+      command.scheduledTaskId !== undefined;
+    const isPullRequestWatchWake =
+      command.notification?.source.kind === "monitor" &&
+      command.notification.source.pullRequest !== undefined;
+    const preserveActiveOverride =
+      projection.thread.settledOverride === "active" &&
+      !isPullRequestWatchWake &&
+      (automaticWake || command.usageLimitContinuationOfRunId !== undefined);
     // Idle compaction gives the agent no turn in which to keep its thread open again.
     if (
       projection.thread.settledOverride !== null &&
-      command.idleCompaction !== "beforeCacheExpires"
+      command.idleCompaction !== "beforeCacheExpires" &&
+      !preserveActiveOverride
     ) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
@@ -9634,14 +9650,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       projection = applyToProjection(projection, event);
     }
-    // Background wakes, delegated completions and scheduled-task runs continue work the user
-    // already snoozed, so only a message someone actually sent ends the snooze.
-    const automaticWake =
-      options?.createsThread === true ||
-      command.restartContinuationOfRunId !== undefined ||
-      command.notification !== undefined ||
-      command.delegatedCompletion !== undefined ||
-      command.scheduledTaskId !== undefined;
     if (projection.thread.snoozedUntil != null && !automaticWake) {
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
@@ -20091,7 +20099,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         if (
-          isDelegatedAppThread(thread) &&
           latest?.status === "failed" &&
           latest.providerInstanceId === thread.providerInstanceId
         ) {
@@ -20135,7 +20142,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               return yield* new OrchestratorDispatchError({
                 commandId: command.commandId,
                 commandType: command.type,
-                cause: "The delegated thread is waiting for usage-limit recovery.",
+                cause: isDelegatedAppThread(thread)
+                  ? "The delegated thread is waiting for usage-limit recovery."
+                  : "The thread is waiting for usage-limit recovery.",
               });
             }
           }

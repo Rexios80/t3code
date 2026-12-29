@@ -35,6 +35,8 @@ export type {
   PromptSuggestionGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
+  ThreadSettlementDecisionInput,
+  ThreadSettlementDecisionResult,
   ThreadTitleGenerationInput,
   ThreadTitleGenerationResult,
   TranscriptionPostProcessingInput,
@@ -50,6 +52,7 @@ type TextGenerationOp =
   | "generateCommitMessage"
   | "generatePrContent"
   | "generateBranchName"
+  | "generateThreadSettlementDecision"
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing"
@@ -236,6 +239,17 @@ export const make = Effect.gen(function* () {
         (service, modelSelection) => service.generateReviewGuide({ ...input, modelSelection }),
       );
     }),
+    generateThreadSettlementDecision: Effect.fn("TextGeneration.generateThreadSettlementDecision")(
+      function (input) {
+        return generate(
+          "generateThreadSettlementDecision",
+          input.modelSelection,
+          input.projectId,
+          (service, modelSelection) =>
+            service.generateThreadSettlementDecision({ ...input, modelSelection }),
+        );
+      },
+    ),
     generateTranscriptionPostProcessing: Effect.fn(
       "TextGeneration.generateTranscriptionPostProcessing",
     )(function (input) {

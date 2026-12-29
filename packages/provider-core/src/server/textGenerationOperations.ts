@@ -16,6 +16,7 @@ import {
   buildPrContentPrompt,
   buildPromptSuggestionPrompt,
   buildReviewGuidePrompt,
+  buildThreadSettlementDecisionPrompt,
   buildThreadTitlePrompt,
 } from "./textGenerationPrompts.ts";
 import {
@@ -231,6 +232,25 @@ export function fromRunner(
     return { branch: formatGeneratedBranchName(generated.branch, input.naming) };
   });
 
+  const generateThreadSettlementDecision: ProviderTextGeneration["generateThreadSettlementDecision"] =
+    Effect.fn(`${name}.generateThreadSettlementDecision`)(function* (input) {
+      const generated = yield* run({
+        operation: "generateThreadSettlementDecision",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        responseTimeout: input.responseTimeout,
+        ...buildThreadSettlementDecisionPrompt({
+          threadTitle: input.threadTitle,
+          pullRequestState: input.pullRequestState,
+          conversation: input.conversation,
+        }),
+      });
+      return {
+        shouldSettle: generated.shouldSettle,
+        reason: generated.reason.trim(),
+      };
+    });
+
   const generateThreadTitle: ProviderTextGeneration["generateThreadTitle"] = Effect.fn(
     `${name}.generateThreadTitle`,
   )(function* (input) {
@@ -303,6 +323,7 @@ export function fromRunner(
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
+    generateThreadSettlementDecision,
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,

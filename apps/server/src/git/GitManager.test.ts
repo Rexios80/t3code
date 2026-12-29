@@ -316,6 +316,11 @@ function createTextGeneration(
       Effect.succeed({
         branch: "update-workflow",
       }),
+    generateThreadSettlementDecision: () =>
+      Effect.succeed({
+        shouldSettle: true,
+        reason: "Work is complete.",
+      }),
     generateThreadTitle: () =>
       Effect.succeed({
         title: "Update workflow",
@@ -362,6 +367,8 @@ function createTextGeneration(
             }),
         ),
       ),
+    generateThreadSettlementDecision: (input) =>
+      implementation.generateThreadSettlementDecision(input),
     generateThreadTitle: (input) =>
       implementation.generateThreadTitle(input).pipe(
         Effect.mapError(
