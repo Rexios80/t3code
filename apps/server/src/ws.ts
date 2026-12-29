@@ -4597,6 +4597,8 @@ const layerWsRpc = (
             withPullRequestViewer(input, pullRequests.changeBreakdown(input)),
           [WS_METHODS.pullRequestsSetFilesViewed]: (input) =>
             withPullRequestViewer(input, pullRequests.setFilesViewed(input)),
+          [WS_METHODS.pullRequestsSetLocalSignOff]: (input) =>
+            withPullRequestViewer(input, pullRequests.setLocalSignOff(input)),
           [WS_METHODS.pullRequestsRunAction]: (input) =>
             withPullRequestViewer(input, pullRequests.runAction(input)).pipe(
               Effect.tap(() =>

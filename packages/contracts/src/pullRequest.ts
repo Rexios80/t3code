@@ -406,6 +406,8 @@ export const PullRequestListEntry = Schema.Struct({
   labels: Schema.Array(PullRequestLabel),
   reviewDecision: Schema.optional(PullRequestReviewDecision),
   checksState: Schema.optional(PullRequestChecksState),
+  /** Local T3 Code sign-off matching this head commit; absent when not signed off. */
+  viewerSignedOff: Schema.optional(Schema.Boolean),
   /** Absent where the host has no private pull requests or names no visibility. */
   visibility: Schema.optional(PullRequestVisibility),
 });
@@ -563,6 +565,9 @@ export const PullRequestPreview = Schema.Struct({
   author: Schema.NullOr(PullRequestActor),
   state: PullRequestState,
   isDraft: Schema.Boolean,
+  headSha: Schema.optional(TrimmedNonEmptyString),
+  /** Local T3 Code sign-off matching this head commit; absent when not signed off. */
+  viewerSignedOff: Schema.optional(Schema.Boolean),
   createdAt: IsoDateTime,
   updatedAt: Schema.optional(IsoDateTime),
   observedAt: Schema.optional(Schema.Finite),
@@ -601,6 +606,8 @@ export const PullRequestSummary = Schema.Struct({
   /** Null when the host says the pull request is in no stack; absent when the read did not ask. */
   stack: Schema.optional(Schema.NullOr(PullRequestStackMembership)),
   headSha: Schema.optional(TrimmedNonEmptyString),
+  /** Local T3 Code sign-off matching this head commit; absent when not signed off. */
+  viewerSignedOff: Schema.optional(Schema.Boolean),
   /** Absent means the read did not report auto-merge state, not that it is off. */
   autoMergeEnabled: Schema.optional(Schema.Boolean),
   autoMergeMethod: Schema.optional(PullRequestMergeMethod),
@@ -619,6 +626,8 @@ export const PullRequestStack = Schema.Struct({
       title: Schema.optional(Schema.String),
       isDraft: Schema.optional(Schema.Boolean),
       headSha: Schema.optional(TrimmedNonEmptyString),
+      /** Local T3 Code sign-off matching this head commit; absent when not signed off. */
+      viewerSignedOff: Schema.optional(Schema.Boolean),
       headBranch: GitRefName,
       state: PullRequestState,
     }),
@@ -756,6 +765,8 @@ export const PullRequestDetail = Schema.Struct({
   workflowApprovalsRequired: Schema.optional(NonNegativeInt),
   /** The host's own verdict on its review requirements; null when none apply, absent when not reported. */
   reviewDecision: Schema.optional(Schema.NullOr(PullRequestReviewDecision)),
+  /** Local T3 Code sign-off matching this head commit; absent when not signed off. */
+  viewerSignedOff: Schema.optional(Schema.Boolean),
   /** Absent where the host has no merge queue or does not report one. */
   mergeQueueRemoval: Schema.optional(PullRequestMergeQueueRemoval),
   maintainerCanModify: Schema.optional(Schema.Boolean),
@@ -905,6 +916,13 @@ export const PullRequestSetFilesViewedInput = Schema.Struct({
   ).check(Schema.isMaxLength(MAX_FILES_VIEWED_PRESSES)),
 });
 export type PullRequestSetFilesViewedInput = typeof PullRequestSetFilesViewedInput.Type;
+
+export const PullRequestSetLocalSignOffInput = Schema.Struct({
+  ...PullRequestRef.fields,
+  /** The head commit signed off on, or null to clear the local sign-off. */
+  headSha: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type PullRequestSetLocalSignOffInput = typeof PullRequestSetLocalSignOffInput.Type;
 
 export const PullRequestStackHead = Schema.Struct({
   number: PositiveInt,

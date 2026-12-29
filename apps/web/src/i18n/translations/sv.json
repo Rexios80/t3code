@@ -12997,5 +12997,12 @@
   "52017fa8bdbb332d": "Förhandsgranska Markdown",
   "0154dd4c0790dc7a": "Markdown-förhandsgranskningen kunde inte läsas in.",
   "7961664bb9c94004": "Visar föregående version av borttagen fil.",
-  "9212372dca975209": "Läser in förhandsgranskning..."
+  "9212372dca975209": "Läser in förhandsgranskning...",
+  "80f5c6f843239ac9": "Kunde inte ta bort godkännandet",
+  "0f3c9e4e57651f6c": "Kunde inte spara godkännandet",
+  "488294d50fe5cdab": "Godkänd",
+  "de0a0f7125d0005d": "Godkänn",
+  "540c4e1590706994": "Godkänd lokalt i T3 Code. Klicka för att rensa.",
+  "60ce730c0c606665": "Godkänn lokalt i T3 Code. Återställs om nya commits pushas.",
+  "8061c7eecb203b1c": "Godkänd lokalt"
 }

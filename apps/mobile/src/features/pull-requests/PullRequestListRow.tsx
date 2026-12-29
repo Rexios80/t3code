@@ -130,6 +130,9 @@ export const PullRequestListRow = memo(
               conflict ? conflict.label.toLowerCase() : null,
               gt`by ${{ author: item.author?.login ?? gt`unknown author` }}`,
               review ? review.accessibleLabel : null,
+              item.state === "open" && item.viewerSignedOff === true
+                ? gt`Signed off locally`
+                : null,
               checksSpoken,
               item.stack
                 ? gt`stack ${{ position: item.stack.position }} of ${{ size: item.stack.size }}`
@@ -236,6 +239,15 @@ export const PullRequestListRow = memo(
                 {review ? (
                   <View className="shrink-0" accessibilityLabel={review.accessibleLabel}>
                     <SymbolView name={review.icon} size={13} tintColorClassName={review.tint} />
+                  </View>
+                ) : null}
+                {item.state === "open" && item.viewerSignedOff === true ? (
+                  <View className="shrink-0" accessibilityLabel={gt`Signed off locally`}>
+                    <SymbolView
+                      name="hand.thumbsup.fill"
+                      size={13}
+                      tintColorClassName="accent-adaptive-sky-600-400"
+                    />
                   </View>
                 ) : null}
                 {item.additions || item.deletions ? (

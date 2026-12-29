@@ -228,6 +228,7 @@ export interface GitLabMergeRequestListItem {
   readonly url: string;
   readonly author: PullRequestActor | null;
   readonly headBranch: string;
+  readonly headSha?: string;
   readonly baseBranch: string;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
@@ -556,12 +557,14 @@ export function decodePipelineStageChecksJson(
 
 function toListItem(raw: typeof RawMergeRequestSchema.Type): GitLabMergeRequestListItem {
   const detailedMergeStatus = raw.detailed_merge_status?.trim().toLowerCase();
+  const headSha = trimmed(raw.sha);
   return {
     number: raw.iid,
     title: raw.title,
     url: raw.web_url,
     author: toActor(raw.author),
     headBranch: raw.source_branch,
+    ...(headSha === null ? {} : { headSha }),
     baseBranch: raw.target_branch,
     state: toState(raw),
     isDraft: raw.draft ?? raw.work_in_progress ?? false,
@@ -1937,7 +1940,7 @@ export function decodeListStatesJson(
 
 /** The fields a listed merge request needs, so one GraphQL read stands in for REST and states. */
 export const LIST_ITEM_GRAPHQL_FIELDS = `${LIST_STATE_GRAPHQL_FIELDS}
-  title webUrl state draft createdAt updatedAt mergedAt sourceBranch targetBranch
+  title webUrl state draft createdAt updatedAt mergedAt sourceBranch targetBranch diffHeadSha
   conflicts mergeStatusEnum author { username name avatarUrl } labels(first: 100) { nodes { title color description } }`;
 
 const RawGraphqlListNodeSchema = Schema.Struct({
@@ -1951,6 +1954,7 @@ const RawGraphqlListNodeSchema = Schema.Struct({
   mergedAt: Schema.optional(Schema.NullOr(Schema.String)),
   sourceBranch: Schema.String,
   targetBranch: Schema.String,
+  diffHeadSha: Schema.optional(Schema.NullOr(Schema.String)),
   conflicts: Schema.optional(Schema.NullOr(Schema.Boolean)),
   mergeStatusEnum: Schema.optional(Schema.NullOr(Schema.String)),
   author: Schema.optional(
@@ -2029,6 +2033,7 @@ export function decodeMergeRequestGraphqlListJson(
     const number = Number(node.iid);
     if (!Number.isSafeInteger(number)) continue;
     const avatarUrl = trimmed(node.author?.avatarUrl);
+    const headSha = trimmed(node.diffHeadSha);
     items.push({
       number,
       title: node.title,
@@ -2045,6 +2050,7 @@ export function decodeMergeRequestGraphqlListJson(
             },
       ),
       headBranch: node.sourceBranch,
+      ...(headSha === null ? {} : { headSha }),
       baseBranch: node.targetBranch,
       state: toState({ state: node.state, merged_at: node.mergedAt }),
       isDraft: node.draft ?? false,

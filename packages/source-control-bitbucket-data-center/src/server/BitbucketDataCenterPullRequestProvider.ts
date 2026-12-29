@@ -866,13 +866,14 @@ export const make = Effect.gen(function* () {
             Effect.map(({ pullRequest }) => toChangeRequest(pullRequest, target.baseUrl)),
           ),
         ),
-        Effect.map(({ number, title, url, author, state, isDraft, createdAt }) => ({
+        Effect.map(({ number, title, url, author, state, isDraft, headSha, createdAt }) => ({
           number,
           title,
           url,
           author,
           state,
           isDraft,
+          ...(headSha === undefined ? {} : { headSha }),
           createdAt,
         })),
         mapError("getChangeRequestPreview"),

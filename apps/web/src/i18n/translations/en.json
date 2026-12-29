@@ -12723,5 +12723,12 @@
   "52017fa8bdbb332d": "Preview Markdown",
   "0154dd4c0790dc7a": "Markdown preview could not be loaded.",
   "7961664bb9c94004": "Showing previous version of deleted file.",
-  "9212372dca975209": "Loading preview..."
+  "9212372dca975209": "Loading preview...",
+  "80f5c6f843239ac9": "Could not clear sign-off",
+  "0f3c9e4e57651f6c": "Could not save sign-off",
+  "488294d50fe5cdab": "Signed off",
+  "de0a0f7125d0005d": "Sign off",
+  "540c4e1590706994": "Signed off locally in T3 Code. Click to clear.",
+  "60ce730c0c606665": "Sign off locally in T3 Code. Resets if new commits are pushed.",
+  "8061c7eecb203b1c": "Signed off locally"
 }

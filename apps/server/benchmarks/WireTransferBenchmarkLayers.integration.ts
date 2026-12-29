@@ -72,6 +72,7 @@ import * as ThreadViewers from "../src/orchestration-v2/ThreadViewers.ts";
 import * as OrchestrationCommandReceipts from "../src/persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../src/persistence/OrchestrationEventStore.ts";
 import * as PullRequestFilesViewed from "../src/persistence/PullRequestFilesViewed.ts";
+import * as PullRequestLocalSignOffs from "../src/persistence/PullRequestLocalSignOffs.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
 import * as ExternalLauncher from "../src/process/externalLauncher.ts";
@@ -271,6 +272,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     HostPowerMonitor.layer,
     GitVcsDriver.layer,
     PullRequestFilesViewed.layer,
+    PullRequestLocalSignOffs.layer,
     NativeTelemetryClient.layerTest({
       readHistory: () => Effect.succeed(input.telemetrySnapshots),
     }),

@@ -1,4 +1,8 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Dialog from "../../components/ui/Dialog";
 import { usePullRequestConnected } from "./usePullRequestConnected";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
@@ -19,8 +23,10 @@ import { PullRequestCardRow } from "./PullRequestControls";
 import { PullRequestAgentRow } from "./PullRequestAgentRow";
 import { PullRequestGlyph } from "./pullRequestGlyphs";
 import { composerPullRequests } from "../../state/pull-requests";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { allowedPullRequestUpdateMethods } from "@t3tools/client-runtime/pull-request-actions";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { PR_ACTION_ICONS, pullRequestActionLabel } from "./pullRequestActions";
 import {
   checkStatus,
@@ -409,6 +415,62 @@ export function PullRequestReviewersRow(props: RowProps) {
           )}
         </Animated.View>
       ) : null}
+    </Animated.View>
+  );
+}
+
+export function PullRequestLocalSignOffRow(props: RowProps) {
+  const gt = useGT();
+  const m = useMessages();
+  const target = pullRequestTarget(props.params);
+  const supportsLocalSignOff =
+    useEnvironmentServerConfig(target.environmentId)?.environment.capabilities
+      .pullRequestLocalSignOff === true;
+  const connected = usePullRequestConnected(props.params.environmentId);
+  const canWrite = useAtomValue(
+    composerPullRequests.setLocalSignOff.permissionAtom(target.environmentId),
+  );
+  const setLocalSignOff = useAtomCommand(composerPullRequests.setLocalSignOff, {
+    reportFailure: false,
+  });
+  const [pending, setPending] = useState(false);
+
+  const headSha = props.pr.headSha;
+  const viewer = props.pr.viewer?.toLowerCase();
+  const isAuthor = viewer !== undefined && props.pr.author?.login.toLowerCase() === viewer;
+  if (!supportsLocalSignOff || props.pr.state !== "open" || !isAuthor || headSha === undefined) {
+    return null;
+  }
+
+  const signedOff = props.pr.viewerSignedOff === true;
+  const interactive = connected && canWrite && !pending;
+  const toggle = async () => {
+    if (!interactive) return;
+    setPending(true);
+    const response = await setLocalSignOff({
+      ...target,
+      input: { ...target.input, headSha: signedOff ? null : headSha },
+    });
+    setPending(false);
+    if (AsyncResult.isFailure(response)) {
+      const cause = squashAtomCommandFailure(response);
+      Dialog.alert(
+        signedOff ? gt`Could not clear sign-off` : gt`Could not save sign-off`,
+        cause instanceof Error ? (errorDisplayMessage(cause, m) ?? cause.message) : gt`Try again.`,
+      );
+    }
+  };
+
+  return (
+    <Animated.View layout={PR_ROW_LAYOUT}>
+      <PullRequestCardRow
+        title={signedOff ? gt`Signed off locally` : gt`Sign off locally`}
+        detail={signedOff ? gt`Tap to clear` : gt`Resets on new commits`}
+        icon={signedOff ? "hand.thumbsup.fill" : "hand.thumbsup"}
+        tint={signedOff ? "accent-adaptive-sky-600-400" : undefined}
+        compact
+        onPress={interactive ? () => void toggle() : undefined}
+      />
     </Animated.View>
   );
 }

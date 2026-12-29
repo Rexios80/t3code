@@ -61,6 +61,7 @@ import * as HandoffImport from "../peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
+import * as PullRequestLocalSignOffs from "../persistence/PullRequestLocalSignOffs.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -222,6 +223,7 @@ const layerIdentityAndStores = Layer.mergeAll(
   LayoutCommandApprovals.layer,
   SourceControlRateLimit.layer,
   PullRequestFilesViewed.layer,
+  PullRequestLocalSignOffs.layer,
   PullRequestReadCache.layer,
   PullRequestReviewGuides.layer,
   IssueTrackerBindings.layer,

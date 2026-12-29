@@ -47,6 +47,15 @@ export function usePullRequestPermissions(
   const canRequestReviewers = useAtomValue(
     pullRequests.requestReviewers.permissionAtom(environmentId),
   );
+  const canSetLocalSignOffPermission = useAtomValue(
+    pullRequests.setLocalSignOff.permissionAtom(environmentId),
+  );
+  const supportsLocalSignOff = useAtomValue(
+    forgeEnvironmentsAtom,
+    (environments) =>
+      environments.find((environment) => environment.environmentId === environmentId)
+        ?.pullRequestLocalSignOff === true,
+  );
   return useMemo(
     () => ({
       connected,
@@ -101,6 +110,8 @@ export function usePullRequestPermissions(
         pr?.state === "open" &&
         pr.capabilities.reviewers.request &&
         pr.viewerPermissions.requestReviewers,
+      supportsLocalSignOff,
+      canSetLocalSignOff: connected && supportsLocalSignOff && canSetLocalSignOffPermission,
       canUpdate,
       verdicts:
         connected && canReview && pr?.state === "open"
@@ -116,11 +127,13 @@ export function usePullRequestPermissions(
       canResolve,
       canReview,
       canSetLabels,
+      canSetLocalSignOffPermission,
       canSetReaction,
       canUpdate,
       canUpdateComment,
       canWrite,
       connected,
+      supportsLocalSignOff,
       pr,
     ],
   );

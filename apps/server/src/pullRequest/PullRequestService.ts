@@ -6,6 +6,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -74,6 +75,7 @@ import {
   type PullRequestAssigneeChangeInput,
   type PullRequestLabelChangeInput,
   type PullRequestSetFilesViewedInput,
+  type PullRequestSetLocalSignOffInput,
   type PullRequestState,
   type PullRequestSubmitReviewInput,
   type PullRequestThreadReplyInput,
@@ -95,6 +97,7 @@ import { sourceControlDefinitions } from "../sourceControl/sourceControlDefiniti
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
+import * as PullRequestLocalSignOffs from "../persistence/PullRequestLocalSignOffs.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import type { SourceControlProviderContext } from "@t3tools/source-control-core/server/SourceControlProvider";
@@ -337,6 +340,9 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<PullRequestFilesViewedResult, PullRequestError>;
     readonly setFilesViewed: (
       input: PullRequestSetFilesViewedInput,
+    ) => Effect.Effect<void, PullRequestError>;
+    readonly setLocalSignOff: (
+      input: PullRequestSetLocalSignOffInput,
     ) => Effect.Effect<void, PullRequestError>;
     readonly changeBreakdown: (
       input: PullRequestRef,
@@ -972,6 +978,37 @@ const observeRead = Effect.fnUntraced(function* <A, E, R>(read: Effect.Effect<A,
   return { value: yield* read, observedAt };
 });
 
+function hashNormalizedPullRequestDiff(patch: string): Effect.Effect<string | null> {
+  if (patch.trim().length === 0) return Effect.succeed(null);
+  const trimmed = patch.endsWith("\n") ? patch.slice(0, -1) : patch;
+  const sections: Array<string> = [];
+  let current: Array<string> = [];
+  const flush = () => {
+    if (current.length > 0) {
+      sections.push(current.join("\n"));
+      current = [];
+    }
+  };
+  for (const line of trimmed.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      flush();
+    }
+    if (line.startsWith("index ")) {
+      continue;
+    }
+    current.push(line.startsWith("@@ ") ? line.replace(/^@@ [^@]+ @@/, "@@") : line);
+  }
+  flush();
+  sections.sort();
+  const payload = new TextEncoder().encode(sections.join("\0"));
+  return Effect.promise(async () => {
+    const digest = await crypto.subtle.digest("SHA-256", payload);
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+  });
+}
+
 const make = Effect.gen(function* () {
   const mergedPullRequests = yield* PubSub.sliding<PullRequestMergeEvent>(64);
   const stateChanges = yield* PubSub.sliding<ThreadPullRequestKey>(64);
@@ -1024,6 +1061,7 @@ const make = Effect.gen(function* () {
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const rateLimits = yield* SourceControlRateLimit.SourceControlRateLimit;
   const filesViewedStore = yield* PullRequestFilesViewed.PullRequestFilesViewedRepository;
+  const localSignOffsStore = yield* PullRequestLocalSignOffs.PullRequestLocalSignOffsRepository;
   const readCache = yield* PullRequestReadCache.PullRequestReadCache;
   const clock = yield* Clock.Clock;
 
@@ -1878,9 +1916,48 @@ const make = Effect.gen(function* () {
     };
   };
 
-  const listUncached: PullRequestService["Service"]["list"] = Effect.fn(
-    "PullRequestService.listUncached",
-  )(function* (input) {
+  interface ListSignOffHead {
+    readonly provider: SourceControlProviderKind;
+    readonly host: string;
+    readonly viewer: string;
+    readonly repository: string;
+    readonly number: number;
+    readonly headSha: string;
+  }
+
+  type PullRequestListRequest = Parameters<PullRequestService["Service"]["list"]>[0];
+  type PullRequestListOutput = Effect.Success<ReturnType<PullRequestService["Service"]["list"]>>;
+
+  interface CachedListResult {
+    readonly result: PullRequestListOutput;
+    readonly signOffHeads: ReadonlyMap<string, ListSignOffHead>;
+    readonly [refillFailed]?: true;
+  }
+
+  const listEntrySignOffKey = (
+    entry: Pick<PullRequestListEntry, "projectId" | "host" | "repository" | "number">,
+  ) => `${entry.projectId}\0${entry.host}\0${entry.repository}\0${entry.number}`;
+
+  const listUncached = Effect.fn("PullRequestService.listUncached")(function* (
+    input: PullRequestListRequest,
+  ): Effect.fn.Return<CachedListResult, PullRequestError> {
+    const signOffHeads = new Map<string, ListSignOffHead>();
+    const toTrackedEntry = (entryInput: Parameters<typeof toEntry>[0]): PullRequestListEntry => {
+      const entry = toEntry(entryInput);
+      const headSha = entryInput.item.headSha?.trim();
+      const viewer = entryInput.viewer.trim().toLowerCase();
+      if (entry.state === "open" && headSha && viewer) {
+        signOffHeads.set(listEntrySignOffKey(entry), {
+          provider: entryInput.project.api.kind,
+          host: entryInput.project.host,
+          viewer,
+          repository: entryInput.project.remote,
+          number: entry.number,
+          headSha,
+        });
+      }
+      return entry;
+    };
     const involvement = input.involvement ?? "all";
     const epochAtStart = epochCounter;
     const continuation = yield* decodeCursors(input.cursors);
@@ -1965,7 +2042,7 @@ const make = Effect.gen(function* () {
                 key,
                 entries: items
                   .filter((item) => matchesRowFilters(item, input.filters, viewer))
-                  .map((item) => toEntry({ project, item, viewer, observedAt })),
+                  .map((item) => toTrackedEntry({ project, item, viewer, observedAt })),
                 errors: [],
                 truncated: page.truncated,
                 thinned: page.thinned,
@@ -2112,7 +2189,7 @@ const make = Effect.gen(function* () {
                 key: project.cursorKey,
                 entries: items
                   .filter((item) => matchesRowFilters(item, input.filters, viewer))
-                  .map((item) => toEntry({ project, item, viewer, observedAt })),
+                  .map((item) => toTrackedEntry({ project, item, viewer, observedAt })),
                 errors: [],
                 truncated: page.truncated,
                 nextCursor:
@@ -2249,7 +2326,7 @@ const make = Effect.gen(function* () {
           ? new PullRequestUnavailableError({ ...error, listResult })
           : new PullRequestOperationError({ ...error, listResult });
       }
-      return listResult;
+      return { result: listResult, signOffHeads };
     }
 
     const nextCursors: Record<string, string> = {};
@@ -2309,25 +2386,28 @@ const make = Effect.gen(function* () {
     }
 
     return {
-      viewers: viewers as PullRequestListResult["viewers"],
-      providers,
-      entries,
-      errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
-      truncated:
-        batches.some((batch) => batch.truncated) ||
-        merged.ended.length > 0 ||
-        Object.keys(nextCursors).length > 0,
-      nextCursors,
+      result: {
+        viewers: viewers as PullRequestListResult["viewers"],
+        providers,
+        entries,
+        errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
+        truncated:
+          batches.some((batch) => batch.truncated) ||
+          merged.ended.length > 0 ||
+          Object.keys(nextCursors).length > 0,
+        nextCursors,
+        ...(merged.ended.length === 0
+          ? {}
+          : {
+              ended: selected.flatMap((project) =>
+                merged.ended.includes(project.cursorKey)
+                  ? [{ host: project.host, repository: project.repository }]
+                  : [],
+              ),
+            }),
+      },
+      signOffHeads,
       ...(batches.some((batch) => batch.refillFailed) ? { [refillFailed]: true } : {}),
-      ...(merged.ended.length === 0
-        ? {}
-        : {
-            ended: selected.flatMap((project) =>
-              merged.ended.includes(project.cursorKey)
-                ? [{ host: project.host, repository: project.repository }]
-                : [],
-            ),
-          }),
     };
   });
 
@@ -2519,7 +2599,11 @@ const make = Effect.gen(function* () {
     const { project, ref } = yield* resolveCanonicalRef(input);
     const link = project.api.linkChangeRequestStack;
     // Hosts without a link step stack a PR on another's head branch themselves.
-    if (link === undefined) return yield* stackUncached(ref);
+    if (link === undefined) {
+      return yield* stackUncached(ref).pipe(
+        Effect.flatMap((value) => withStackLocalSignOff(ref, value)),
+      );
+    }
     const stack = yield* link({
       cwd: project.project.workspaceRoot,
       repository: project.repository,
@@ -2532,7 +2616,7 @@ const make = Effect.gen(function* () {
         project,
         bumpListings: true,
       });
-    return stack;
+    return yield* withStackLocalSignOff(ref, stack);
   });
 
   const detailUncached: PullRequestService["Service"]["detail"] = (input) =>
@@ -2639,7 +2723,9 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const previewFields = (value: PullRequestPreview): PullRequestPreview => ({
+  const previewFields = (
+    value: Omit<PullRequestPreview, "headSha"> & { readonly headSha?: string | null | undefined },
+  ): PullRequestPreview => ({
     projectId: value.projectId,
     repository: value.repository,
     number: value.number,
@@ -2648,17 +2734,29 @@ const make = Effect.gen(function* () {
     author: value.author,
     state: value.state,
     isDraft: value.isDraft,
+    ...(value.headSha ? { headSha: value.headSha } : {}),
     createdAt: value.createdAt,
   });
   const previewUncached: PullRequestService["Service"]["preview"] = (input) =>
     requireProject(input).pipe(
-      Effect.flatMap((project) =>
-        (project.api.getChangeRequestPreview ?? project.api.getChangeRequest)({
+      Effect.flatMap((project) => {
+        const providerInput = {
           cwd: project.project.workspaceRoot,
           repository: project.repository,
           host: project.host,
           number: input.number,
-        }).pipe(
+        };
+        const read: Effect.Effect<
+          | (Omit<PullRequestPreview, "projectId" | "repository" | "headSha"> & {
+              readonly headSha?: string | null | undefined;
+            })
+          | ProviderChangeRequestDetail,
+          PullRequestProviderError
+        > =
+          project.api.getChangeRequestPreview === undefined
+            ? project.api.getChangeRequest(providerInput)
+            : project.api.getChangeRequestPreview(providerInput);
+        return read.pipe(
           Effect.mapError(toPullRequestError("preview")),
           Effect.map((value) =>
             previewFields({
@@ -2667,8 +2765,8 @@ const make = Effect.gen(function* () {
               repository: project.repository,
             }),
           ),
-        ),
-      ),
+        );
+      }),
     );
 
   const activityUncached: PullRequestService["Service"]["activity"] = (input, mode) =>
@@ -4034,6 +4132,150 @@ const make = Effect.gen(function* () {
   const summaryCodec = Schema.fromJsonString(PullRequestSummary);
   const stackCodec = Schema.fromJsonString(Schema.NullOr(PullRequestStack));
 
+  const readNormalizedPatchHash = (
+    project: SupportedProject,
+    number: number,
+  ): Effect.Effect<string | null, PullRequestProviderError> => {
+    if (!project.api.capabilities.diff) return Effect.succeed(null);
+    return project.api
+      .getDiff({
+        cwd: project.project.workspaceRoot,
+        repository: project.repository,
+        host: project.host,
+        number,
+      })
+      .pipe(
+        Effect.flatMap((result) =>
+          result.truncated ||
+          result.nextCursor !== null ||
+          (result.omittedFileStats !== undefined && result.omittedFileStats.length > 0)
+            ? Effect.succeed(null)
+            : hashNormalizedPullRequestDiff(result.patch),
+        ),
+      );
+  };
+
+  const reconcileSignOffInFlight = new Map<string, Deferred.Deferred<boolean>>();
+
+  const reconcileRebasedSignOff = (
+    project: SupportedProject,
+    viewer: string,
+    number: number,
+    currentHeadSha: string,
+    stored: PullRequestLocalSignOffs.PullRequestLocalSignOffRecord,
+  ): Effect.Effect<boolean> => {
+    if (stored.patchHash === null || !project.api.capabilities.diff) {
+      return Effect.succeed(false);
+    }
+    const key = `${project.api.kind}\0${project.host}\0${project.remote}\0${number}\0${viewer}\0${stored.headSha}\0${currentHeadSha}`;
+    return Effect.suspend(() => {
+      const existing = reconcileSignOffInFlight.get(key);
+      if (existing !== undefined) return Deferred.await(existing);
+      return Deferred.make<boolean>().pipe(
+        Effect.flatMap((deferred) => {
+          const raced = reconcileSignOffInFlight.get(key);
+          if (raced !== undefined) return Deferred.await(raced);
+          reconcileSignOffInFlight.set(key, deferred);
+          return readNormalizedPatchHash(project, number).pipe(
+            Effect.flatMap((currentPatchHash) => {
+              const matches = currentPatchHash !== null && currentPatchHash === stored.patchHash;
+              return localSignOffsStore
+                .reconcileHead({
+                  provider: project.api.kind,
+                  host: project.host,
+                  repository: project.remote,
+                  number,
+                  viewer,
+                  expectedHeadSha: stored.headSha,
+                  nextHeadSha: matches ? currentHeadSha : null,
+                })
+                .pipe(Effect.ignore, Effect.as(matches));
+            }),
+            Effect.orElseSucceed(() => false),
+            Effect.tap((result) => Deferred.succeed(deferred, result)),
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                reconcileSignOffInFlight.delete(key);
+              }).pipe(
+                Effect.andThen(
+                  Exit.isSuccess(exit)
+                    ? Effect.void
+                    : Deferred.succeed(deferred, false).pipe(Effect.ignore),
+                ),
+              ),
+            ),
+          );
+        }),
+      );
+    });
+  };
+
+  const isLocallySignedOff = (
+    project: SupportedProject,
+    viewer: string,
+    number: number,
+    headSha: string,
+    stored: PullRequestLocalSignOffs.PullRequestLocalSignOffRecord | null | undefined,
+  ): Effect.Effect<boolean> => {
+    if (stored === null || stored === undefined) return Effect.succeed(false);
+    if (stored.headSha === headSha) return Effect.succeed(true);
+    return reconcileRebasedSignOff(project, viewer, number, headSha, stored);
+  };
+
+  const withLocalSignOff = <
+    T extends {
+      readonly state: PullRequestState;
+      readonly number: number;
+      readonly headSha?: string | undefined;
+      readonly viewer?: string | undefined;
+      readonly viewerSignedOff?: boolean | undefined;
+    },
+  >(
+    input: PullRequestRef,
+    value: T,
+  ): Effect.Effect<T> => {
+    const clear = (): T => {
+      if (value.viewerSignedOff !== true) return value;
+      const { viewerSignedOff: _cleared, ...rest } = value;
+      return rest as T;
+    };
+    const headSha = value.headSha;
+    if (value.state !== "open" || headSha === undefined) {
+      return Effect.succeed(clear());
+    }
+    return requireProject(input).pipe(
+      Effect.flatMap((project) =>
+        (value.viewer !== undefined ? Effect.succeed(value.viewer) : viewerOf(project)).pipe(
+          Effect.flatMap((viewer) => {
+            const normalizedViewer = viewer?.trim().toLowerCase();
+            if (!normalizedViewer) return Effect.succeed(false);
+            return localSignOffsStore
+              .get({
+                provider: project.api.kind,
+                host: project.host,
+                repository: project.remote,
+                number: value.number,
+                viewer: normalizedViewer,
+              })
+              .pipe(
+                Effect.flatMap((stored) =>
+                  isLocallySignedOff(project, normalizedViewer, value.number, headSha, stored),
+                ),
+              );
+          }),
+        ),
+      ),
+      Effect.map((signedOff) =>
+        signedOff
+          ? value.viewerSignedOff === true
+            ? value
+            : { ...value, viewerSignedOff: true }
+          : clear(),
+      ),
+      Effect.orElseSucceed(clear),
+    );
+  };
+
   const summary: PullRequestService["Service"]["summary"] = (input, options) => {
     const key = refCacheKey(input);
     const read =
@@ -4041,16 +4283,20 @@ const make = Effect.gen(function* () {
         ? summaryUncached(input)
         : persistedRead(input, "summary", summaryCodec, summaryUncached(input));
     const held = lastGoodSummary.peek(key);
-    return options?.bypassCache !== true &&
+    const resolved =
+      options?.bypassCache !== true &&
       held !== undefined &&
       input.allowStale !== false &&
       (options?.recoverTransientFailure !== false || held.state === "merged")
-      ? Effect.succeed(held)
-      : read.pipe(
-          Effect.tap((value) =>
-            shouldReplaceHeldSummary(key, value) ? lastGoodSummary.record(key, value) : Effect.void,
-          ),
-        );
+        ? Effect.succeed(held)
+        : read.pipe(
+            Effect.tap((value) =>
+              shouldReplaceHeldSummary(key, value)
+                ? lastGoodSummary.record(key, value)
+                : Effect.void,
+            ),
+          );
+    return resolved.pipe(Effect.flatMap((value) => withLocalSignOff(input, value)));
   };
 
   const batchesReads: PullRequestService["Service"]["batchesReads"] = Effect.fn(
@@ -4073,15 +4319,96 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
-  const stack: PullRequestService["Service"]["stack"] = (input, options) =>
-    options?.bypassCache === true
-      ? stackUncached(input, options)
-      : persistedRead(
-          input,
-          `stack:${options?.includeDetails !== false}`,
-          stackCodec,
-          stackUncached(input, options),
-        );
+  const withStackLocalSignOff = (
+    input: PullRequestRef,
+    value: PullRequestStack | null,
+  ): Effect.Effect<PullRequestStack | null> => {
+    if (value === null) return Effect.succeed(null);
+    const apply = (signedOff: ReadonlySet<number>): PullRequestStack => {
+      let changed = false;
+      const layers = value.layers.map((layer) => {
+        const isSignedOff =
+          layer.state === "open" && layer.headSha !== undefined && signedOff.has(layer.number);
+        if (isSignedOff === (layer.viewerSignedOff === true)) return layer;
+        changed = true;
+        if (isSignedOff) return { ...layer, viewerSignedOff: true };
+        const { viewerSignedOff: _cleared, ...rest } = layer;
+        return rest;
+      });
+      return changed ? { ...value, layers } : value;
+    };
+    const empty = new Set<number>();
+    if (!value.layers.some((layer) => layer.state === "open" && layer.headSha !== undefined)) {
+      return Effect.succeed(apply(empty));
+    }
+    return requireProject(input).pipe(
+      Effect.flatMap((project) =>
+        viewerOf(project).pipe(
+          Effect.flatMap((viewer) => {
+            const normalizedViewer = viewer?.trim().toLowerCase();
+            if (!normalizedViewer) return Effect.succeed(empty);
+            return localSignOffsStore
+              .listByProviderHost({
+                provider: project.api.kind,
+                host: project.host,
+                viewer: normalizedViewer,
+              })
+              .pipe(
+                Effect.flatMap((rows) => {
+                  const byNumber = new Map<
+                    number,
+                    PullRequestLocalSignOffs.PullRequestLocalSignOffRecord
+                  >();
+                  for (const row of rows) {
+                    if (row.repository === project.remote) {
+                      byNumber.set(row.number, {
+                        headSha: row.headSha,
+                        patchHash: row.patchHash,
+                      });
+                    }
+                  }
+                  if (byNumber.size === 0) return Effect.succeed(empty);
+                  const signedOff = new Set<number>();
+                  return Effect.forEach(
+                    value.layers,
+                    (layer) => {
+                      if (layer.state !== "open" || layer.headSha === undefined) return Effect.void;
+                      return isLocallySignedOff(
+                        project,
+                        normalizedViewer,
+                        layer.number,
+                        layer.headSha,
+                        byNumber.get(layer.number),
+                      ).pipe(
+                        Effect.tap((matched) =>
+                          matched ? Effect.sync(() => signedOff.add(layer.number)) : Effect.void,
+                        ),
+                      );
+                    },
+                    { concurrency: 4, discard: true },
+                  ).pipe(Effect.as(signedOff));
+                }),
+              );
+          }),
+        ),
+      ),
+      Effect.map(apply),
+      Effect.orElseSucceed(() => apply(empty)),
+    );
+  };
+
+  const stack: PullRequestService["Service"]["stack"] = (input, options) => {
+    const read =
+      options?.bypassCache === true
+        ? stackUncached(input, options)
+        : persistedRead(
+            input,
+            `stack:${options?.includeDetails !== false}`,
+            stackCodec,
+            stackUncached(input, options),
+          );
+    return read.pipe(Effect.flatMap((value) => withStackLocalSignOff(input, value)));
+  };
 
   const listCache = yield* Cache.makeWith(
     (key: string) => {
@@ -4132,10 +4459,86 @@ const make = Effect.gen(function* () {
       timeToLive: (exit, key) =>
         Exit.isSuccess(exit) &&
         !(refillFailed in exit.value) &&
-        (exit.value.errors.length === 0 ||
+        (exit.value.result.errors.length === 0 ||
           (JSON.parse(key) as ReadonlyArray<unknown>).at(-1) === null)
           ? LIST_CACHE_TTL
           : Duration.zero,
+    },
+  );
+  const overlayListLocalSignOffs = Effect.fn("PullRequestService.overlayListLocalSignOffs")(
+    function* (cached: CachedListResult): Effect.fn.Return<PullRequestListOutput> {
+      if (cached.signOffHeads.size === 0) return cached.result;
+      const scopes = new Map<
+        string,
+        {
+          readonly provider: SourceControlProviderKind;
+          readonly host: string;
+          readonly viewer: string;
+        }
+      >();
+      for (const info of cached.signOffHeads.values()) {
+        const scopeKey = `${info.provider}\0${info.host}\0${info.viewer}`;
+        if (!scopes.has(scopeKey)) {
+          scopes.set(scopeKey, { provider: info.provider, host: info.host, viewer: info.viewer });
+        }
+      }
+      if (scopes.size === 0) return cached.result;
+      const stored = new Map<string, PullRequestLocalSignOffs.PullRequestLocalSignOffRecord>();
+      yield* Effect.forEach(
+        scopes.values(),
+        (scope) =>
+          localSignOffsStore.listByProviderHost(scope).pipe(
+            Effect.tap((rows) =>
+              Effect.sync(() => {
+                for (const row of rows) {
+                  stored.set(
+                    `${scope.provider}\0${scope.host}\0${scope.viewer}\0${row.repository}\0${row.number}`,
+                    { headSha: row.headSha, patchHash: row.patchHash },
+                  );
+                }
+              }),
+            ),
+            Effect.ignore,
+          ),
+        { concurrency: 4, discard: true },
+      );
+      if (stored.size === 0) return cached.result;
+      let changed = false;
+      const entries = yield* Effect.forEach(
+        cached.result.entries,
+        (entry) => {
+          if (entry.state !== "open") return Effect.succeed(entry);
+          const info = cached.signOffHeads.get(listEntrySignOffKey(entry));
+          if (info === undefined) return Effect.succeed(entry);
+          const record = stored.get(
+            `${info.provider}\0${info.host}\0${info.viewer}\0${info.repository}\0${info.number}`,
+          );
+          if (record === undefined) return Effect.succeed(entry);
+          if (record.headSha === info.headSha) {
+            changed = true;
+            return Effect.succeed({ ...entry, viewerSignedOff: true });
+          }
+          if (record.patchHash === null) return Effect.succeed(entry);
+          return requireProject({
+            projectId: entry.projectId,
+            ...(entry.host === undefined ? {} : { host: entry.host }),
+            repository: entry.repository,
+            number: entry.number,
+          }).pipe(
+            Effect.flatMap((project) =>
+              reconcileRebasedSignOff(project, info.viewer, entry.number, info.headSha, record),
+            ),
+            Effect.orElseSucceed(() => false),
+            Effect.map((matched) => {
+              if (!matched) return entry;
+              changed = true;
+              return { ...entry, viewerSignedOff: true };
+            }),
+          );
+        },
+        { concurrency: 4 },
+      );
+      return changed ? { ...cached.result, entries } : cached.result;
     },
   );
   const list: PullRequestService["Service"]["list"] = (input) => {
@@ -4171,6 +4574,7 @@ const make = Effect.gen(function* () {
         (cause) => Cause.hasInterruptsOnly(cause),
         (_cause) => Cache.get(listCache, key),
       ),
+      Effect.flatMap(overlayListLocalSignOffs),
     );
   };
 
@@ -4346,6 +4750,7 @@ const make = Effect.gen(function* () {
     ...(detail.rebaseRequired === undefined ? {} : { rebaseRequired: detail.rebaseRequired }),
     headBranch: detail.headBranch,
     baseBranch: detail.baseBranch,
+    ...(detail.headSha === undefined ? {} : { headSha: detail.headSha }),
     closedAt: detail.closedAt,
     mergedAt: detail.mergedAt,
     updatedAt: detail.updatedAt,
@@ -4437,9 +4842,11 @@ const make = Effect.gen(function* () {
         );
       }),
     );
-    return input.allowStale === false
-      ? read.pipe(Effect.tap((value) => lastGoodDetail.record(key, value)))
-      : lastGoodDetail.serveHeld(key, read);
+    const resolved =
+      input.allowStale === false
+        ? read.pipe(Effect.tap((value) => lastGoodDetail.record(key, value)))
+        : lastGoodDetail.serveHeld(key, read);
+    return resolved.pipe(Effect.flatMap((value) => withLocalSignOff(input, value)));
   };
 
   const makeActivityCache = (mode?: "conversation") =>
@@ -4527,6 +4934,7 @@ const make = Effect.gen(function* () {
           onSome: (detail) => Effect.succeed(previewFields(detail)),
         }),
       ),
+      Effect.flatMap((value) => withLocalSignOff(input, value)),
     );
   };
   const activity: PullRequestService["Service"]["activity"] = (input, mode) => {
@@ -5473,6 +5881,121 @@ const make = Effect.gen(function* () {
 
   const writeToThread = invalidatedByMutation(respondToThread);
 
+  const readCurrentHeadSha = (
+    project: SupportedProject,
+    number: number,
+  ): Effect.Effect<string | null, PullRequestProviderError> => {
+    const providerInput = {
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      number,
+    };
+    const normalizeHeadSha = (value: { readonly headSha?: string | null | undefined }) => {
+      const headSha = value.headSha?.trim();
+      return headSha ? headSha : null;
+    };
+    const forget =
+      project.api.forgetChangeRequestReads?.({
+        repository: project.repository,
+        number,
+      }) ?? Effect.void;
+    return forget.pipe(
+      Effect.andThen(
+        project.api.getChangeRequestPreview === undefined
+          ? project.api.getChangeRequest(providerInput).pipe(Effect.map(normalizeHeadSha))
+          : project.api.getChangeRequestPreview(providerInput).pipe(
+              Effect.map(normalizeHeadSha),
+              Effect.filterOrElse(
+                (headSha): headSha is string => headSha !== null,
+                () =>
+                  project.api.getChangeRequest(providerInput).pipe(Effect.map(normalizeHeadSha)),
+              ),
+            ),
+      ),
+    );
+  };
+
+  const setLocalSignOff: PullRequestService["Service"]["setLocalSignOff"] = Effect.fn(
+    "PullRequestService.setLocalSignOff",
+  )(function* (input) {
+    const { project, ref } = yield* resolveCanonicalRef(input);
+    const viewer = yield* requiredViewerOf(project, "setLocalSignOff");
+    const normalizedViewer = viewer?.trim().toLowerCase();
+    if (!normalizedViewer) {
+      return yield* new PullRequestOperationError({
+        operation: "setLocalSignOff",
+        detail: "Sign in to this host before signing off on a pull request.",
+      });
+    }
+    let patchHash: string | null = null;
+    if (input.headSha !== null) {
+      const staleHeadError = () =>
+        new PullRequestOperationError({
+          operation: "setLocalSignOff",
+          detail:
+            "This pull request received new commits before your sign-off could be saved. Review the latest changes and sign off again.",
+        });
+      const currentHeadSha = yield* readCurrentHeadSha(project, ref.number).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (currentHeadSha !== null && currentHeadSha !== input.headSha) {
+        return yield* staleHeadError();
+      }
+      if (currentHeadSha === input.headSha) {
+        const computedPatchHash = yield* readNormalizedPatchHash(project, ref.number).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (computedPatchHash !== null) {
+          const postDiffHeadSha = yield* readCurrentHeadSha(project, ref.number).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (postDiffHeadSha !== null && postDiffHeadSha !== input.headSha) {
+            return yield* staleHeadError();
+          }
+          if (postDiffHeadSha === input.headSha) {
+            patchHash = computedPatchHash;
+          }
+        }
+      }
+    }
+    yield* localSignOffsStore
+      .set({
+        provider: project.api.kind,
+        host: project.host,
+        repository: project.remote,
+        number: ref.number,
+        viewer: normalizedViewer,
+        headSha: input.headSha,
+        patchHash,
+        signedOffAt: DateTime.formatIso(yield* DateTime.now),
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new PullRequestOperationError({
+              operation: "setLocalSignOff",
+              detail: "This environment could not save your local sign-off.",
+              cause,
+            }),
+        ),
+      );
+    // Notify readers without dropping host caches; overlays read SQLite directly.
+    yield* emitRefresh(
+      {
+        projectId: ref.projectId,
+        repositories: [{ host: project.host, repository: project.repository }],
+        reference: refreshReference(ref),
+      },
+      "mutation",
+    );
+    yield* PubSub.publish(stateChanges, {
+      host: project.host,
+      repository: project.repository,
+      number: ref.number,
+    });
+  });
+
   return PullRequestService.of({
     withSharedProjectReads,
     routing,
@@ -5534,6 +6057,7 @@ const make = Effect.gen(function* () {
     diffFileContents,
     filesViewed: credentialCached(filesViewed),
     setFilesViewed,
+    setLocalSignOff,
     changeBreakdown: credentialCached((input) =>
       Cache.get(changeBreakdownCache, refCacheKey(input)),
     ),

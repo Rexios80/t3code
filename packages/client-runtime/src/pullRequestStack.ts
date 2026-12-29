@@ -79,7 +79,15 @@ export function savedPullRequestStack(
         number: layer.number,
         headBranch: layer.headBranch,
         state: layer.state,
-        ...(snapshot ? { title: snapshot.title, isDraft: snapshot.isDraft } : {}),
+        ...(snapshot
+          ? {
+              title: snapshot.title,
+              isDraft: snapshot.isDraft,
+              ...(snapshot.state === "open" && snapshot.viewerSignedOff === true
+                ? { viewerSignedOff: true }
+                : {}),
+            }
+          : {}),
       };
     }),
   };

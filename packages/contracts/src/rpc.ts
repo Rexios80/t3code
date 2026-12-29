@@ -294,6 +294,7 @@ import {
   PullRequestLabelCandidateList,
   PullRequestLabelChangeInput,
   PullRequestSetFilesViewedInput,
+  PullRequestSetLocalSignOffInput,
   PullRequestSubmitReviewInput,
   PullRequestThreadCommentsInput,
   PullRequestThreadCommentsResult,
@@ -765,6 +766,7 @@ export const WS_METHODS = {
   pullRequestsFilesViewed: "pullRequests.filesViewed",
   pullRequestsChangeBreakdown: "pullRequests.changeBreakdown",
   pullRequestsSetFilesViewed: "pullRequests.setFilesViewed",
+  pullRequestsSetLocalSignOff: "pullRequests.setLocalSignOff",
   pullRequestsRunAction: "pullRequests.runAction",
   pullRequestsUpdate: "pullRequests.update",
   pullRequestsComment: "pullRequests.comment",
@@ -1538,6 +1540,12 @@ const WsPullRequestsChangeBreakdownRpc = Rpc.make(WS_METHODS.pullRequestsChangeB
 
 const WsPullRequestsSetFilesViewedRpc = Rpc.make(WS_METHODS.pullRequestsSetFilesViewed, {
   payload: PullRequestSetFilesViewedInput,
+  success: Schema.Void,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsSetLocalSignOffRpc = Rpc.make(WS_METHODS.pullRequestsSetLocalSignOff, {
+  payload: PullRequestSetLocalSignOffInput,
   success: Schema.Void,
   error: PullRequestRpcError,
 });
@@ -2960,6 +2968,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPullRequestsFilesViewedRpc,
   WsPullRequestsChangeBreakdownRpc,
   WsPullRequestsSetFilesViewedRpc,
+  WsPullRequestsSetLocalSignOffRpc,
   WsPullRequestsRunActionRpc,
   WsPullRequestsUpdateRpc,
   WsPullRequestsCommentRpc,

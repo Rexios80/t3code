@@ -99,6 +99,7 @@ export interface ProviderChangeRequest {
   readonly url: string;
   readonly author: PullRequestActor | null;
   readonly headBranch: string;
+  readonly headSha?: string | null | undefined;
   readonly headRepositoryNameWithOwner?: string | null;
   readonly baseBranch: string;
   readonly state: PullRequestState;
@@ -140,7 +141,7 @@ export interface ProviderChangeRequestSummary {
   readonly rebaseRequired?: boolean | undefined;
   /** Null means no stack; absent means not requested. */
   readonly stack?: PullRequestStackMembership | null | undefined;
-  readonly headSha?: string | undefined;
+  readonly headSha?: string | null | undefined;
   /** Absent means the read did not report auto-merge state, not that it is off. */
   readonly autoMergeEnabled?: boolean | undefined;
   readonly autoMergeMethod?: PullRequestMergeMethod | undefined;
@@ -280,7 +281,7 @@ export interface ProviderChangeRequestStat {
 
 export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly maintainerCanModify?: boolean;
-  readonly headSha?: string | null;
+  readonly headSha?: string | null | undefined;
   readonly body: string;
   readonly changedFiles: number;
   readonly mergedAt: string | null;
@@ -529,7 +530,9 @@ export interface PullRequestProviderApi {
   readonly getChangeRequestPreview?: (
     input: ProviderRepositoryRef & { readonly number: number },
   ) => Effect.Effect<
-    Omit<PullRequestPreview, "projectId" | "repository">,
+    Omit<PullRequestPreview, "projectId" | "repository" | "headSha"> & {
+      readonly headSha?: string | null | undefined;
+    },
     PullRequestProviderError
   >;
 

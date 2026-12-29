@@ -128,6 +128,7 @@ import {
   PullRequestApproveWorkflowsButton,
   PullRequestCheckoutMenu,
   PullRequestApproveAction,
+  PullRequestLocalSignOffAction,
   PullRequestPrimaryAction,
   PullRequestResolveConflictsButton,
 } from "./PullRequestDetailActions";
@@ -1777,6 +1778,16 @@ export function PullRequestDetailPanel({
         })
       : null;
   const approvalAdvisory = detail?.viewerPermissions.approvalAdvisory === true;
+  const supportsLocalSignOff =
+    environmentConfigs.get(environmentId)?.environment.capabilities.pullRequestLocalSignOff ===
+    true;
+  const showsLocalSignOff =
+    supportsLocalSignOff &&
+    detail !== null &&
+    detail.state === "open" &&
+    shownHeadSha !== undefined &&
+    detail.viewer !== undefined &&
+    detail.author?.login.toLowerCase() === detail.viewer.toLowerCase();
 
   const checkoutControl =
     context === "page" ? (
@@ -1931,6 +1942,15 @@ export function PullRequestDetailPanel({
                   approvalAdvisory={approvalAdvisory}
                   onFinishReview={() => setOpenReviewRequest((count) => count + 1)}
                   onApproved={refreshDetail}
+                />
+              ) : null}
+              {showsLocalSignOff && shownHeadSha !== undefined ? (
+                <PullRequestLocalSignOffAction
+                  key={`${pullRequestKey}:sign-off`}
+                  environmentId={environmentId}
+                  reference={reference}
+                  headSha={shownHeadSha}
+                  signedOff={detail.viewerSignedOff === true}
                 />
               ) : null}
               <PullRequestPrimaryAction

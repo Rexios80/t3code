@@ -8140,5 +8140,11 @@
   "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"],
   "74dc3956b380d314": "Av",
   "a5cced4559d9c58a": "Installera färdiga T3 Code-uppdateringar automatiskt när alla trådar varit inaktiva så här länge.",
-  "2b295c68a27f4d02": "Installera uppdateringar automatiskt vid inaktivitet"
+  "2b295c68a27f4d02": "Installera uppdateringar automatiskt vid inaktivitet",
+  "80f5c6f843239ac9": "Kunde inte ta bort godkännandet",
+  "0f3c9e4e57651f6c": "Kunde inte spara godkännandet",
+  "8061c7eecb203b1c": "Godkänd lokalt",
+  "c71115d766a71e97": "Godkänn lokalt",
+  "1208e90b1e9790a1": "Tryck för att rensa",
+  "6ddc4f4aca29e6a2": "Återställs vid nya commits"
 }

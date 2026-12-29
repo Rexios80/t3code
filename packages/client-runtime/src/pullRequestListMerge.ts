@@ -108,6 +108,8 @@ export function mergePullRequestLists(
         (held.environmentId === environmentId && entry.updatedAt > held.updatedAt)
       ) {
         entries.set(entry.url, { ...entry, environmentId });
+      } else if (held.viewerSignedOff !== true && entry.viewerSignedOff === true) {
+        entries.set(entry.url, { ...held, viewerSignedOff: true });
       }
     }
     errors.push(...answer.errors.map((error) => ({ ...error, environmentId })));

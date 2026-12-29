@@ -435,6 +435,7 @@ export function pullRequestListRowsAreEqual(
       previous.checksState === next.checksState &&
       previous.reviewDecision === next.reviewDecision &&
       previous.viewerReviewRequested === next.viewerReviewRequested &&
+      (previous.viewerSignedOff === true) === (next.viewerSignedOff === true) &&
       previous.author?.login === next.author?.login &&
       previous.author?.avatarUrl === next.author?.avatarUrl &&
       previous.stack?.position === next.stack?.position &&

@@ -8344,5 +8344,11 @@
   "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"],
   "74dc3956b380d314": "Desativado",
   "a5cced4559d9c58a": "Instala automaticamente atualizações prontas do T3 Code depois que todas as threads ficarem ociosas por este tempo.",
-  "2b295c68a27f4d02": "Instalar atualizações automaticamente ao ficar ocioso"
+  "2b295c68a27f4d02": "Instalar atualizações automaticamente ao ficar ocioso",
+  "80f5c6f843239ac9": "Não foi possível remover a aprovação local",
+  "0f3c9e4e57651f6c": "Não foi possível salvar a aprovação local",
+  "8061c7eecb203b1c": "Aprovado localmente",
+  "c71115d766a71e97": "Aprovar localmente",
+  "1208e90b1e9790a1": "Toque para remover",
+  "6ddc4f4aca29e6a2": "Redefine em novos commits"
 }

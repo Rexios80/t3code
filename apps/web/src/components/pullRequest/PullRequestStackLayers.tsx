@@ -1,5 +1,6 @@
 import type { PullRequestRef, PullRequestStack } from "@t3tools/contracts/pullRequest";
 import { CheckIcon } from "lucide-react";
+import { cn } from "~/lib/utils";
 import { MenuItem, MenuGroupLabel } from "../ui/menu";
 import { PullRequestStackLayerContent } from "./PullRequestStackLayerContent";
 
@@ -48,9 +49,10 @@ export function PullRequestStackLayers({
             aria-current={layer.number === reference.number ? "true" : undefined}
           >
             <PullRequestStackLayerContent layer={layer} />
-            {layer.number === reference.number ? (
-              <CheckIcon aria-hidden className="size-3.5" />
-            ) : null}
+            <CheckIcon
+              aria-hidden
+              className={cn("size-3.5 shrink-0", layer.number !== reference.number && "invisible")}
+            />
           </MenuItem>
         );
       })}

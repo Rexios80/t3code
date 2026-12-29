@@ -52,6 +52,9 @@ const RawPullRequestSchema = Schema.Struct({
   labels: Schema.optional(Schema.NullOr(Schema.Array(RawLabelSchema))),
   sourceRefName: GitRefName,
   targetRefName: GitRefName,
+  lastMergeSourceCommit: Schema.optional(
+    Schema.NullOr(Schema.Struct({ commitId: Schema.optional(Schema.NullOr(Schema.String)) })),
+  ),
   creationDate: TrimmedNonEmptyString,
   closedDate: Schema.optional(Schema.NullOr(Schema.String)),
   url: Schema.optional(Schema.NullOr(Schema.String)),
@@ -165,6 +168,7 @@ export interface AzureDevOpsPullRequest {
   readonly url: string;
   readonly author: PullRequestActor | null;
   readonly headBranch: string;
+  readonly headSha?: string;
   readonly baseBranch: string;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
@@ -267,6 +271,7 @@ function toPullRequest(raw: typeof RawPullRequestSchema.Type): AzureDevOpsPullRe
   );
   const headBranch = normalizeRefName(raw.sourceRefName) || null;
   const baseBranch = normalizeRefName(raw.targetRefName) || null;
+  const headSha = trimmed(raw.lastMergeSourceCommit?.commitId);
   if (url === null || headBranch === null || baseBranch === null) return null;
   return {
     number: raw.pullRequestId,
@@ -274,6 +279,7 @@ function toPullRequest(raw: typeof RawPullRequestSchema.Type): AzureDevOpsPullRe
     url,
     author: toActor(raw.createdBy),
     headBranch,
+    ...(headSha === null ? {} : { headSha }),
     baseBranch,
     state: toState(raw),
     isDraft: raw.isDraft ?? false,

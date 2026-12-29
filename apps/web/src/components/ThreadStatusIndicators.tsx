@@ -93,7 +93,10 @@ import {
   PullRequestGlyph,
   type PullRequestGlyphIcon,
 } from "./pullRequest/pullRequestIcons";
-import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
+import {
+  PullRequestLocalSignOffGlyph,
+  resolvePullRequestState,
+} from "./pullRequest/pullRequestPresentation";
 import { ThreadDetailsIssueRows } from "./chat/ThreadDetailsIssueRows";
 import { IssueGlyph, issueStatePresentation } from "./issue/issuePresentation";
 import { useSidebarLinkedIssueState } from "../state/issues";
@@ -938,12 +941,22 @@ function LinkedPullRequestMiniListItem({
   onOpenPullRequest: ((event: MouseEvent<HTMLAnchorElement>, url: string) => void) | undefined;
 }) {
   const m = useMessages();
-  const pr = useLinkedPullRequestStatus(environmentId, projectId, line.link)?.pr ?? null;
+  const summary = useLinkedThreadPullRequestSummary(environmentId, projectId, line.link);
+  const pr =
+    summary === null
+      ? (linkedPullRequestSnapshotStatus(line.link)?.pr ?? null)
+      : summaryStatus(summary).pr;
+  const signedOff =
+    pr?.state === "open" &&
+    (summary !== null
+      ? summary.viewerSignedOff === true
+      : line.link.snapshot?.viewerSignedOff === true);
   return (
     <ThreadPullRequestMiniListItem
       number={line.link.number}
       url={line.link.url}
       title={pr?.title ?? line.link.repository}
+      signedOff={signedOff}
       presentation={
         pr === null
           ? null
@@ -958,12 +971,14 @@ function ThreadPullRequestMiniListItem({
   number,
   url,
   title,
+  signedOff = false,
   presentation,
   onOpenPullRequest,
 }: {
   number: number;
   url: string;
   title: string;
+  signedOff?: boolean;
   presentation: Pick<ThreadPullRequestBadgePresentation, "Icon" | "toneClassName"> | null;
   onOpenPullRequest?: ((event: MouseEvent<HTMLAnchorElement>, url: string) => void) | undefined;
 }) {
@@ -978,6 +993,11 @@ function ThreadPullRequestMiniListItem({
       <span className="min-w-0 truncate text-foreground/75" dir={textDirection(title)}>
         {title}
       </span>
+      {signedOff ? (
+        <span className="ml-auto inline-flex shrink-0">
+          <PullRequestLocalSignOffGlyph className="size-3" />
+        </span>
+      ) : null}
     </>
   );
   return (

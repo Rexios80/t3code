@@ -567,6 +567,7 @@ query PullRequestPreview($owner: String!, $name: String!, $number: Int!) {
       url
       state
       isDraft
+      headRefOid
       createdAt
       author {
         login

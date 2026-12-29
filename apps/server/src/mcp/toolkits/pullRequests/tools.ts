@@ -647,6 +647,9 @@ export const ReadPullRequestResult = Schema.Struct({
   mergeability: PullRequestMergeability,
   behindBy: Schema.NullOr(Schema.Int),
   autoMergeEnabled: Schema.NullOr(Schema.Boolean),
+  viewerSignedOff: Schema.optional(Schema.Literal(true)).annotate({
+    description: "Local T3 Code sign-off matching headSha; resets on new commits.",
+  }),
   checks: Schema.Struct({
     passed: Schema.Int,
     skipped: Schema.optional(Schema.Int),
@@ -760,6 +763,9 @@ export const ListPullRequestsResult = Schema.Struct({
       state: PullRequestState,
       isDraft: Schema.Boolean,
       reviewDecision: Schema.NullOr(PullRequestReviewDecision),
+      viewerSignedOff: Schema.optional(Schema.Literal(true)).annotate({
+        description: "Local T3 Code sign-off matching the current head commit.",
+      }),
       checksState: Schema.NullOr(PullRequestChecksState),
       updatedAt: Schema.String,
     }),

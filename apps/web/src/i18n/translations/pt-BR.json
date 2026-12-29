@@ -13217,5 +13217,12 @@
   "52017fa8bdbb332d": "Visualizar Markdown",
   "0154dd4c0790dc7a": "Não foi possível carregar a visualização do Markdown.",
   "7961664bb9c94004": "Mostrando a versão anterior do arquivo excluído.",
-  "9212372dca975209": "Carregando visualização..."
+  "9212372dca975209": "Carregando visualização...",
+  "80f5c6f843239ac9": "Não foi possível remover a aprovação local",
+  "0f3c9e4e57651f6c": "Não foi possível salvar a aprovação local",
+  "488294d50fe5cdab": "Aprovado",
+  "de0a0f7125d0005d": "Aprovar",
+  "540c4e1590706994": "Aprovado localmente no T3 Code. Clique para remover.",
+  "60ce730c0c606665": "Aprovar localmente no T3 Code. Redefine se novos commits forem enviados.",
+  "8061c7eecb203b1c": "Aprovado localmente"
 }

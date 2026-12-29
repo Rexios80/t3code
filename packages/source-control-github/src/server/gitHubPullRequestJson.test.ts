@@ -60,6 +60,7 @@ const row = (fields: Record<string, unknown>) => ({
   url: "https://github.com/pingdotgg/t3code/pull/1",
   author: null,
   headRefName: "feat/page",
+  headRefOid: "",
   baseRefName: "main",
   state: "OPEN",
   isDraft: false,

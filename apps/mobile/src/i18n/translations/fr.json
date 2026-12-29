@@ -8400,5 +8400,11 @@
   "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"],
   "74dc3956b380d314": "Désactivé",
   "a5cced4559d9c58a": "Installe automatiquement les mises à jour prêtes de T3 Code lorsque tous les fils sont inactifs depuis cette durée.",
-  "2b295c68a27f4d02": "Installer automatiquement les mises à jour en cas d’inactivité"
+  "2b295c68a27f4d02": "Installer automatiquement les mises à jour en cas d’inactivité",
+  "80f5c6f843239ac9": "Impossible de retirer la validation",
+  "0f3c9e4e57651f6c": "Impossible d’enregistrer la validation",
+  "8061c7eecb203b1c": "Validé localement",
+  "c71115d766a71e97": "Valider localement",
+  "1208e90b1e9790a1": "Touchez pour retirer",
+  "6ddc4f4aca29e6a2": "Se réinitialise aux nouveaux commits"
 }

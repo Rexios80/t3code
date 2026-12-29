@@ -298,6 +298,7 @@ export const make = Effect.gen(function* () {
           author: pullRequest.author,
           state: pullRequest.state,
           isDraft: pullRequest.isDraft,
+          ...(pullRequest.headSha ? { headSha: pullRequest.headSha } : {}),
           createdAt: pullRequest.createdAt,
         })),
       ),

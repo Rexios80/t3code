@@ -491,6 +491,57 @@ function ReviewersRow(props: {
   );
 }
 
+function LocalSignOffRow(props: { readonly pr: PullRequestDetail }) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { params, permissions } = useOverview();
+  const [pending, setPending] = useState(false);
+  const headSha = props.pr.headSha;
+  const viewer = props.pr.viewer?.toLowerCase();
+  const isAuthor = viewer !== undefined && props.pr.author?.login.toLowerCase() === viewer;
+  if (
+    !permissions.supportsLocalSignOff ||
+    props.pr.state !== "open" ||
+    !isAuthor ||
+    headSha === undefined
+  ) {
+    return null;
+  }
+  const signedOff = props.pr.viewerSignedOff === true;
+  const interactive = permissions.canSetLocalSignOff && !pending;
+  const toggle = async () => {
+    if (!interactive) return;
+    setPending(true);
+    const target = pullRequestTarget(params);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      pullRequests.setLocalSignOff,
+      {
+        ...target,
+        input: { ...target.input, headSha: signedOff ? null : headSha },
+      },
+      { reportFailure: false },
+    );
+    setPending(false);
+    const failure = commandError(result);
+    if (failure !== null) {
+      showAlert(
+        signedOff ? mNow(msg("Could not clear sign-off")) : mNow(msg("Could not save sign-off")),
+        failure,
+      );
+    }
+  };
+  return (
+    <CardRow
+      title={signedOff ? m(msg("Signed off locally")) : m(msg("Sign off locally"))}
+      detail={signedOff ? m(msg("Tap to clear")) : m(msg("Resets on new commits"))}
+      icon="checkmark.shield"
+      {...(signedOff ? { tint: theme.working } : {})}
+      {...(interactive ? { onPress: () => void toggle() } : {})}
+    />
+  );
+}
+
 function BranchRow(props: { readonly pr: PullRequestDetail }) {
   const theme = useTheme();
   const m = useMessages();
@@ -954,7 +1005,11 @@ export function PullRequestStackCard(props: { readonly number: number }) {
                   }
                   detail={`#${layer.number} · ${m(
                     msg`${{ position: index + 1 }} of ${{ total: stack.layers.length }}`,
-                  )}`}
+                  )}${
+                    layer.state === "open" && layer.viewerSignedOff === true
+                      ? ` · ${m(msg("Signed off locally"))}`
+                      : ""
+                  }`}
                   {...(selected
                     ? {}
                     : {
@@ -1000,6 +1055,7 @@ export function PullRequestStatusCard(props: {
       <CardGroup>
         <ChecksRow key="checks" pr={props.pr} />
         <ReviewersRow key="reviewers" pr={props.pr} activity={props.activity} />
+        <LocalSignOffRow key="local-sign-off" pr={props.pr} />
         <BranchRow key="branch" pr={props.pr} />
         <MergeControls key="merge" pr={props.pr} />
       </CardGroup>

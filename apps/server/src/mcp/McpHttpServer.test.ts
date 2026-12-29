@@ -51,6 +51,7 @@ import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReac
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
+import * as PullRequestLocalSignOffs from "../persistence/PullRequestLocalSignOffs.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -125,6 +126,7 @@ const makeLayerPullRequestsSupport = (
   const layerPullRequests = PullRequestService.layer.pipe(
     Layer.provide(PullRequestProviderRegistry.layer),
     Layer.provide(PullRequestFilesViewed.layer),
+    Layer.provide(PullRequestLocalSignOffs.layer),
     Layer.provide(PullRequestReadCache.layer),
     Layer.provide(SourceControlRateLimit.layer),
   );

@@ -8380,5 +8380,11 @@
   "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"],
   "74dc3956b380d314": "Desactivado",
   "a5cced4559d9c58a": "Instala automáticamente las actualizaciones listas de T3 Code cuando todos los hilos lleven este tiempo inactivos.",
-  "2b295c68a27f4d02": "Instalar actualizaciones automáticamente al estar inactivo"
+  "2b295c68a27f4d02": "Instalar actualizaciones automáticamente al estar inactivo",
+  "80f5c6f843239ac9": "No se pudo quitar el visto bueno",
+  "0f3c9e4e57651f6c": "No se pudo guardar el visto bueno",
+  "8061c7eecb203b1c": "Aprobado localmente",
+  "c71115d766a71e97": "Dar visto bueno localmente",
+  "1208e90b1e9790a1": "Toca para quitar",
+  "6ddc4f4aca29e6a2": "Se restablece con nuevos commits"
 }

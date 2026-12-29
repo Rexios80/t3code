@@ -1068,6 +1068,8 @@ export function linkedPullRequestRowDetails(
     checksState: summary?.checksState !== undefined ? summary.checksState : snapshot?.checksState,
     reviewDecision:
       summary?.reviewDecision !== undefined ? summary.reviewDecision : snapshot?.reviewDecision,
+    viewerSignedOff:
+      summary !== null ? summary.viewerSignedOff === true : snapshot?.viewerSignedOff === true,
     author: summary?.author !== undefined ? summary.author : snapshot?.author,
     additions: summary?.additions ?? snapshot?.additions ?? 0,
     deletions: summary?.deletions ?? snapshot?.deletions ?? 0,

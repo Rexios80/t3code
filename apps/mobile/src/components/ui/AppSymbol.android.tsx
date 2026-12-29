@@ -149,6 +149,8 @@ import IconTarget from "@tabler/icons-react-native/IconTarget";
 import IconTerminal2 from "@tabler/icons-react-native/IconTerminal2";
 import IconTextDecrease from "@tabler/icons-react-native/IconTextDecrease";
 import IconTextIncrease from "@tabler/icons-react-native/IconTextIncrease";
+import IconThumbUp from "@tabler/icons-react-native/IconThumbUp";
+import IconThumbUpFilled from "@tabler/icons-react-native/IconThumbUpFilled";
 import IconTool from "@tabler/icons-react-native/IconTool";
 import IconTrash from "@tabler/icons-react-native/IconTrash";
 import IconTypography from "@tabler/icons-react-native/IconTypography";
@@ -330,6 +332,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "questionmark.bubble": IconMessageCircleQuestion,
   "questionmark.circle.fill": IconHelpCircleFilled,
   "checkmark.shield": IconShieldCheck,
+  "hand.thumbsup": IconThumbUp,
+  "hand.thumbsup.fill": IconThumbUpFilled,
   "exclamationmark.shield": IconShieldQuestion,
   "exclamationmark.shield.fill": IconShieldExclamation,
   "bubble.left.and.bubble.right": IconMessage,

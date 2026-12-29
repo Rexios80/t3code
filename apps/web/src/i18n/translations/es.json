@@ -13263,5 +13263,12 @@
   "52017fa8bdbb332d": "Vista previa de Markdown",
   "0154dd4c0790dc7a": "No se pudo cargar la vista previa de Markdown.",
   "7961664bb9c94004": "Mostrando la versión anterior del archivo eliminado.",
-  "9212372dca975209": "Cargando vista previa..."
+  "9212372dca975209": "Cargando vista previa...",
+  "80f5c6f843239ac9": "No se pudo quitar el visto bueno",
+  "0f3c9e4e57651f6c": "No se pudo guardar el visto bueno",
+  "488294d50fe5cdab": "Aprobado",
+  "de0a0f7125d0005d": "Dar visto bueno",
+  "540c4e1590706994": "Aprobado localmente en T3 Code. Haz clic para quitarlo.",
+  "60ce730c0c606665": "Dar visto bueno localmente en T3 Code. Se restablece si se suben nuevos commits.",
+  "8061c7eecb203b1c": "Aprobado localmente"
 }

@@ -2,8 +2,8 @@ import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
 import { type EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { T, useMessages } from "gt-react";
-import { EyeIcon, SearchIcon, type LucideIcon } from "lucide-react";
+import { msg, T, useMessages } from "gt-react";
+import { EyeIcon, SearchIcon, ThumbsUpIcon, type LucideIcon } from "lucide-react";
 import { PullRequestChangeBreakdownStat } from "./PullRequestChangeBreakdownStat";
 import { PullRequestStackPopover } from "./PullRequestStackPopover";
 import {
@@ -35,6 +35,7 @@ import {
   reviewDecisionPresentation,
 } from "./pullRequestPresentation";
 import type { PullRequestGlyphIcon } from "./pullRequestIcons";
+import { Badge } from "../ui/badge";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const LABEL_SLOTS = [
@@ -208,8 +209,8 @@ function PullRequestRowImpl({
   onCloseSweepStart?: (entry: EnvironmentPullRequestEntry, event: PointerEvent) => void;
 }) {
   const m = useMessages();
+  const signedOff = entry.state === "open" && entry.viewerSignedOff === true;
   const { Icon, providerName, terminology } = getSourceControlPresentationForKind(entry.provider);
-  const resolve = useMessages();
   return (
     <div
       ref={statsRef}
@@ -263,8 +264,23 @@ function PullRequestRowImpl({
           }
           title={entry.title}
           signals={
-            entry.visibility === "private" ? (
-              <PullRequestPrivateMark className="size-3 text-muted-foreground" />
+            entry.visibility === "private" || signedOff ? (
+              <>
+                {entry.visibility === "private" ? (
+                  <PullRequestPrivateMark className="size-3 text-muted-foreground" />
+                ) : null}
+                {signedOff ? (
+                  <SharedTooltipTrigger
+                    render={<Badge size="sm" variant="info" />}
+                    label={m(msg("Signed off locally"))}
+                  >
+                    <ThumbsUpIcon aria-hidden />
+                    <span>
+                      {m(msg({ context: "local pull request sign-off state" })`Signed off`)}
+                    </span>
+                  </SharedTooltipTrigger>
+                ) : null}
+              </>
             ) : null
           }
           status={
@@ -343,7 +359,7 @@ function PullRequestRowImpl({
               {entry.labels.length > 0 ? <PullRequestRowLabels labels={entry.labels} /> : null}
             </>
           }
-          metaStatus={pullRequestRowStatus(entry, resolve)}
+          metaStatus={pullRequestRowStatus(entry, m)}
           updatedAt={entry.updatedAt}
           layout="page"
         />

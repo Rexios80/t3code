@@ -18,6 +18,7 @@ import {
   CircleSlashIcon,
   CircleXIcon,
   OctagonXIcon,
+  ThumbsUpIcon,
   UserCheckIcon,
   UserRoundIcon,
   UserRoundXIcon,
@@ -121,6 +122,20 @@ export function PullRequestReviewDecisionGlyph({
     >
       <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
       <span className={labeled ? undefined : "sr-only"}>{m(presentation.label)}</span>
+    </SharedTooltipTrigger>
+  );
+}
+
+export function PullRequestLocalSignOffGlyph({ className }: { className?: string }) {
+  const m = useMessages();
+  const label = m(msg("Signed off locally"));
+  return (
+    <SharedTooltipTrigger
+      render={<span className="inline-flex shrink-0 items-center" />}
+      label={label}
+    >
+      <ThumbsUpIcon aria-hidden className={cn("size-3.5 text-info-foreground", className)} />
+      <span className="sr-only">{label}</span>
     </SharedTooltipTrigger>
   );
 }

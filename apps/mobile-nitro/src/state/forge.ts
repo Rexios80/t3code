@@ -316,6 +316,7 @@ export interface ForgeEnvironment {
   readonly connected: boolean;
   readonly pullRequests: boolean;
   readonly pullRequestChecks: boolean;
+  readonly pullRequestLocalSignOff: boolean;
   readonly issues: boolean;
   readonly issueLinkedThreads: boolean;
 }
@@ -336,6 +337,7 @@ function sameForgeEnvironments(
       left.connected !== right.connected ||
       left.pullRequests !== right.pullRequests ||
       left.pullRequestChecks !== right.pullRequestChecks ||
+      left.pullRequestLocalSignOff !== right.pullRequestLocalSignOff ||
       left.issues !== right.issues ||
       left.issueLinkedThreads !== right.issueLinkedThreads
     ) {
@@ -361,6 +363,7 @@ export const forgeEnvironmentsAtom = Atom.make((get): ReadonlyArray<ForgeEnviron
         connected: presentation.connection.phase === "connected",
         pullRequests: capabilities?.pullRequests === true,
         pullRequestChecks: capabilities?.pullRequestChecks === true,
+        pullRequestLocalSignOff: capabilities?.pullRequestLocalSignOff === true,
         issues: capabilities?.issues === true,
         issueLinkedThreads: capabilities?.issueLinkedThreads === true,
       };

@@ -76,6 +76,7 @@ import {
 } from "./PullRequestListRow";
 import {
   PullRequestDiffStat,
+  PullRequestLocalSignOffGlyph,
   PullRequestReviewDecisionGlyph,
   pullRequestChecksStatePresentation,
 } from "./pullRequestPresentation";
@@ -173,7 +174,7 @@ function LinkRowImpl({
   const status = summary ?? snapshot;
   const isDraft = status?.isDraft ?? snapshot?.isDraft ?? false;
   const open = status === null || status.state === "open";
-  const { checksState, reviewDecision, additions, deletions, author, updatedAt } =
+  const { checksState, reviewDecision, viewerSignedOff, additions, deletions, author, updatedAt } =
     linkedPullRequestRowDetails(summary, snapshot);
   const watching = link.watch !== undefined;
   const linkHost =
@@ -309,6 +310,7 @@ function LinkRowImpl({
                 {reviewDecision ? (
                   <PullRequestReviewDecisionGlyph decision={reviewDecision} />
                 ) : null}
+                {viewerSignedOff ? <PullRequestLocalSignOffGlyph /> : null}
               </>
             ) : null
           }

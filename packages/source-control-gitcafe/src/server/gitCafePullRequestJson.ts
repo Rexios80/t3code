@@ -369,6 +369,7 @@ export function toChangeRequest(
     url: `https://${target.host}/${target.repository}/pulls/${pull.number}`,
     author: toActor(pull.author, target.host),
     headBranch: pull.sourceBranch,
+    ...(pull.headOid ? { headSha: pull.headOid } : {}),
     baseBranch: pull.targetBranch,
     state: pull.state,
     isDraft: pull.draft,

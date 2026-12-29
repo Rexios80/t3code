@@ -2,7 +2,7 @@ import type { PullRequestStack } from "@t3tools/contracts/pullRequest";
 import { useMessages } from "gt-react";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
-import { resolvePullRequestState } from "./pullRequestPresentation";
+import { PullRequestLocalSignOffGlyph, resolvePullRequestState } from "./pullRequestPresentation";
 
 export function PullRequestStackLayerContent({
   layer,
@@ -31,6 +31,9 @@ export function PullRequestStackLayerContent({
           {state.label}
         </span>
       </span>
+      {layer.state === "open" && layer.viewerSignedOff === true ? (
+        <PullRequestLocalSignOffGlyph />
+      ) : null}
     </>
   );
 }

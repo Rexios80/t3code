@@ -128,6 +128,7 @@ interface ListItemFields {
   readonly url: string;
   readonly author?: ActorFields | null | undefined;
   readonly headRefName: string;
+  readonly headRefOid?: string | null | undefined;
   readonly baseRefName: string;
   readonly state?: string | null | undefined;
   readonly isDraft?: boolean | undefined;
@@ -309,10 +310,12 @@ export function toPullRequestPreview(
 ): Omit<PullRequestPreview, "projectId" | "repository"> | null {
   const pullRequest = result.repository?.pullRequest;
   if (pullRequest == null) return null;
+  const { headRefOid, ...rest } = pullRequest;
   return {
-    ...pullRequest,
+    ...rest,
     author: toActor(pullRequest.author),
     state: toState(pullRequest),
+    ...(headRefOid ? { headSha: headRefOid } : {}),
   };
 }
 
@@ -429,6 +432,7 @@ export interface GitHubPullRequestListItem {
   readonly url: string;
   readonly author: PullRequestActor | null;
   readonly headBranch: string;
+  readonly headSha?: string | undefined;
   readonly baseBranch: string;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
@@ -444,7 +448,7 @@ export interface GitHubPullRequestListItem {
   readonly checksState: PullRequestChecksState | null;
 }
 
-export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
+export interface GitHubPullRequestDetail extends Omit<GitHubPullRequestListItem, "headSha"> {
   readonly isCrossRepository?: boolean;
   readonly headRepositoryOwner: string | null;
   readonly headRepositoryNameWithOwner?: string | null;
@@ -930,12 +934,14 @@ function toComments(raw: {
 }
 
 function toListItem(raw: ListItemFields): GitHubPullRequestListItem {
+  const headSha = trimmed(raw.headRefOid);
   return {
     number: raw.number,
     title: raw.title,
     url: raw.url,
     author: toActor(raw.author),
     headBranch: raw.headRefName,
+    ...(headSha === null ? {} : { headSha }),
     baseBranch: raw.baseRefName,
     state: toState(raw),
     isDraft: raw.isDraft ?? false,
@@ -1164,6 +1170,7 @@ export interface GitHubPullRequestSummary {
   readonly title: string;
   readonly url: string;
   readonly headBranch: string;
+  readonly headSha?: string | undefined;
   readonly baseBranch: string;
   readonly state: PullRequestState;
   readonly isDraft: boolean;
@@ -1216,11 +1223,13 @@ export function toPullRequestSummary(
 ): GitHubPullRequestSummary {
   const checksState =
     "commits" in pr ? rollupChecksState(commitRollupStates(pr.commits)) : linkedChecksState(pr);
+  const headSha = trimmed(pr.headRefOid);
   return {
     number: pr.number,
     title: pr.title,
     url: pr.url,
     headBranch: pr.headRefName,
+    ...(headSha === null ? {} : { headSha }),
     baseBranch: pr.baseRefName,
     state: toState(pr),
     isDraft: pr.isDraft,

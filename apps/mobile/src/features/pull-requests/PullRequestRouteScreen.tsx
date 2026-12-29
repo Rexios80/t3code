@@ -154,6 +154,7 @@ import {
   PullRequestStatusMenu,
   PullRequestChecksRow,
   PullRequestBranchRow,
+  PullRequestLocalSignOffRow,
   PullRequestReviewersRow,
 } from "./PullRequestStatusRows";
 import { PullRequestMergeControls } from "./PullRequestMergeControls";
@@ -387,6 +388,7 @@ function PullRequestOverview(props: {
       <PullRequestCardGroup>
         <PullRequestChecksRow pr={pr} params={props.params} />
         <PullRequestReviewersRow pr={pr} params={props.params} />
+        <PullRequestLocalSignOffRow pr={pr} params={props.params} />
         <Animated.View layout={PR_ROW_LAYOUT}>
           <PullRequestBranchRow pr={pr} params={props.params} />
         </Animated.View>

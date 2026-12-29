@@ -8540,5 +8540,11 @@
   "5f645e75e86ad501": ["Running low on battery · ", ["percent"], "%"],
   "74dc3956b380d314": "Aus",
   "a5cced4559d9c58a": "Bereite T3 Code-Updates automatisch installieren, nachdem alle Threads so lange inaktiv waren.",
-  "2b295c68a27f4d02": "Updates bei Inaktivität automatisch installieren"
+  "2b295c68a27f4d02": "Updates bei Inaktivität automatisch installieren",
+  "80f5c6f843239ac9": "Freigabe konnte nicht aufgehoben werden",
+  "0f3c9e4e57651f6c": "Freigabe konnte nicht gespeichert werden",
+  "8061c7eecb203b1c": "Lokal freigegeben",
+  "c71115d766a71e97": "Lokal freigeben",
+  "1208e90b1e9790a1": "Zum Aufheben tippen",
+  "6ddc4f4aca29e6a2": "Wird bei neuen Commits zurückgesetzt"
 }

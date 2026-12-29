@@ -14130,5 +14130,12 @@
   "52017fa8bdbb332d": "Podgląd Markdown",
   "0154dd4c0790dc7a": "Nie udało się wczytać podglądu Markdown.",
   "7961664bb9c94004": "Wyświetlanie poprzedniej wersji usuniętego pliku.",
-  "9212372dca975209": "Wczytywanie podglądu..."
+  "9212372dca975209": "Wczytywanie podglądu...",
+  "80f5c6f843239ac9": "Nie udało się usunąć zatwierdzenia",
+  "0f3c9e4e57651f6c": "Nie udało się zapisać zatwierdzenia",
+  "488294d50fe5cdab": "Zatwierdzono",
+  "de0a0f7125d0005d": "Zatwierdź",
+  "540c4e1590706994": "Zatwierdzono lokalnie w T3 Code. Kliknij, aby usunąć.",
+  "60ce730c0c606665": "Zatwierdź lokalnie w T3 Code. Resetuje się po wypchnięciu nowych commitów.",
+  "8061c7eecb203b1c": "Zatwierdzono lokalnie"
 }

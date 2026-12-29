@@ -277,6 +277,7 @@ function graphqlQuota(remaining: number, resetAt = "2099-08-13T14:00:00Z") {
 
 const rowDefaults = {
   author: null,
+  headRefOid: "",
   state: "OPEN",
   isDraft: false,
   mergeable: "UNKNOWN",

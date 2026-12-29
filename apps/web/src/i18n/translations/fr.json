@@ -13316,5 +13316,12 @@
   "52017fa8bdbb332d": "Aperçu Markdown",
   "0154dd4c0790dc7a": "Impossible de charger l’aperçu Markdown.",
   "7961664bb9c94004": "Affichage de la version précédente du fichier supprimé.",
-  "9212372dca975209": "Chargement de l’aperçu..."
+  "9212372dca975209": "Chargement de l’aperçu...",
+  "80f5c6f843239ac9": "Impossible de retirer la validation",
+  "0f3c9e4e57651f6c": "Impossible d’enregistrer la validation",
+  "488294d50fe5cdab": "Validé",
+  "de0a0f7125d0005d": "Valider",
+  "540c4e1590706994": "Validé localement dans T3 Code. Cliquez pour retirer.",
+  "60ce730c0c606665": "Valider localement dans T3 Code. Se réinitialise si de nouveaux commits sont poussés.",
+  "8061c7eecb203b1c": "Validé localement"
 }

@@ -109,6 +109,7 @@ export function pullRequestListEntryToSummary(entry: PullRequestListEntry): Pull
     author: entry.author,
     ...(entry.reviewDecision === undefined ? {} : { reviewDecision: entry.reviewDecision }),
     ...(entry.checksState === undefined ? {} : { checksState: entry.checksState }),
+    ...(entry.state === "open" && entry.viewerSignedOff === true ? { viewerSignedOff: true } : {}),
     mergeability: entry.mergeability,
   };
 }

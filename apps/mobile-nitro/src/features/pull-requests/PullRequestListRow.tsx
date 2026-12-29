@@ -78,6 +78,7 @@ export const PullRequestListRow = memo(function PullRequestListRow(props: {
   const status = pullRequestStatus(entry);
   const checks = pullRequestListChecks(entry.checksState);
   const review = pullRequestListReview(entry);
+  const signedOff = entry.state === "open" && entry.viewerSignedOff === true;
   const diff = entry.additions > 0 || entry.deletions > 0;
   const isPrivate = entry.visibility === "private";
   return (
@@ -119,7 +120,7 @@ export const PullRequestListRow = memo(function PullRequestListRow(props: {
       title={entry.title}
       labels={entry.labels}
       reserveFooter
-      hasTrailing={Boolean(checks || review || diff)}
+      hasTrailing={Boolean(checks || review || signedOff || diff)}
       trailing={
         <View layout={TRAILING_ROW_LAYOUT}>
           <Icon
@@ -139,6 +140,12 @@ export const PullRequestListRow = memo(function PullRequestListRow(props: {
                   : toneColor(theme, review.tone)
                 : theme.iconMuted
             }
+          />
+          <Icon
+            name={signedOff ? "checkmark.shield" : ""}
+            size={signedOff ? 13 : 0}
+            marginLeft={signedOff ? 6 : 0}
+            color={theme.working}
           />
           <DiffStats additions={entry.additions} deletions={entry.deletions} />
         </View>
