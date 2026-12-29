@@ -66,6 +66,14 @@ export interface KeptApprovalRequest extends T3ApprovalRequest {
   readonly approved?: boolean | undefined;
 }
 
+/** Outcome of a direct in-process approval prompt shown by a provider session. */
+export type T3ApprovalDecision = "accepted" | "declined" | "unconfirmed" | "unavailable";
+
+/** Direct in-process approval handler registered by a provider session whose agent cannot relay MCP elicitations. */
+export type T3ApprovalHandler = (
+  request: T3ApprovalRequest & { readonly threadId: ThreadId },
+) => Effect.Effect<T3ApprovalDecision>;
+
 interface ToolResultState {
   readonly entries: ReadonlyMap<ThreadId, ReadonlyArray<KeptToolResult>>;
   readonly epochs: ReadonlyMap<ThreadId, number>;
@@ -226,6 +234,20 @@ export class McpProviderSessions extends Context.Service<
       threadId: ThreadId,
       id: string,
     ) => Effect.Effect<KeptApprovalRequest | undefined>;
+    // A session whose agent does not relay MCP elicitations registers a handler for its thread to
+    // show T3's approval card directly in the app and wait for the person's answer.
+    readonly registerApprovalHandler: (
+      threadId: ThreadId,
+      handler: T3ApprovalHandler,
+    ) => Effect.Effect<void>;
+    readonly unregisterApprovalHandler: (
+      threadId: ThreadId,
+      handler: T3ApprovalHandler,
+    ) => Effect.Effect<void>;
+    readonly askApproval: (
+      threadId: ThreadId,
+      request: T3ApprovalRequest & { readonly providerSessionId?: string | undefined },
+    ) => Effect.Effect<T3ApprovalDecision | undefined>;
   }
 >()("@t3tools/provider-core/server/McpProviderSessions") {}
 
@@ -387,6 +409,7 @@ const make = Effect.gen(function* () {
     approvalRequests: new Map(),
   });
   const approvalRequestsShownBy = yield* Ref.make<ReadonlySet<ProviderInstanceId>>(new Set());
+  const approvalHandlers = yield* Ref.make<ReadonlyMap<ThreadId, T3ApprovalHandler>>(new Map());
   const toolResultImagesRecoveredBy = yield* Ref.make<ReadonlySet<ProviderInstanceId>>(new Set());
   const withoutThread = <A>(kept: ReadonlyMap<ThreadId, A>, threadId: ThreadId) => {
     const next = new Map(kept);
@@ -708,6 +731,40 @@ const make = Effect.gen(function* () {
       },
     ),
     takeApprovalRequest: Effect.fn("McpProviderSessions.takeApprovalRequest")(takeApprovalRequest),
+    registerApprovalHandler: Effect.fn("McpProviderSessions.registerApprovalHandler")(
+      function (threadId, handler) {
+        return Ref.update(approvalHandlers, (current) => new Map(current).set(threadId, handler));
+      },
+    ),
+    unregisterApprovalHandler: Effect.fn("McpProviderSessions.unregisterApprovalHandler")(
+      function (threadId, handler) {
+        return Ref.update(approvalHandlers, (current) => {
+          if (current.get(threadId) !== handler) return current;
+          const next = new Map(current);
+          next.delete(threadId);
+          return next;
+        });
+      },
+    ),
+    askApproval: Effect.fn("McpProviderSessions.askApproval")(function* (threadId, request) {
+      const handler = (yield* Ref.get(approvalHandlers)).get(threadId);
+      if (handler === undefined) return undefined;
+      if (request.providerSessionId !== undefined) {
+        const activeSession = (yield* Ref.get(store)).sessions.get(threadId);
+        if (
+          activeSession !== undefined &&
+          activeSession.providerSessionId !== request.providerSessionId
+        ) {
+          return "unconfirmed" as const;
+        }
+      }
+      return yield* handler({
+        threadId,
+        message: request.message,
+        pushHooks: request.pushHooks,
+        state: request.state,
+      });
+    }),
   });
 });
 

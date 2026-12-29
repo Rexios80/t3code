@@ -2636,10 +2636,21 @@ type AcpCarryoverSubagents = {
   readonly subagents: ReadonlyArray<ActiveAcpSubagent>;
 };
 
+const ACP_MCP_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "cancel", label: "Cancel" },
+  { decision: "decline", label: "Decline" },
+  { decision: "accept", label: "Approve" },
+];
+
+type DirectApprovalResolution = {
+  readonly decision: ProviderApprovalDecision;
+  readonly source: "user" | "system";
+};
+
 type PendingRuntimeRequest = {
   readonly generation: number;
-  readonly nativeResponseAcknowledgement: Deferred.Deferred<void, EffectAcpErrors.AcpError>;
-  readonly transportRequestId: string;
+  readonly nativeResponseAcknowledgement?: Deferred.Deferred<void, EffectAcpErrors.AcpError>;
+  readonly transportRequestId?: string;
   readonly requestId: RuntimeRequestId;
   readonly runtimeRequest: OrchestrationV2RuntimeRequest;
   readonly node: OrchestrationV2ExecutionNode;
@@ -2648,12 +2659,27 @@ type PendingRuntimeRequest = {
   | {
       readonly type: "approval";
       readonly decision: Deferred.Deferred<ProviderApprovalDecision>;
+      readonly directDecision?: undefined;
+    }
+  | {
+      readonly type: "approval";
+      readonly decision?: undefined;
+      readonly directDecision: Deferred.Deferred<DirectApprovalResolution>;
     }
   | {
       readonly type: "user_input";
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers | null>;
     }
 );
+
+const resolvePendingApproval = (
+  request: Extract<PendingRuntimeRequest, { readonly type: "approval" }>,
+  decision: ProviderApprovalDecision,
+  source: "user" | "system",
+) =>
+  request.directDecision !== undefined
+    ? Deferred.succeed(request.directDecision, { decision, source })
+    : Deferred.succeed(request.decision, decision);
 
 /** Writers update `order` and `messages` in place; readers copy them out. */
 interface SnapshotMessageState {
@@ -2824,6 +2850,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   yield* mcpSessions.recoversToolResultImages(options.instanceId);
+  yield* mcpSessions.showsApprovalRequests(options.instanceId);
   const { flavor, selfInvocation: self } = options;
   const callLauncher = yield* writeAcpMcpCallLauncher(host.paths.stateDir);
   const resolveExecutable = yield* SpawnExecutableResolution;
@@ -9070,7 +9097,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             (request) =>
               Effect.gen(function* () {
                 const cancelled = yield* request.type === "approval"
-                  ? Deferred.succeed(request.decision, "cancel")
+                  ? resolvePendingApproval(request, "cancel", "system")
                   : Deferred.succeed(request.answers, null);
                 if (!cancelled) return;
 
@@ -13620,7 +13647,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               requests,
               (request) =>
                 request.type === "approval"
-                  ? Deferred.succeed(request.decision, "cancel").pipe(Effect.ignore)
+                  ? resolvePendingApproval(request, "cancel", "system").pipe(Effect.ignore)
                   : Deferred.succeed(request.answers, null).pipe(Effect.ignore),
               { discard: true },
             );
@@ -13630,7 +13657,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             });
             yield* Effect.forEach(
               requests,
-              (request) => Deferred.fail(request.nativeResponseAcknowledgement, closingError),
+              (request) =>
+                request.nativeResponseAcknowledgement === undefined
+                  ? Effect.void
+                  : Deferred.fail(request.nativeResponseAcknowledgement, closingError),
               { discard: true },
             );
             const transportHadOutstandingResponses = yield* closeNativeTransport;
@@ -13657,6 +13687,276 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
             }
           }),
+        );
+
+        const awaitDirectApprovalTurn = Effect.fnUntraced(function* (generation: number) {
+          if (
+            !followsAgentWorkState &&
+            !(postSettleContinuationEnabled && flavor.wakeOnDetachedRequest)
+          ) {
+            return true;
+          }
+          while (true) {
+            const waiting = yield* runRuntimeCallbackAtGeneration(
+              generation,
+              Effect.gen(function* () {
+                if (yield* Ref.get(stoppedRunQuarantine)) return false;
+                const currentTurn = yield* Ref.get(activeTurn);
+                if (currentTurn !== null) {
+                  if (currentTurn.interrupted) return false;
+                  if (!currentTurn.finalized) return null;
+                }
+                const sessionId = yield* Ref.get(activeSessionId);
+                if (sessionId !== null) yield* offerContinuationRun(sessionId);
+                return turnAttached;
+              }),
+            );
+            if (Option.isNone(waiting) || waiting.value === false) return false;
+            if (waiting.value === null) return true;
+            if (!(yield* Deferred.await(waiting.value))) return false;
+          }
+        });
+
+        const askDirectApproval: McpProviderSessions.T3ApprovalHandler = Effect.fn(
+          "AcpAdapter.askDirectApproval",
+        )(function* (request) {
+          const generation = yield* Ref.get(runtimeCallbackGeneration);
+          const holdToken =
+            followsAgentWorkState ||
+            (postSettleContinuationEnabled && flavor.wakeOnDetachedRequest);
+          return yield* Effect.acquireUseRelease(
+            holdToken
+              ? runRuntimeCallbackAtGeneration(
+                  generation,
+                  Effect.sync(() => {
+                    const token = {};
+                    agentRequests.add(token);
+                    return token;
+                  }),
+                )
+              : Effect.succeedSome<object | undefined>(undefined),
+            (token) =>
+              Effect.gen(function* () {
+                if (Option.isNone(token)) return "unconfirmed" as const;
+                if (!(yield* awaitDirectApprovalTurn(generation))) return "unconfirmed" as const;
+                const admitted = yield* runRuntimeCallbackAtGeneration(
+                  generation,
+                  Effect.gen(function* () {
+                    const context = yield* Ref.get(activeTurn);
+                    if (
+                      context === null ||
+                      context.finalized ||
+                      context.interrupted ||
+                      context.input.threadId !== request.threadId
+                    ) {
+                      return undefined;
+                    }
+                    yield* closeTextStreams(context);
+                    yield* cancelUnsettledReplyVerification(context);
+                    yield* notePromptProgress();
+                    const ordinalIndex = yield* Ref.getAndUpdate(
+                      nextElicitationOrdinal,
+                      (current) => current + 1,
+                    );
+                    const nativeRequestId = `${context.nativeTurnId}:mcp-approval:${ordinalIndex}`;
+                    const requestId = yield* idAllocator.allocate
+                      .runtimeRequest({
+                        driver,
+                        providerTurnId: context.providerTurnId,
+                        nativeRequestId,
+                      })
+                      .pipe(Effect.orDie);
+                    const directDecision = yield* Deferred.make<DirectApprovalResolution>();
+                    const now = yield* DateTime.now;
+                    const nodeId = idAllocator.derive.approvalNode({ requestId });
+                    const nativeItemRef = {
+                      driver,
+                      nativeId: nativeRequestId,
+                      strength: "weak" as const,
+                    };
+                    const ordinal = yield* resolveItemOrdinal(
+                      context,
+                      `${context.nativeTurnId}:approval:${nativeRequestId}`,
+                    );
+                    const runtimeRequest: OrchestrationV2RuntimeRequest = {
+                      id: requestId,
+                      nodeId,
+                      providerTurnId: context.providerTurnId,
+                      nativeRequestRef: nativeItemRef,
+                      kind: "mcp-elicitation",
+                      status: "pending",
+                      responseCapability: {
+                        type: "live",
+                        providerSessionId: input.providerSessionId,
+                      },
+                      createdAt: now,
+                      resolvedAt: null,
+                    };
+                    const node: OrchestrationV2ExecutionNode = {
+                      id: nodeId,
+                      threadId: context.input.threadId,
+                      runId: context.input.runId,
+                      parentNodeId: context.input.rootNodeId,
+                      rootNodeId: context.input.rootNodeId,
+                      kind: "approval_request",
+                      status: "waiting",
+                      countsForRun: false,
+                      providerThreadId: context.input.providerThread.id,
+                      providerTurnId: context.providerTurnId,
+                      nativeItemRef,
+                      runtimeRequestId: requestId,
+                      checkpointScopeId: null,
+                      startedAt: now,
+                      completedAt: null,
+                    };
+                    const turnItem: OrchestrationV2TurnItem = {
+                      id: idAllocator.derive.approvalTurnItem({ requestId }),
+                      threadId: context.input.threadId,
+                      runId: context.input.runId,
+                      nodeId,
+                      providerThreadId: context.input.providerThread.id,
+                      providerTurnId: context.providerTurnId,
+                      nativeItemRef,
+                      parentItemId: null,
+                      ordinal,
+                      status: "waiting",
+                      title: null,
+                      startedAt: now,
+                      completedAt: null,
+                      updatedAt: now,
+                      type: "approval_request",
+                      requestId,
+                      requestKind: "mcp-elicitation",
+                      prompt: request.message,
+                      ...(request.pushHooks === undefined ? {} : { pushHooks: request.pushHooks }),
+                      options: ACP_MCP_APPROVAL_OPTIONS,
+                    };
+                    yield* Ref.update(pendingRuntimeRequests, (current) => {
+                      const updated = new Map(current);
+                      updated.set(String(requestId), {
+                        type: "approval",
+                        generation,
+                        requestId,
+                        directDecision,
+                        runtimeRequest,
+                        node,
+                        turnItem,
+                      });
+                      return updated;
+                    });
+                    yield* emitProviderEvent({
+                      type: "node.updated",
+                      driver,
+                      node,
+                    });
+                    yield* emitProviderEvent({
+                      type: "runtime_request.updated",
+                      driver,
+                      threadId: context.input.threadId,
+                      runtimeRequest,
+                    });
+                    yield* emitProviderEvent({
+                      type: "turn_item.updated",
+                      driver,
+                      turnItem,
+                    });
+                    return { requestId, directDecision, runtimeRequest, node, turnItem };
+                  }),
+                );
+                if (Option.isNone(admitted) || admitted.value === undefined) {
+                  return "unconfirmed" as const;
+                }
+                const { requestId, directDecision, runtimeRequest, node, turnItem } =
+                  admitted.value;
+                const answered = yield* Deferred.await(directDecision).pipe(
+                  Effect.onInterrupt(() =>
+                    Effect.gen(function* () {
+                      const cancelled = yield* Deferred.succeed(directDecision, {
+                        decision: "cancel" as const,
+                        source: "system" as const,
+                      });
+                      if (!cancelled) return;
+                      const now = yield* DateTime.now;
+                      yield* emitProviderEvent({
+                        type: "runtime_request.updated",
+                        driver,
+                        threadId: node.threadId,
+                        runtimeRequest: {
+                          ...runtimeRequest,
+                          status: "cancelled",
+                          resolvedAt: now,
+                        },
+                      });
+                      yield* emitProviderEvent({
+                        type: "node.updated",
+                        driver,
+                        node: {
+                          ...node,
+                          status: "cancelled",
+                          completedAt: now,
+                        },
+                      });
+                      yield* emitProviderEvent({
+                        type: "turn_item.updated",
+                        driver,
+                        turnItem: {
+                          ...turnItem,
+                          status: "cancelled",
+                          completedAt: now,
+                          updatedAt: now,
+                        },
+                      });
+                    }),
+                  ),
+                  Effect.ensuring(
+                    Ref.update(pendingRuntimeRequests, (current) => {
+                      const entry = current.get(String(requestId));
+                      if (entry?.type !== "approval" || entry.directDecision !== directDecision) {
+                        return current;
+                      }
+                      const updated = new Map(current);
+                      updated.delete(String(requestId));
+                      return updated;
+                    }),
+                  ),
+                );
+                if (answered.source !== "user") {
+                  return "unconfirmed" as const;
+                }
+                return answered.decision === "accept" ||
+                  answered.decision === "acceptForSession" ||
+                  answered.decision === "acceptAlways"
+                  ? ("accepted" as const)
+                  : ("declined" as const);
+              }),
+            (token) => {
+              const held = Option.getOrUndefined(token);
+              return runRuntimeCallbackAtGeneration(
+                generation,
+                Effect.gen(function* () {
+                  if (holdToken && held !== undefined) {
+                    agentRequests.delete(held);
+                  }
+                  yield* notePromptProgress();
+                  if (!holdToken || held === undefined) return;
+                  const context = yield* Ref.get(activeTurn);
+                  if (context !== null) yield* settleIdleWork(context);
+                  if (context !== null && flavor.wakeOnDetachedRequest) {
+                    if (flavor.replyEndsWithUsageUpdate === true) {
+                      context.replyOpen = true;
+                      yield* cancelUnsettledReplyVerification(context);
+                    }
+                    context.steerBoundary?.onReplyResumed?.();
+                    yield* rearmDeferredFinalize(context);
+                  }
+                }),
+              ).pipe(Effect.asVoid);
+            },
+          );
+        });
+        yield* mcpSessions.registerApprovalHandler(input.threadId, askDirectApproval);
+        yield* Effect.addFinalizer(() =>
+          mcpSessions.unregisterApprovalHandler(input.threadId, askDirectApproval),
         );
 
         const pendingBackgroundWork = Effect.fnUntraced(function* (options?: {
@@ -14410,17 +14710,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                             driver,
                             detail: `ACP approval request ${requestInput.requestId} requires a decision`,
                           })
-                        : yield* Deferred.succeed(pending.decision, requestInput.decision);
+                        : yield* resolvePendingApproval(pending, requestInput.decision, "user");
                   if (!settled) {
                     return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                       driver,
                       detail: `ACP runtime request ${requestInput.requestId} was already resolved`,
                     });
                   }
-                  yield* awaitNativeResponseAcknowledgements([
-                    [pending.transportRequestId, pending.nativeResponseAcknowledgement],
-                  ]);
-                  yield* Deferred.await(pending.nativeResponseAcknowledgement);
+                  if (
+                    pending.transportRequestId !== undefined &&
+                    pending.nativeResponseAcknowledgement !== undefined
+                  ) {
+                    yield* awaitNativeResponseAcknowledgements([
+                      [pending.transportRequestId, pending.nativeResponseAcknowledgement],
+                    ]);
+                    yield* Deferred.await(pending.nativeResponseAcknowledgement);
+                  }
                 }).pipe(Effect.ensuring(runtimeTransitionPermit.release(1)));
               }),
             ).pipe(
