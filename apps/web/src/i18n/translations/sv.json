@@ -12974,5 +12974,12 @@
   "a5cced4559d9c58a": "Installera färdiga T3 Code-uppdateringar automatiskt när alla trådar varit inaktiva så här länge.",
   "a2e6ad306f5a46a8": "Återställ automatisk installation av uppdateringar vid inaktivitet",
   "2b295c68a27f4d02": "Installera uppdateringar automatiskt vid inaktivitet",
-  "1648d3e84b86c068": "automatisk uppdatering omstart inaktiv trådar obevakad fördröjning minuter timmar server skrivbord"
+  "1648d3e84b86c068": "automatisk uppdatering omstart inaktiv trådar obevakad fördröjning minuter timmar server skrivbord",
+  "23afd8854270eeb2": "Inga inställningar att kopiera. Alla kompatibla inställningar är redan likadana.",
+  "54148b83721cd6ac": "Inställningarna har kopierats",
+  "d6c3206591fc2bbc": "Kopiera inställningar",
+  "237354e84533a897": "Detta ersätter inställningarna för trådar, modeller, röst och Git på måldatorn. Varje dator behåller sina inloggningsuppgifter, behörigheter, miljövariabler, kommandon och sökvägar.",
+  "180a160f89d51b43": "Källa",
+  "7766818684995304": "Ta med leverantörskonfigurationer",
+  "9f518425bedde3f1": "Anslut till två miljöer för att kopiera inställningar."
 }

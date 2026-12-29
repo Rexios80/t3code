@@ -12700,5 +12700,12 @@
   "a5cced4559d9c58a": "Automatically install ready T3 Code updates after all threads have been idle for this long.",
   "a2e6ad306f5a46a8": "Reset auto-install updates when idle to default",
   "2b295c68a27f4d02": "Auto-install updates when idle",
-  "1648d3e84b86c068": "automatic update restart idle threads unattended delay minutes hours server desktop"
+  "1648d3e84b86c068": "automatic update restart idle threads unattended delay minutes hours server desktop",
+  "23afd8854270eeb2": "No settings to copy. All compatible preferences already match.",
+  "54148b83721cd6ac": "Settings copied",
+  "d6c3206591fc2bbc": "Copy settings",
+  "237354e84533a897": "This replaces thread, model, voice and Git preferences on the destination. Credentials, permissions, environment variables, commands and paths stay on each machine.",
+  "180a160f89d51b43": "Source",
+  "7766818684995304": "Include provider configurations",
+  "9f518425bedde3f1": "Connect two environments to copy settings."
 }

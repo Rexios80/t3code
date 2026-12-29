@@ -13194,5 +13194,12 @@
   "a5cced4559d9c58a": "Instala automaticamente atualizações prontas do T3 Code depois que todas as threads ficarem ociosas por este tempo.",
   "a2e6ad306f5a46a8": "Redefinir a instalação automática de atualizações ao ficar ocioso para o padrão",
   "2b295c68a27f4d02": "Instalar atualizações automaticamente ao ficar ocioso",
-  "1648d3e84b86c068": "automático atualização reiniciar ocioso threads sem supervisão atraso minutos horas servidor desktop"
+  "1648d3e84b86c068": "automático atualização reiniciar ocioso threads sem supervisão atraso minutos horas servidor desktop",
+  "23afd8854270eeb2": "Não há configurações para copiar. Todas as preferências compatíveis já são iguais.",
+  "54148b83721cd6ac": "Configurações copiadas",
+  "d6c3206591fc2bbc": "Copiar configurações",
+  "237354e84533a897": "Isso substitui as preferências de conversas, modelos, voz e Git no destino. Cada máquina mantém suas credenciais, permissões, variáveis de ambiente, comandos e caminhos.",
+  "180a160f89d51b43": "Origem",
+  "7766818684995304": "Incluir configurações de provedores",
+  "9f518425bedde3f1": "Conecte dois ambientes para copiar as configurações."
 }

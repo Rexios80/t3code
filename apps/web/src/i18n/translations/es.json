@@ -13240,5 +13240,12 @@
   "a5cced4559d9c58a": "Instala automáticamente las actualizaciones listas de T3 Code cuando todos los hilos lleven este tiempo inactivos.",
   "a2e6ad306f5a46a8": "Restablecer la instalación automática de actualizaciones al estar inactivo",
   "2b295c68a27f4d02": "Instalar actualizaciones automáticamente al estar inactivo",
-  "1648d3e84b86c068": "automático actualización reinicio inactivo hilos desatendido espera minutos horas servidor escritorio"
+  "1648d3e84b86c068": "automático actualización reinicio inactivo hilos desatendido espera minutos horas servidor escritorio",
+  "23afd8854270eeb2": "No hay ajustes que copiar. Todas las preferencias compatibles ya coinciden.",
+  "54148b83721cd6ac": "Ajustes copiados",
+  "d6c3206591fc2bbc": "Copiar ajustes",
+  "237354e84533a897": "Se reemplazarán las preferencias de hilos, modelos, voz y Git en el destino. Cada equipo conservará sus credenciales, permisos, variables de entorno, comandos y rutas.",
+  "180a160f89d51b43": "Origen",
+  "7766818684995304": "Incluir configuraciones de proveedores",
+  "9f518425bedde3f1": "Conecta dos entornos para copiar ajustes."
 }

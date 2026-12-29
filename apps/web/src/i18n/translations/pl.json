@@ -14107,5 +14107,12 @@
   "a5cced4559d9c58a": "Automatycznie instaluj gotowe aktualizacje T3 Code, gdy wszystkie wątki są bezczynne przez ten czas.",
   "a2e6ad306f5a46a8": "Przywróć domyślne ustawienie automatycznej instalacji aktualizacji przy bezczynności",
   "2b295c68a27f4d02": "Automatycznie instaluj aktualizacje przy bezczynności",
-  "1648d3e84b86c068": "automatyczna aktualizacja restart bezczynność wątki opóźnienie minuty godziny serwer pulpit"
+  "1648d3e84b86c068": "automatyczna aktualizacja restart bezczynność wątki opóźnienie minuty godziny serwer pulpit",
+  "23afd8854270eeb2": "Brak ustawień do skopiowania. Wszystkie zgodne preferencje są już takie same.",
+  "54148b83721cd6ac": "Skopiowano ustawienia",
+  "d6c3206591fc2bbc": "Kopiuj ustawienia",
+  "237354e84533a897": "Spowoduje to zastąpienie preferencji wątków, modeli, głosu i Git w środowisku docelowym. Każda maszyna zachowa swoje dane logowania, uprawnienia, zmienne środowiskowe, polecenia i ścieżki.",
+  "180a160f89d51b43": "Źródło",
+  "7766818684995304": "Uwzględnij konfiguracje dostawców",
+  "9f518425bedde3f1": "Połącz się z dwoma środowiskami, aby skopiować ustawienia."
 }

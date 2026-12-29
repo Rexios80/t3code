@@ -13488,5 +13488,12 @@
   "a5cced4559d9c58a": "Bereite T3 Code-Updates automatisch installieren, nachdem alle Threads so lange inaktiv waren.",
   "a2e6ad306f5a46a8": "Automatische Update-Installation bei Inaktivität zurücksetzen",
   "2b295c68a27f4d02": "Updates bei Inaktivität automatisch installieren",
-  "1648d3e84b86c068": "automatisch update neustart inaktiv threads unbeaufsichtigt verzögerung minuten stunden server desktop"
+  "1648d3e84b86c068": "automatisch update neustart inaktiv threads unbeaufsichtigt verzögerung minuten stunden server desktop",
+  "23afd8854270eeb2": "Keine Einstellungen zum Kopieren. Alle kompatiblen Einstellungen stimmen bereits überein.",
+  "54148b83721cd6ac": "Einstellungen kopiert",
+  "d6c3206591fc2bbc": "Einstellungen kopieren",
+  "237354e84533a897": "Dies ersetzt die Einstellungen für Threads, Modelle, Sprache und Git auf dem Zielgerät. Zugangsdaten, Berechtigungen, Umgebungsvariablen, Befehle und Pfade bleiben auf dem jeweiligen Gerät.",
+  "180a160f89d51b43": "Quelle",
+  "7766818684995304": "Anbieterkonfigurationen einbeziehen",
+  "9f518425bedde3f1": "Verbinde zwei Umgebungen, um Einstellungen zu kopieren."
 }

@@ -13293,5 +13293,12 @@
   "a5cced4559d9c58a": "Installe automatiquement les mises à jour prêtes de T3 Code lorsque tous les fils sont inactifs depuis cette durée.",
   "a2e6ad306f5a46a8": "Réinitialiser l’installation automatique des mises à jour en cas d’inactivité",
   "2b295c68a27f4d02": "Installer automatiquement les mises à jour en cas d’inactivité",
-  "1648d3e84b86c068": "automatique mise à jour redémarrage inactif fils sans surveillance délai minutes heures serveur bureau"
+  "1648d3e84b86c068": "automatique mise à jour redémarrage inactif fils sans surveillance délai minutes heures serveur bureau",
+  "23afd8854270eeb2": "Aucun réglage à copier. Toutes les préférences compatibles sont déjà identiques.",
+  "54148b83721cd6ac": "Réglages copiés",
+  "d6c3206591fc2bbc": "Copier les réglages",
+  "237354e84533a897": "Les préférences des fils, des modèles, de la voix et de Git seront remplacées sur la machine de destination. Chaque machine conserve ses identifiants, autorisations, variables d’environnement, commandes et chemins.",
+  "180a160f89d51b43": "Source",
+  "7766818684995304": "Inclure les configurations des fournisseurs",
+  "9f518425bedde3f1": "Connectez deux environnements pour copier les réglages."
 }
