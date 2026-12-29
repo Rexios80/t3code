@@ -25,6 +25,7 @@ import { environmentPresentations } from "../../state/presentation";
 import { ConnectionDiagnosisDetails, useConnectionDiagnosis } from "./ConnectionDiagnosisDetails";
 import { ConnectionFormField } from "./ConnectionFormField";
 import { ConnectionStatusDot } from "./ConnectionStatusDot";
+import { EnvironmentBatteryBadge } from "./EnvironmentBatteryStatus";
 import { environmentStatusText } from "./environmentStatusText";
 import type { MessageResolver } from "../../i18n/messages";
 
@@ -160,23 +161,30 @@ export function ConnectionEnvironmentRow(props: {
               ) : null}
             </>
           ) : statusLabel ? (
-            <Text
-              className={cn(
-                "text-xs",
-                hasConnectionFailure ? "text-danger-foreground" : "text-foreground-muted",
-              )}
-              numberOfLines={props.expanded ? undefined : 1}
-              selectable={props.expanded}
-            >
-              {statusLabel}
-              {statusTraceId ? (
-                <ConnectionTraceId
-                  traceId={statusTraceId}
-                  tone={hasConnectionFailure ? "danger" : "muted"}
-                  activation="longPress"
-                />
+            <View className="flex-row items-center gap-2">
+              <Text
+                className={cn(
+                  "min-w-0 flex-shrink text-xs",
+                  hasConnectionFailure ? "text-danger-foreground" : "text-foreground-muted",
+                )}
+                numberOfLines={props.expanded ? undefined : 1}
+                selectable={props.expanded}
+              >
+                {statusLabel}
+                {statusTraceId ? (
+                  <ConnectionTraceId
+                    traceId={statusTraceId}
+                    tone={hasConnectionFailure ? "danger" : "muted"}
+                    activation="longPress"
+                  />
+                ) : null}
+              </Text>
+              {enabled &&
+              !hasConnectionFailure &&
+              props.environment.connectionState === "connected" ? (
+                <EnvironmentBatteryBadge environmentId={props.environment.environmentId} />
               ) : null}
-            </Text>
+            </View>
           ) : null}
           {freeze ? (
             <Text

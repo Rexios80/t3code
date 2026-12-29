@@ -23,6 +23,7 @@ import {
   ServerUpdateSection,
 } from "./EnvironmentSections.tsx";
 import { SharedThreadsSection } from "./SharedThreadsSection.tsx";
+import { EnvironmentBatterySection } from "./EnvironmentBattery.tsx";
 import { ConnectionEnvironmentRow, setEnvironmentPinned } from "./EnvironmentRows.tsx";
 
 /** apps/mobile's environment detail page: connection, routes, T3 Code updates and providers. */
@@ -89,6 +90,7 @@ export function EnvironmentScreen() {
           onChange={(pinned) => setEnvironmentPinned(environmentId, pinned)}
         />
       </GroupedSection>
+      {connected ? <EnvironmentBatterySection environmentId={environmentId} /> : null}
       <RoutesSection environmentId={environmentId} />
       <GroupedSection>
         <GroupedRow

@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  type HostBatterySnapshot,
   type HostDiskSnapshot,
   type HostPressure,
   type HostPressureAgent,
@@ -34,6 +35,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Config from "../config.ts";
+import { readHostBattery } from "./hostBattery.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
@@ -212,6 +214,7 @@ export interface PressureSample {
   readonly cpuIdle: number | null;
   readonly diskFreeBytes: number | null;
   readonly diskTotalBytes: number | null;
+  readonly battery?: HostBatterySnapshot | null;
 }
 
 export interface PressureLevels {
@@ -219,9 +222,16 @@ export interface PressureLevels {
   readonly cpu: HostPressureLevel;
   readonly io: HostPressureLevel;
   readonly disk: HostPressureLevel;
+  readonly battery: HostPressureLevel;
 }
 
-export const CALM: PressureLevels = { memory: "none", cpu: "none", io: "none", disk: "none" };
+export const CALM: PressureLevels = {
+  memory: "none",
+  cpu: "none",
+  io: "none",
+  disk: "none",
+  battery: "none",
+};
 
 const RANK = { none: 0, elevated: 1, severe: 2 } as const;
 // A level is left only well below where it was entered, so it does not flicker.
@@ -270,6 +280,24 @@ function diskLevel(previous: HostPressureLevel, free: number, total: number): Ho
     free < (RANK[previous] >= RANK[level] ? limit * 1.25 : limit);
   if (below("severe", Math.min(5 * GiB, total * 0.05))) return "severe";
   return below("elevated", Math.min(20 * GiB, total * 0.15)) ? "elevated" : "none";
+}
+
+const BATTERY_ELEVATED_PERCENT = 20;
+const BATTERY_SEVERE_PERCENT = 10;
+const BATTERY_EXIT_HYSTERESIS_PERCENT = 2;
+
+function batteryLevel(
+  previous: HostPressureLevel,
+  battery: HostBatterySnapshot,
+): HostPressureLevel {
+  if (battery.onAcPower || battery.state === "charging" || battery.state === "full") {
+    return "none";
+  }
+  const below = (level: HostPressureLevel, threshold: number) =>
+    battery.percent <=
+    (RANK[previous] >= RANK[level] ? threshold + BATTERY_EXIT_HYSTERESIS_PERCENT : threshold);
+  if (below("severe", BATTERY_SEVERE_PERCENT)) return "severe";
+  return below("elevated", BATTERY_ELEVATED_PERCENT) ? "elevated" : "none";
 }
 
 /**
@@ -322,7 +350,11 @@ export function nextPressureLevels(
     sample.diskFreeBytes === null || sample.diskTotalBytes === null
       ? previous.disk
       : diskLevel(previous.disk, sample.diskFreeBytes, sample.diskTotalBytes);
-  return { memory, cpu, io, disk };
+  const battery =
+    sample.battery === undefined || sample.battery === null
+      ? previous.battery
+      : batteryLevel(previous.battery, sample.battery);
+  return { memory, cpu, io, disk, battery };
 }
 
 const PRESSURE_INTERVAL = "5 seconds";
@@ -719,7 +751,12 @@ const make = Effect.fn("makeHostResources")(function* () {
     null,
   );
   const lastSampledAt = yield* Ref.make<number | null>(null);
-  const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
+  const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0, battery: 0 });
+  const batteryCache = yield* Cache.make({
+    capacity: 2,
+    lookup: (allowSubprocess: boolean) => readHostBattery({ allowSubprocess }),
+    timeToLive: "30 seconds",
+  });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
   const lastSnapshotCpu = yield* Ref.make<CpuReading | null>(null);
   const lastAgentCpu = yield* Ref.make<{
@@ -1157,6 +1194,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     }
     yield* Ref.set(lastHostCpu, hostCpu);
     const disk = yield* diskSpace;
+    const battery = yield* Cache.get(batteryCache, false);
     const sample: PressureSample = {
       memorySome: psiAverage(memoryPsi, "some", "avg10"),
       memoryFull: psiAverage(memoryPsi, "full", "avg10"),
@@ -1169,6 +1207,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpuIdle,
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
+      battery,
     };
     const unread = yield* Ref.updateAndGet(unreadSamples, (counts) => ({
       memory:
@@ -1181,6 +1220,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpu: cpuSome === null && (loadPerCpu === null || cpuIdle === null) ? counts.cpu + 1 : 0,
       io: sample.ioFull === null ? counts.io + 1 : 0,
       disk: disk === null ? counts.disk + 1 : 0,
+      battery: battery === null ? counts.battery + 1 : 0,
     }));
     const graded = nextPressureLevels(previous, sample);
     // Agents also stall on cache reclaim and huge-page compaction with plenty of memory left. Only
@@ -1200,6 +1240,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpu: unread.cpu >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.cpu,
       io: unread.io >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.io,
       disk: unread.disk >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.disk,
+      battery: unread.battery >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.battery,
     } satisfies PressureLevels;
     yield* Ref.set(levels, next);
     const now = yield* Clock.currentTimeMillis;
@@ -1288,8 +1329,15 @@ const make = Effect.fn("makeHostResources")(function* () {
               }),
             ),
           );
+    const { battery: batteryPressure, ...coreLevels } = next;
     const pressure = {
-      ...next,
+      ...coreLevels,
+      ...(batteryPressure !== "none"
+        ? {
+            battery: batteryPressure,
+            batteryPercent: battery?.percent ?? null,
+          }
+        : {}),
       ...(macMemory
         ? {
             macOSMemory: warning
@@ -1387,7 +1435,10 @@ const make = Effect.fn("makeHostResources")(function* () {
         memoryMax - (memoryCurrent - reclaimable),
       );
     }
-    const { disk, disks } = yield* sampleDisks;
+    const [{ disk, disks }, battery] = yield* Effect.all(
+      [sampleDisks, Cache.get(batteryCache, true)],
+      { concurrency: "unbounded" },
+    );
     yield* Ref.set(lastSnapshotCpu, cpu);
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
@@ -1398,6 +1449,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
       ...(disks.length > 0 ? { disks } : {}),
+      ...(battery === null ? {} : { battery }),
     };
   });
 

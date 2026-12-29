@@ -35,6 +35,7 @@ import { environmentSession, useEnvironmentScope, readEnvironmentScope } from ".
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow";
+import { EnvironmentBatterySection } from "../connection/EnvironmentBatteryStatus";
 import { EnvironmentRoutesSection } from "./EnvironmentRoutesSection";
 import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { SharedThreadsSection } from "./SharedThreadsSection";
@@ -307,6 +308,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 }
               />
             </SettingsSection>
+            {connected ? <EnvironmentBatterySection environmentId={environmentId} /> : null}
             <EnvironmentRoutesSection
               environmentId={environmentId}
               connected={connected}

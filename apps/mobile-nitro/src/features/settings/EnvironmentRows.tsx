@@ -47,6 +47,7 @@ import {
   environmentStatusText,
   phaseColor,
 } from "./environmentStatus.ts";
+import { EnvironmentBatteryBadge } from "./EnvironmentBattery.tsx";
 import { openAccount } from "./T3ConnectProfilePage.tsx";
 
 export function StatusDot(props: {
@@ -399,13 +400,21 @@ export function ConnectionEnvironmentRow(props: {
               ) : null}
             </>
           ) : statusLabel !== "" ? (
-            <Text
-              fontSize={12}
-              color={failed ? theme.danger : theme.secondary}
-              {...(props.expanded ? { numberOfLines: 0 } : { numberOfLines: 1 })}
-            >
-              {traceId === null ? statusLabel : `${statusLabel} ${m(msg("Trace ID:"))} ${traceId}`}
-            </Text>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text
+                fontSize={12}
+                color={failed ? theme.danger : theme.secondary}
+                {...(props.expanded ? { numberOfLines: 0 } : { numberOfLines: 1 })}
+                layout={{ flexShrink: 1 }}
+              >
+                {traceId === null
+                  ? statusLabel
+                  : `${statusLabel} ${m(msg("Trace ID:"))} ${traceId}`}
+              </Text>
+              {status.enabled && !failed && connection.phase === "connected" ? (
+                <EnvironmentBatteryBadge environmentId={environmentId} />
+              ) : null}
+            </View>
           ) : null}
           {freeze === null ? null : (
             <Text
@@ -523,6 +532,7 @@ export function ConnectionEnvironmentRow(props: {
 }
 
 function CloudRowShell(props: {
+  readonly environmentId?: EnvironmentId;
   readonly label: string;
   readonly machine: EnvironmentMachineKind;
   readonly phase: EnvironmentConnectionPhase;
@@ -574,15 +584,24 @@ function CloudRowShell(props: {
             {props.label}
           </Text>
         </View>
-        <Text
-          fontSize={12}
-          color={props.failed ? theme.danger : theme.secondary}
-          {...(expanded ? { numberOfLines: 0 } : { numberOfLines: 1 })}
-        >
-          {props.traceId === null
-            ? props.statusText
-            : `${props.statusText} ${m(msg("Trace ID:"))} ${props.traceId}`}
-        </Text>
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text
+            fontSize={12}
+            color={props.failed ? theme.danger : theme.secondary}
+            {...(expanded ? { numberOfLines: 0 } : { numberOfLines: 1 })}
+            layout={{ flexShrink: 1 }}
+          >
+            {props.traceId === null
+              ? props.statusText
+              : `${props.statusText} ${m(msg("Trace ID:"))} ${props.traceId}`}
+          </Text>
+          {props.environmentId !== undefined &&
+          props.value &&
+          !props.failed &&
+          props.phase === "connected" ? (
+            <EnvironmentBatteryBadge environmentId={props.environmentId} />
+          ) : null}
+        </View>
       </Pressable>
       {props.onTogglePinned === undefined ? null : (
         <Pressable
@@ -638,6 +657,7 @@ function ConnectedCloudRow(props: {
   const open = props.onOpen;
   return (
     <CloudRowShell
+      environmentId={environmentId}
       label={presentation.entry.target.label}
       machine={resolveEnvironmentMachineKind(presentation.serverConfig)}
       phase={live ? connection.phase : "available"}
