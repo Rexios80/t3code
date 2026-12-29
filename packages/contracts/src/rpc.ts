@@ -711,6 +711,8 @@ export const WS_METHODS = {
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
+  serverUpsertPushSubscription: "server.upsertPushSubscription",
+  serverRemovePushSubscription: "server.removePushSubscription",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
   serverGetWrappedHistory: "server.getWrappedHistory",
@@ -1414,6 +1416,28 @@ const WsCloudInstallRelayClientRpc = Rpc.make(WS_METHODS.cloudInstallRelayClient
 
 const WsServerReportClientActivityRpc = Rpc.make(WS_METHODS.serverReportClientActivity, {
   payload: ClientActivityReportInput,
+  error: EnvironmentAuthorizationError,
+});
+
+export const ServerUpsertPushSubscriptionInput = Schema.Struct({
+  brokerUrl: TrimmedNonEmptyString,
+  deviceId: TrimmedNonEmptyString,
+  publishToken: TrimmedNonEmptyString,
+});
+export type ServerUpsertPushSubscriptionInput = typeof ServerUpsertPushSubscriptionInput.Type;
+
+export const ServerRemovePushSubscriptionInput = Schema.Struct({
+  deviceId: TrimmedNonEmptyString,
+});
+export type ServerRemovePushSubscriptionInput = typeof ServerRemovePushSubscriptionInput.Type;
+
+const WsServerUpsertPushSubscriptionRpc = Rpc.make(WS_METHODS.serverUpsertPushSubscription, {
+  payload: ServerUpsertPushSubscriptionInput,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsServerRemovePushSubscriptionRpc = Rpc.make(WS_METHODS.serverRemovePushSubscription, {
+  payload: ServerRemovePushSubscriptionInput,
   error: EnvironmentAuthorizationError,
 });
 
@@ -2946,6 +2970,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsServerReportClientActivityRpc,
+  WsServerUpsertPushSubscriptionRpc,
+  WsServerRemovePushSubscriptionRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,
   WsPullRequestsListRpc,

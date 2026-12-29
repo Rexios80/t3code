@@ -17,6 +17,7 @@ import * as Runtime from "../lib/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
 import * as ConnectionPlatform from "./platform";
+import { makePushBrokerSyncLayer } from "../features/agent-awareness/pushBroker";
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
@@ -75,7 +76,17 @@ const layerProvidedClientConnection = layerClientState.pipe(
   ),
 );
 
-const layerConnection = BackgroundActivity.layerReporter.pipe(
+const layerPushBrokerSync = makePushBrokerSyncLayer({
+  // Defer and lazy-import to avoid a circular import through remoteRegistration -> state/server -> connection/runtime.
+  ensureDeviceRegistered: async () => {
+    await Promise.resolve();
+    const { startPushBrokerAgentAwareness } =
+      await import("../features/agent-awareness/remoteRegistration");
+    return startPushBrokerAgentAwareness();
+  },
+});
+
+const layerConnection = Layer.mergeAll(BackgroundActivity.layerReporter, layerPushBrokerSync).pipe(
   Layer.provideMerge(layerProvidedClientConnection),
 );
 

@@ -180,6 +180,12 @@ import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
+import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+import {
+  removePushBrokerSubscription,
+  upsertPushBrokerSubscription,
+} from "./relay/PushBrokerSubscriptions.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -3569,6 +3575,8 @@ const layerWsRpc = (
           yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const serverSecrets = yield* ServerSecretStore.ServerSecretStore;
+        const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
         const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
         const secretCheck = yield* SecretCheck.SecretCheck;
@@ -4503,6 +4511,23 @@ const layerWsRpc = (
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
+          [WS_METHODS.serverUpsertPushSubscription]: (input) =>
+            upsertPushBrokerSubscription(serverSecrets, input, {
+              sessionId: currentSessionId,
+              allowInsecureLocalhost: config.devUrl !== undefined,
+              auth: serverAuth,
+            }).pipe(
+              Effect.tap((changed) =>
+                changed
+                  ? agentAwarenessRelay.requestCatchUp({ resetPublished: true })
+                  : Effect.void,
+              ),
+              Effect.asVoid,
+            ),
+          [WS_METHODS.serverRemovePushSubscription]: (input) =>
+            removePushBrokerSubscription(serverSecrets, input, {
+              sessionId: currentSessionId,
+            }),
           [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,
           [WS_METHODS.cloudInstallRelayClient]: (_input) =>
             Stream.callback<RelayClientInstallProgressEvent, RelayClientInstallFailedError>(

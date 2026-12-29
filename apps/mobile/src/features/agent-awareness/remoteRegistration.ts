@@ -47,6 +47,16 @@ import {
 } from "./agentLiveActivity";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { supportsAgentAwarenessPush } from "./capabilities";
+import {
+  getAgentActivitySnapshotFromPushBroker,
+  isPushBrokerDeviceNotRegisteredError,
+  PushBrokerDeviceNotRegisteredError,
+  PushBrokerRequestError,
+  readPushBrokerUrl,
+  registerDeviceWithPushBroker,
+  registerLiveActivityWithPushBroker,
+  unregisterDeviceWithPushBroker,
+} from "./pushBroker";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
 
 const REMOTE_ACTIVITY_REGISTRATION_RETRY_MS = 15_000;
@@ -82,7 +92,9 @@ export class AgentAwarenessOperationError extends Schema.TaggedError<AgentAwaren
 
 export type AgentAwarenessRegistrationError =
   | AgentAwarenessOperationError
-  | ManagedRelay.ManagedRelayClientError;
+  | ManagedRelay.ManagedRelayClientError
+  | PushBrokerRequestError
+  | PushBrokerDeviceNotRegisteredError;
 
 export type AgentAwarenessRegistrationServices =
   | ManagedRelay.ManagedRelayClient
@@ -198,10 +210,31 @@ function shouldRegisterAgentAwarenessDeviceForProvider(
   return identity === undefined || identity !== previousIdentity;
 }
 
+function isPushBrokerMode(): boolean {
+  return readPushBrokerUrl() !== null;
+}
+
+export function startPushBrokerAgentAwareness(): Promise<void> {
+  if (!isPushBrokerMode()) return Promise.resolve();
+  ensurePushTokenListener();
+  ensureAppStateListener();
+  runRegistrationInBackground(
+    refreshActiveLiveActivityRemoteRegistration(),
+    "active live activity registration for push broker failed",
+  );
+  return runtime.runPromise(refreshAgentAwarenessRegistration()).catch(() => undefined);
+}
+
 export function setAgentAwarenessRelayTokenProvider(
   provider: (() => Promise<string | null>) | null,
   identity?: string,
 ): void {
+  if (isPushBrokerMode()) {
+    // Push broker mode owns device and Live Activity registrations independently of T3 Connect.
+    ensurePushTokenListener();
+    ensureAppStateListener();
+    return;
+  }
   const isExistingIdentity =
     provider !== null &&
     !shouldRegisterAgentAwarenessDeviceForProvider(relayTokenProviderIdentity, identity);
@@ -398,21 +431,24 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
   if (expectedGeneration !== deviceRegistrationGeneration) {
     return;
   }
-  const relayConfig = readRelayConfig();
+  const pushBrokerUrl = readPushBrokerUrl();
+  const relayConfig = pushBrokerUrl ? { url: pushBrokerUrl } : readRelayConfig();
   if (!relayConfig) {
     setRegistrationStatus("unknown");
     return;
   }
-  const token = yield* relayToken("read-device-registration-relay-token");
+  const token = pushBrokerUrl ? null : yield* relayToken("read-device-registration-relay-token");
   if (expectedGeneration !== deviceRegistrationGeneration) {
     return;
   }
-  if (!token) {
+  if (!pushBrokerUrl && !token) {
     setRegistrationStatus("unknown");
     return;
   }
 
-  const identity = relayTokenProviderIdentity ?? "";
+  const identity = pushBrokerUrl
+    ? `push-broker:${body.deviceId}`
+    : (relayTokenProviderIdentity ?? "");
   const storage = yield* MobileStorage.MobileStorage;
   // undefined: the record could not be read, so it may still hold an older signature.
   const persisted = yield* storage.loadAgentAwarenessRegistrationRecord.pipe(
@@ -458,11 +494,15 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
     );
     if (expectedGeneration !== deviceRegistrationGeneration) return;
   }
-  const client = yield* ManagedRelay.ManagedRelayClient;
-  yield* client.registerDevice({
-    clerkToken: token,
-    payload,
-  });
+  if (pushBrokerUrl) {
+    yield* registerDeviceWithPushBroker(pushBrokerUrl, payload);
+  } else {
+    const client = yield* ManagedRelay.ManagedRelayClient;
+    yield* client.registerDevice({
+      clerkToken: token!,
+      payload,
+    });
+  }
   if (expectedGeneration !== deviceRegistrationGeneration) {
     // Signed out while the request was in flight: the sign-out path already
     // reset the status and cleared the record for the next account, so a
@@ -485,6 +525,11 @@ const unregisterDeviceWithRelay = Effect.fn("remoteRegistration.unregisterDevice
     readonly deviceId: string;
     readonly tokenProvider: () => Promise<string | null>;
   }): Effect.fn.Return<void, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
+    const pushBrokerUrl = readPushBrokerUrl();
+    if (pushBrokerUrl) {
+      yield* unregisterDeviceWithPushBroker(pushBrokerUrl, input.deviceId);
+      return;
+    }
     if (!readRelayConfig()) return;
     const token = yield* Effect.tryPromise({
       try: input.tokenProvider,
@@ -518,10 +563,10 @@ export function armAgentAwarenessLiveActivityForLocalWork(input: {
   readonly threadTitle: string;
   readonly projectTitle: string;
 }): void {
-  if (!canRegisterRemoteLiveActivities() || !relayTokenProvider) {
+  if (!canRegisterRemoteLiveActivities() || (!relayTokenProvider && !isPushBrokerMode())) {
     return;
   }
-  if (!environmentPublishesAgentActivity(input.environmentId)) {
+  if (!isPushBrokerMode() && !environmentPublishesAgentActivity(input.environmentId)) {
     return;
   }
   void loadPreferences()
@@ -582,9 +627,16 @@ async function armAgentAwarenessLiveActivityForLocalWorkNow(input: {
 const readAgentActivitySnapshot: () => Effect.Effect<
   RelayAgentActivitySnapshotResponse | null,
   never,
-  ManagedRelay.ManagedRelayClient
+  ManagedRelay.ManagedRelayClient | MobileStorage.MobileStorage
 > = Effect.fn("remoteRegistration.readAgentActivitySnapshot")(
   function* () {
+    const pushBrokerUrl = readPushBrokerUrl();
+    if (pushBrokerUrl) {
+      const storage = yield* MobileStorage.MobileStorage;
+      const deviceId = yield* storage.loadAgentAwarenessDeviceId;
+      if (!deviceId) return null;
+      return yield* getAgentActivitySnapshotFromPushBroker(pushBrokerUrl, deviceId);
+    }
     if (!readRelayConfig()) return null;
     const token = yield* relayToken("read-live-activity-registration-relay-token");
     if (!token) {
@@ -605,6 +657,11 @@ const registerLiveActivityWithRelay = Effect.fn("remoteRegistration.registerLive
   function* (
     body: RelayLiveActivityRegistrationRequest,
   ): Effect.fn.Return<boolean, AgentAwarenessRegistrationError, ManagedRelay.ManagedRelayClient> {
+    const pushBrokerUrl = readPushBrokerUrl();
+    if (pushBrokerUrl) {
+      yield* registerLiveActivityWithPushBroker(pushBrokerUrl, body);
+      return true;
+    }
     if (!readRelayConfig()) return false;
     const token = yield* relayToken("read-live-activity-registration-relay-token");
     if (!token) {
@@ -753,7 +810,13 @@ const registerDevice = Effect.fn("remoteRegistration.registerDevice")(function* 
         input.preferencesOverride,
       );
       if (expectedGeneration !== deviceRegistrationGeneration) return;
-      if (relayTokenProvider && relayTokenProviderIdentity) {
+      if (isPushBrokerMode()) {
+        configureAndroidAgentNotifications(
+          deviceId,
+          deviceId,
+          preferences.liveActivitiesEnabled !== false,
+        );
+      } else if (relayTokenProvider && relayTokenProviderIdentity) {
         configureAndroidAgentNotifications(
           deviceId,
           relayTokenProviderIdentity,
@@ -1032,16 +1095,20 @@ const registerLiveActivityPushTokenValue = Effect.fn(
   const registered = yield* register.pipe(
     // The relay pruned this device, so the saved record no longer proves it is registered.
     // A sign-out or account switch meanwhile must not re-send this token under the new account.
-    Effect.catchIf(ManagedRelay.isDeviceNotRegisteredError, (error) =>
-      generation !== deviceRegistrationGeneration
-        ? Effect.fail(error)
-        : registerDevice({ force: true }, generation).pipe(
-            Effect.andThen(
-              Effect.suspend(() =>
-                generation === deviceRegistrationGeneration ? register : Effect.fail(error),
+    Effect.catchIf(
+      (error) =>
+        ManagedRelay.isDeviceNotRegisteredError(error) ||
+        isPushBrokerDeviceNotRegisteredError(error),
+      (error) =>
+        generation !== deviceRegistrationGeneration
+          ? Effect.fail(error)
+          : registerDevice({ force: true }, generation).pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  generation === deviceRegistrationGeneration ? register : Effect.fail(error),
+                ),
               ),
             ),
-          ),
     ),
   );
   if (registered) {
@@ -1051,7 +1118,7 @@ const registerLiveActivityPushTokenValue = Effect.fn(
 });
 
 function scheduleActiveLiveActivityRegistrationRetry(): void {
-  if (activeLiveActivityRegistrationRetry || !relayTokenProvider) {
+  if (activeLiveActivityRegistrationRetry || (!relayTokenProvider && !isPushBrokerMode())) {
     return;
   }
 
@@ -1067,7 +1134,7 @@ function scheduleActiveLiveActivityRegistrationRetry(): void {
 export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
   "remoteRegistration.refreshActiveLiveActivityRemoteRegistration",
 )(function* (): Effect.fn.Return<void, never, AgentAwarenessRegistrationServices> {
-  if (!canRegisterRemoteLiveActivities() || !relayTokenProvider) {
+  if (!canRegisterRemoteLiveActivities() || (!relayTokenProvider && !isPushBrokerMode())) {
     return;
   }
 
@@ -1077,7 +1144,8 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
   // shown or primed.
   const generation = deviceRegistrationGeneration;
   const isCurrentAccount = () =>
-    relayTokenProvider !== null && deviceRegistrationGeneration === generation;
+    (relayTokenProvider !== null || isPushBrokerMode()) &&
+    deviceRegistrationGeneration === generation;
   let read = 0;
   const isNewestRead = () => isCurrentAccount() && read === widgetSnapshotReads;
   const refreshWidget = Effect.gen(function* () {
