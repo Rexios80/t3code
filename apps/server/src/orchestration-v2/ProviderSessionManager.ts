@@ -1,6 +1,7 @@
 import * as NodeUtil from "node:util";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { causeErrorTag } from "@t3tools/shared/observability";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -13,6 +14,8 @@ import {
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  isCompactionCommandMessage,
+  isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
@@ -38,6 +41,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -83,6 +87,7 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -101,6 +106,10 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import {
+  formatPromptSuggestionContext,
+  offerablePromptSuggestion,
+} from "@t3tools/provider-core/server/promptSuggestion";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -144,6 +153,7 @@ type ProviderRetryItem = ProviderErrorItem & {
 };
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
+const PROMPT_SUGGESTION_TIMEOUT = "30 seconds";
 const EXTENSION_STATUS_PERSIST_INTERVAL_MS = 1_000;
 const sameSessionExceptExtensionStatuses = (
   a: OrchestrationV2ProviderSession,
@@ -394,6 +404,16 @@ export interface ProviderSessionManagerV2Shape {
   readonly subscribePromptSuggestion: (
     threadId: ThreadId,
   ) => Stream.Stream<OrchestrationV2PromptSuggestion>;
+  /**
+   * Schedules a text-generation prompt prediction after a completed root run when the provider
+   * does not emit native prompt suggestions.
+   */
+  readonly schedulePromptSuggestion: (input: {
+    readonly providerSessionId: ProviderSessionId;
+    readonly appThread: OrchestrationV2AppThread;
+    readonly runId: RunId;
+    readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
+  }) => Effect.Effect<void>;
 }
 
 export class ProviderSessionManagerV2 extends Context.Service<
@@ -416,6 +436,8 @@ interface LiveSessionEntry {
   readonly preparingCompactions: Ref.Ref<number>;
   /** Native ids of prepared copies not yet applied or discarded. */
   readonly readyCompactions: Ref.Ref<ReadonlySet<string>>;
+  /** True once this session emits a native `prompt_suggestion.updated` event (e.g. an ACP agent). */
+  readonly nativePromptSuggestionsObserved: Ref.Ref<boolean>;
   readonly requestEventPermit: Semaphore.Semaphore;
   readonly scope: Scope.Closeable;
   /** Increases with every open, so a late release can tell a replacement took its session id. */
@@ -574,6 +596,7 @@ export const layerWithOptions = (
       const agentPullRequestEnds = yield* AgentPullRequestEnds.AgentPullRequestEnds;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+      const textGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
@@ -607,6 +630,28 @@ export const layerWithOptions = (
       const promptSuggestionStore = yield* SubscriptionRef.make<
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
       >(new Map());
+      const fallbackPromptSamplers = yield* FiberMap.make<ThreadId>();
+      const nativePromptSuggestionRuns = new Map<ThreadId, RunId>();
+      const trimPromptSuggestions = (map: Map<ThreadId, unknown>) => {
+        for (const existingThreadId of map.keys()) {
+          if (map.size <= MAX_PROMPT_SUGGESTIONS) break;
+          map.delete(existingThreadId);
+        }
+      };
+      const recordPromptSuggestion = (threadId: ThreadId, runId: RunId, text: string) =>
+        SubscriptionRef.update(promptSuggestionStore, (current) => {
+          const next = new Map(current);
+          next.delete(threadId);
+          if (text === "") return next;
+          next.set(threadId, { runId, text });
+          trimPromptSuggestions(next);
+          return next;
+        });
+      const recordNativePromptSuggestionRun = (threadId: ThreadId, runId: RunId) => {
+        nativePromptSuggestionRuns.delete(threadId);
+        nativePromptSuggestionRuns.set(threadId, runId);
+        trimPromptSuggestions(nativePromptSuggestionRuns);
+      };
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -736,6 +781,11 @@ export const layerWithOptions = (
         },
       );
       const layerScope = yield* Effect.scope;
+      const cancelFallbackPromptSuggestion = (threadId: ThreadId) =>
+        FiberMap.remove(fallbackPromptSamplers, threadId).pipe(
+          Effect.forkIn(layerScope),
+          Effect.asVoid,
+        );
       // Group signals stop providers before restart capture; drop post-signal events so recovery owns that state.
       const shutdownSignal = { received: false };
       const onShutdownSignal = () => {
@@ -3378,23 +3428,33 @@ export const layerWithOptions = (
               ),
             ),
           startTurn: (input) =>
-            busyTurn(input, () =>
-              prepareTextCache(input.message.attachments).pipe(
-                Effect.andThen(agentFeedbackMode),
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
-                turnMetrics("send", input.modelSelection.model),
+            cancelFallbackPromptSuggestion(input.threadId).pipe(
+              Effect.andThen(
+                busyTurn(input, () =>
+                  prepareTextCache(input.message.attachments).pipe(
+                    Effect.andThen(agentFeedbackMode),
+                    Effect.flatMap((agentFeedback) =>
+                      runtime.startTurn({ ...input, agentFeedback }),
+                    ),
+                    turnMetrics("send", input.modelSelection.model),
+                  ),
+                ),
               ),
             ),
           ...(runtime.resumeTurn === undefined
             ? {}
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
-                  busyTurn(input, () =>
-                    agentFeedbackMode.pipe(
-                      Effect.flatMap((agentFeedback) =>
-                        runtime.resumeTurn!({ ...input, agentFeedback }),
+                  cancelFallbackPromptSuggestion(input.threadId).pipe(
+                    Effect.andThen(
+                      busyTurn(input, () =>
+                        agentFeedbackMode.pipe(
+                          Effect.flatMap((agentFeedback) =>
+                            runtime.resumeTurn!({ ...input, agentFeedback }),
+                          ),
+                          turnMetrics("resume", input.modelSelection.model),
+                        ),
                       ),
-                      turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
               }),
@@ -3402,12 +3462,16 @@ export const layerWithOptions = (
             ? {}
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
-                  busyTurn(input, () =>
-                    agentFeedbackMode.pipe(
-                      Effect.flatMap((agentFeedback) =>
-                        runtime.compactThread!({ ...input, agentFeedback }),
+                  cancelFallbackPromptSuggestion(input.threadId).pipe(
+                    Effect.andThen(
+                      busyTurn(input, () =>
+                        agentFeedbackMode.pipe(
+                          Effect.flatMap((agentFeedback) =>
+                            runtime.compactThread!({ ...input, agentFeedback }),
+                          ),
+                          turnMetrics("compact", input.modelSelection.model),
+                        ),
                       ),
-                      turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),
               }),
@@ -3842,19 +3906,15 @@ export const layerWithOptions = (
               );
             }
             if (nativeEvent.type === "prompt_suggestion.updated") {
-              return SubscriptionRef.update(promptSuggestionStore, (current) => {
-                const next = new Map(current);
-                next.delete(nativeEvent.threadId);
-                if (nativeEvent.text === "") return next;
-                next.set(nativeEvent.threadId, {
-                  runId: nativeEvent.runId,
-                  text: nativeEvent.text,
-                });
-                for (const threadId of next.keys()) {
-                  if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
-                  next.delete(threadId);
-                }
-                return next;
+              return Effect.gen(function* () {
+                yield* Ref.set(entry.nativePromptSuggestionsObserved, true);
+                recordNativePromptSuggestionRun(nativeEvent.threadId, nativeEvent.runId);
+                yield* cancelFallbackPromptSuggestion(nativeEvent.threadId);
+                yield* recordPromptSuggestion(
+                  nativeEvent.threadId,
+                  nativeEvent.runId,
+                  nativeEvent.text,
+                );
               });
             }
             const tracked = retryStalls.track(nativeEvent);
@@ -4358,6 +4418,7 @@ export const layerWithOptions = (
                 eventSubscribers,
                 preparingCompactions,
                 readyCompactions,
+                nativePromptSuggestionsObserved: yield* Ref.make(false),
                 requestEventPermit: yield* Semaphore.make(1),
                 scope: sessionScope,
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
@@ -4801,6 +4862,92 @@ export const layerWithOptions = (
             ),
             Stream.changes,
           ),
+        schedulePromptSuggestion: Effect.fn("ProviderSessionManagerV2.schedulePromptSuggestion")(
+          function* (input) {
+            if (
+              Option.isNone(textGeneration) ||
+              Option.isNone(serverSettings) ||
+              isDelegatedAppThread(input.appThread) ||
+              isCompactionCommandMessage({ ...input.message, role: "user" }) ||
+              (input.message.createdBy === "agent" && input.message.creationSource === "provider")
+            ) {
+              return;
+            }
+            const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+            if (
+              entry?.runtime.supportsNativePromptSuggestions === true ||
+              (entry !== undefined && (yield* Ref.get(entry.nativePromptSuggestionsObserved))) ||
+              nativePromptSuggestionRuns.get(input.appThread.id) === input.runId
+            ) {
+              return;
+            }
+            const settings = yield* serverSettings.value.getSettings.pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (!settings?.promptSuggestionsEnabled) {
+              return;
+            }
+            const modelSelection = resolveProjectSettings(settings, input.appThread.projectId)
+              .settings.textGenerationModelSelection;
+            const runFallback = Effect.gen(function* () {
+              const records = yield* projectionStore.getThreadRecords(
+                input.appThread.id,
+                ["messages"],
+                { messageRoles: ["user", "assistant"] },
+              );
+              if (records.thread.deletedAt !== null || records.thread.archivedAt !== null) {
+                return;
+              }
+              const conversation = formatPromptSuggestionContext(
+                records.messages.filter((message) => !message.streaming),
+              );
+              if (conversation.length === 0) return;
+              // Providers run in a working directory; prediction must not read a checkout.
+              const cwd = yield* fileSystem.makeTempDirectoryScoped({
+                prefix: "t3-prompt-suggestion-",
+              });
+              const generated = yield* textGeneration.value.generatePromptSuggestion({
+                cwd,
+                conversation,
+                modelSelection,
+                projectId: records.thread.projectId,
+                responseTimeout: PROMPT_SUGGESTION_TIMEOUT,
+              });
+              if (/\p{Cc}/u.test(generated.suggestion.replaceAll(/[\t\n\r]/g, ""))) return;
+              const text = offerablePromptSuggestion(
+                { message: input.message, appThread: input.appThread },
+                generated.suggestion,
+              );
+              if (text === null) return;
+              if (
+                !(yield* promptSuggestionsEnabled) ||
+                nativePromptSuggestionRuns.get(input.appThread.id) === input.runId
+              ) {
+                return;
+              }
+              const shell = yield* projectionStore.getThreadShell(input.appThread.id);
+              if (
+                shell === null ||
+                shell.archivedAt !== null ||
+                (shell.activeRunId !== null && shell.activeRunId !== input.runId)
+              ) {
+                return;
+              }
+              yield* recordPromptSuggestion(input.appThread.id, input.runId, text);
+            }).pipe(
+              Effect.scoped,
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : Effect.logDebug("orchestration-v2.text-generation-prompt-suggestion-failed", {
+                      error: causeErrorTag(cause),
+                    }),
+              ),
+              Effect.interruptible,
+            );
+            yield* runFallback.pipe(FiberMap.run(fallbackPromptSamplers, input.appThread.id));
+          },
+        ),
       } satisfies ProviderSessionManagerV2Shape);
     }),
   );

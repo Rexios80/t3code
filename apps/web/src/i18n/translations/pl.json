@@ -9813,7 +9813,6 @@
   "a8db80235fa5f820": "Przywróć domyślną liczbę przechowywanych pominiętych uruchomień",
   "b02798098387a77e": "Przechowywane pominięte uruchomienia",
   "bb45f1f3e73b1a88": "Mieszane",
-  "8c876bf61f962449": "Pokazuj przewidywaną następną wiadomość w pustym composerze po turze, u dostawców, którzy to obsługują. W przeglądarce i na komputerze wpisuje ją Tab, na telefonie spacja. Każda to dodatkowe zapisane żądanie w ramach Twojego planu. Otwarte wątki mogą wymagać restartu, by uwzględnić zmianę.",
   "ab8c13ed56c1c28b": "Proponuj następny prompt",
   "bfe8496c33b2169d": "Kompaktowanie w tle",
   "067782c1b7be5387": "W systemach Windows i Linux przygotowuje worktree nowego wątku podczas pisania. Jeśli nie wyślesz wiadomości, zostanie usunięty po pięciu minutach. Na Macu klonuje nowe worktree z checkoutu w pamięci podręcznej, usuwanego po wyłączeniu tej opcji.",
@@ -14137,5 +14136,6 @@
   "de0a0f7125d0005d": "Zatwierdź",
   "540c4e1590706994": "Zatwierdzono lokalnie w T3 Code. Kliknij, aby usunąć.",
   "60ce730c0c606665": "Zatwierdź lokalnie w T3 Code. Resetuje się po wypchnięciu nowych commitów.",
-  "8061c7eecb203b1c": "Zatwierdzono lokalnie"
+  "8061c7eecb203b1c": "Zatwierdzono lokalnie",
+  "cd9ca3ef769275cd": "Pokazuj przewidywaną następną wiadomość w pustym composerze po turze. W przeglądarce i na komputerze wpisuje ją Tab, na telefonie spacja. Korzysta z własnej predykcji dostawcy, gdy jest obsługiwana, a w przeciwnym razie z modelu generowania tekstu. Otwarte wątki mogą wymagać restartu, by uwzględnić zmianę."
 }

@@ -10213,6 +10213,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             return withStartupPhase(session);
           },
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          supportsNativePromptSuggestions: true,
           isUsageLoginCurrent,
           onTurnItemDelivered: (item) => {
             undeliveredResults.delete(item);

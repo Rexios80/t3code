@@ -19501,6 +19501,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           },
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          supportsNativePromptSuggestions: true,
           backgroundTasksEndWithProcess: true,
           // Finished background work owes Claude a wake. From waking up to its first answer, only the
           // turn it asked for shows that Claude works.

@@ -297,6 +297,7 @@ it.effect(
           const unsupported = (operation: string) =>
             Effect.fail(new TextGenerationError({ operation, detail: "unused" }));
           return {
+            generatePromptSuggestion: () => unsupported("generatePromptSuggestion"),
             generateCommitMessage: () => unsupported("generateCommitMessage"),
             generatePrContent: () => unsupported("generatePrContent"),
             generateBranchName: () => unsupported("generateBranchName"),

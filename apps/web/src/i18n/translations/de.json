@@ -9349,7 +9349,6 @@
   "a8db80235fa5f820": "Behaltene übersprungene Läufe auf Standard zurücksetzen",
   "b02798098387a77e": "Behaltene übersprungene Läufe",
   "bb45f1f3e73b1a88": "Gemischt",
-  "8c876bf61f962449": "Nach einer Runde eine vorhergesagte nächste Nachricht im leeren Eingabefeld anzeigen, sofern der Anbieter das unterstützt. Im Web und auf dem Desktop übernimmt Tab sie, auf Mobilgeräten die Leertaste. Jede ist eine zusätzliche gecachte Anfrage in deinem Tarif. Offene Threads übernehmen eine Änderung eventuell erst nach einem Neustart.",
   "ab8c13ed56c1c28b": "Nächsten Prompt vorschlagen",
   "bfe8496c33b2169d": "Komprimierung im Hintergrund",
   "067782c1b7be5387": "Bereitet unter Windows und Linux den Worktree eines neuen Threads vor, während du tippst. Wenn du nicht sendest, wird er nach fünf Minuten gelöscht. Auf einem Mac werden neue Worktrees aus einem zwischengespeicherten Checkout geklont, der beim Deaktivieren gelöscht wird.",
@@ -13518,5 +13517,6 @@
   "de0a0f7125d0005d": "Freigeben",
   "540c4e1590706994": "Lokal in T3 Code freigegeben. Zum Aufheben klicken.",
   "60ce730c0c606665": "Lokal in T3 Code freigeben. Wird bei neuen Commits zurückgesetzt.",
-  "8061c7eecb203b1c": "Lokal freigegeben"
+  "8061c7eecb203b1c": "Lokal freigegeben",
+  "cd9ca3ef769275cd": "Nach einer Runde eine vorhergesagte nächste Nachricht im leeren Eingabefeld anzeigen. Im Web und auf dem Desktop übernimmt Tab sie, auf Mobilgeräten die Leertaste. Nutzt die eigene Vorhersage des Anbieters, sofern unterstützt, andernfalls das Textgenerierungsmodell. Offene Threads übernehmen eine Änderung eventuell erst nach einem Neustart."
 }

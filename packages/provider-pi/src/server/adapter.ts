@@ -4269,6 +4269,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         canResumeAfterRestart: true,
         idleTimeoutMs: PI_IDLE_CACHE_WARMING_MS,
         events: Stream.fromQueue(events),
+        supportsNativePromptSuggestions: true,
         backgroundTasksEndWithProcess: true,
         // An async pi-subagents run or outlived open tool dies with the Pi process, so the session stays loaded.
         hasPendingBackgroundWork: Effect.sync(

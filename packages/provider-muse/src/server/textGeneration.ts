@@ -37,6 +37,7 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildPromptSuggestionPrompt,
   buildThreadTitlePrompt,
 } from "@t3tools/provider-core/server/textGenerationPrompts";
 import {
@@ -350,6 +351,21 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     );
   });
 
+  const generatePromptSuggestion: ProviderTextGeneration["generatePromptSuggestion"] = Effect.fn(
+    "MuseTextGeneration.generatePromptSuggestion",
+  )(function* (input) {
+    const generated = yield* runMuseJson({
+      operation: "generatePromptSuggestion",
+      ...buildPromptSuggestionPrompt({ conversation: input.conversation }),
+      modelSelection: input.modelSelection,
+    }).pipe(
+      timeoutResponse({
+        operation: "generatePromptSuggestion",
+        responseTimeout: input.responseTimeout,
+      }),
+    );
+    return { suggestion: generated.suggestion.trim() };
+  });
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     "MuseTextGeneration.generateCommitMessage",
   )(function* (input) {
@@ -428,6 +444,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     };
   });
   return {
+    generatePromptSuggestion,
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

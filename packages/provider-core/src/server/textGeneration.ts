@@ -11,6 +11,19 @@ import type * as Effect from "effect/Effect";
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
 import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
 
+export interface PromptSuggestionGenerationInput {
+  cwd: string;
+  conversation: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+  /** How long to wait for the model's answer once the provider is ready, not for it to start. */
+  responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+}
+
+export interface PromptSuggestionGenerationResult {
+  suggestion: string;
+}
+
 export interface CommitMessageGenerationInput {
   cwd: string;
   branch: string | null;
@@ -148,6 +161,10 @@ export interface ApprovalReasonGenerationResult {
 }
 
 export interface ProviderTextGeneration {
+  readonly generatePromptSuggestion: (
+    input: PromptSuggestionGenerationInput,
+  ) => Effect.Effect<PromptSuggestionGenerationResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

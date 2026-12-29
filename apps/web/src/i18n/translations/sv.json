@@ -8849,7 +8849,6 @@
   "a8db80235fa5f820": "Återställ antal sparade överhoppade körningar till standard",
   "b02798098387a77e": "Sparade överhoppade körningar",
   "bb45f1f3e73b1a88": "Blandat",
-  "8c876bf61f962449": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång, för leverantörer som stöder det. Tab använder det på webben och datorn, mellanslag i mobilen. Varje förslag är en extra cachad begäran i ditt abonnemang. Öppna trådar kan behöva startas om för att ta in en ändring.",
   "ab8c13ed56c1c28b": "Föreslå nästa prompt",
   "bfe8496c33b2169d": "Komprimering i bakgrunden",
   "067782c1b7be5387": "På Windows och Linux förbereds en ny tråds worktree medan du skriver. Om du inte skickar raderas den efter fem minuter. På en Mac klonas nya worktrees från en cachad utcheckning, som raderas när du stänger av detta.",
@@ -13004,5 +13003,6 @@
   "de0a0f7125d0005d": "Godkänn",
   "540c4e1590706994": "Godkänd lokalt i T3 Code. Klicka för att rensa.",
   "60ce730c0c606665": "Godkänn lokalt i T3 Code. Återställs om nya commits pushas.",
-  "8061c7eecb203b1c": "Godkänd lokalt"
+  "8061c7eecb203b1c": "Godkänd lokalt",
+  "cd9ca3ef769275cd": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång. Tab använder det på webben och datorn, mellanslag i mobilen. Använder leverantörens egen förutsägelse när det stöds, annars modellen för textgenerering. Öppna trådar kan behöva startas om för att ta in en ändring."
 }

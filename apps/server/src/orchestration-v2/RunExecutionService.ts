@@ -60,6 +60,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { PROVIDER_STOP_REASON_SIGNAL } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { readMessageMediaSizes, readViewedImageSize } from "../assets/MessageMediaSizes.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -904,6 +905,9 @@ export const layer: Layer.Layer<
     const eventSink = yield* EventSink.EventSinkV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+    const providerSessions = yield* Effect.serviceOption(
+      ProviderSessionManager.ProviderSessionManagerV2,
+    );
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const backgroundCompactionEnabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.backgroundCompactionEnabled),
@@ -1720,14 +1724,28 @@ export const layer: Layer.Layer<
           // as a stored Stop request, so a racing Stop stays authoritative.
           const settle = Effect.gen(function* () {
             const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
-            if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
-              yield* writeTerminal(terminal);
-            }
+            return (
+              (handedOff && (yield* writeTerminal({ ...terminal, status: "completed" }))) ||
+              ((yield* writeTerminal(terminal)) && terminal.status === "completed")
+            );
           });
-          yield* retryStorageUnavailable(
+          const runCompleted = yield* retryStorageUnavailable(
             settle,
             "orchestration V2 root run finalization write failed",
           );
+          if (
+            runCompleted &&
+            Option.isSome(providerSessions) &&
+            input.session.supportsNativePromptSuggestions !== true &&
+            input.resume !== true
+          ) {
+            yield* providerSessions.value.schedulePromptSuggestion({
+              providerSessionId: input.providerSessionId,
+              appThread: input.appThread,
+              runId: input.run.id,
+              message: input.message,
+            });
+          }
           if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {
             yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
             idleFlushClosed = true;

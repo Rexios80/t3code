@@ -8577,7 +8577,6 @@
   "a8db80235fa5f820": "Reset skipped runs kept to default",
   "b02798098387a77e": "Skipped runs kept",
   "bb45f1f3e73b1a88": "Mixed",
-  "8c876bf61f962449": "Show a predicted next message in the empty composer after a turn, for providers that support it. Tab uses it on web and desktop, Space on mobile. Each is an extra cached request on your plan. Open threads may need a restart to pick up a change.",
   "ab8c13ed56c1c28b": "Suggest next prompt",
   "bfe8496c33b2169d": "Background compaction",
   "067782c1b7be5387": "On Windows and Linux, prepares a new thread’s worktree while you type. If you don’t send, it’s deleted after five minutes. On a Mac, clones new worktrees from a cached checkout, which is deleted when you turn this off.",
@@ -12730,5 +12729,6 @@
   "de0a0f7125d0005d": "Sign off",
   "540c4e1590706994": "Signed off locally in T3 Code. Click to clear.",
   "60ce730c0c606665": "Sign off locally in T3 Code. Resets if new commits are pushed.",
-  "8061c7eecb203b1c": "Signed off locally"
+  "8061c7eecb203b1c": "Signed off locally",
+  "cd9ca3ef769275cd": "Show a predicted next message in the empty composer after a turn. Tab uses it on web and desktop, Space on mobile. Uses the provider's own prediction where supported, otherwise the text generation model. Open threads may need a restart to pick up a change."
 }

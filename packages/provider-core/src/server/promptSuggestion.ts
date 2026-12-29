@@ -2,13 +2,19 @@ import {
   isCompactionCommandMessage,
   isDelegatedAppThread,
 } from "@t3tools/contracts/orchestrationV2";
-import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
+import {
+  ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+  isAttachmentOnlyBootstrapPrompt,
+} from "@t3tools/shared/composerContextReferences";
 import { causeErrorTag } from "@t3tools/shared/observability";
+import { voiceMessageDuration } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type * as Scope from "effect/Scope";
 
 import type { ProviderAdapterTurnInput } from "./ProviderAdapter.ts";
+import { limitTitleMessage, type ThreadTitleMessage, VOICE_MESSAGE } from "./threadTitleContext.ts";
 
 // A delivered steer has its own sender and attachments, with no inline history from the opening prompt.
 export function promptSuggestionSource(
@@ -88,6 +94,60 @@ export function offerablePromptSuggestion(
     return null;
   }
   return text;
+}
+
+const MAX_SUGGESTION_CONTEXT = 8_000;
+const MAX_SUGGESTION_MESSAGE = 3_000;
+const MAX_SUGGESTION_MESSAGES = 12;
+const EARLIER_MESSAGES_OMITTED = "[Earlier messages omitted]\n\n";
+
+/** Formats the recent user/assistant exchange for text-generation prompt prediction. */
+export function formatPromptSuggestionContext(messages: ReadonlyArray<ThreadTitleMessage>): string {
+  const kept: Array<string> = [];
+  let remaining = MAX_SUGGESTION_CONTEXT - EARLIER_MESSAGES_OMITTED.length;
+  let omitted = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const source = messages[index]!;
+    const message = isAttachmentOnlyBootstrapPrompt(source.text) ? { ...source, text: "" } : source;
+    if (
+      message.role === "system" ||
+      message.role === "reasoning" ||
+      isCompactionCommandMessage(message) ||
+      (!message.text.trim() && !message.attachments?.length)
+    ) {
+      continue;
+    }
+    const text = assistantCitationsToPlainText(message.text).trim();
+    const names = message.attachments
+      ?.map((attachment) =>
+        voiceMessageDuration(attachment) === null ? attachment.name : VOICE_MESSAGE,
+      )
+      .join(", ");
+    const contents = [text, ...(names ? [`[Attachments: ${names}]`] : [])]
+      .filter(Boolean)
+      .join("\n");
+    if (!contents) continue;
+    // Without a completed assistant reply at the end, the text model has no outcome to follow up on.
+    if (kept.length === 0 && message.role !== "assistant") return "";
+    if (kept.length >= MAX_SUGGESTION_MESSAGES) {
+      omitted = true;
+      break;
+    }
+    const prefix = `${message.role.toUpperCase()}:\n`;
+    const budget = Math.min(MAX_SUGGESTION_MESSAGE, remaining) - prefix.length - 2;
+    const limited = budget > 0 ? limitTitleMessage(contents, budget) : "";
+    if (!limited) {
+      omitted = true;
+      break;
+    }
+    if (limited !== contents) omitted = true;
+    const entry = prefix + limited;
+    kept.push(entry);
+    remaining -= entry.length + 2;
+  }
+  if (kept.length === 0) return "";
+  kept.reverse();
+  return `${omitted ? EARLIER_MESSAGES_OMITTED : ""}${kept.join("\n\n")}`;
 }
 
 /**
