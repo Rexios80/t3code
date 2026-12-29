@@ -39,6 +39,7 @@ import {
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -48,6 +49,7 @@ import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
   discoverFolders,
+  isScratchWorkspaceRoot,
   mergeProjectFolders,
   projectFolders,
   sameProjectFolders,
@@ -217,6 +219,7 @@ export const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const serverConfig = yield* ServerConfig.ServerConfig;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -251,6 +254,21 @@ export const make = Effect.gen(function* () {
     deletedAt: row.deletedAt,
   });
 
+  const filterScratchDiscovered = Effect.fn("ProjectService.filterScratchDiscovered")(function* (
+    workspaceRoot: string,
+    trackedFolders: ReadonlyArray<ProjectTrackedFolder>,
+  ) {
+    if (!trackedFolders.some((folder) => folder.discovered === true)) return trackedFolders;
+    const isScratch = yield* isScratchWorkspaceRoot(workspaceRoot).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(ServerConfig.ServerConfig, serverConfig),
+    );
+    return isScratch
+      ? trackedFolders.filter((folder) => folder.discovered !== true)
+      : trackedFolders;
+  });
+
   // Clients read `trackedFolders` off the project, so the stored list is brought back in step
   // with the disk when a project is read, at most this often. Server work reads the disk itself.
   const folderSyncDue = new Map<ProjectId, number>();
@@ -269,6 +287,7 @@ export const make = Effect.gen(function* () {
     const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.provideService(ServerConfig.ServerConfig, serverConfig),
       folderScans.withPermits(1),
       Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
     );
@@ -296,11 +315,13 @@ export const make = Effect.gen(function* () {
     if (row.deletedAt === null) {
       yield* syncFolders(row).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
     }
-    const enrichment =
+    const [enrichment, trackedFolders] = yield* Effect.all([
       row.deletedAt === null
-        ? yield* projectEnrichment.getAvailable(row.workspaceRoot)
-        : yield* projectEnrichment.peek(row.workspaceRoot);
-    return toProject(row, enrichment);
+        ? projectEnrichment.getAvailable(row.workspaceRoot)
+        : projectEnrichment.peek(row.workspaceRoot),
+      filterScratchDiscovered(row.workspaceRoot, row.trackedFolders),
+    ]);
+    return toProject({ ...row, trackedFolders }, enrichment);
   });
 
   const readRow = (projectId: ProjectId, options?: { readonly includeDeleted?: boolean }) =>
@@ -349,6 +370,7 @@ export const make = Effect.gen(function* () {
     projectFolders({ workspaceRoot, trackedFolders: added }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.provideService(ServerConfig.ServerConfig, serverConfig),
     );
 
   const normalizeTrackedFolders = Effect.fn("ProjectService.normalizeTrackedFolders")(function* (
@@ -1032,13 +1054,21 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const enrichShell = (shell: OrchestrationProjectShell) =>
-    projectEnrichment.getAvailable(shell.workspaceRoot).pipe(
-      Effect.map((enrichment) => ({
-        ...shell,
-        repositoryIdentity: enrichment.repositoryIdentity,
-      })),
-    );
+  const enrichShell = Effect.fn("ProjectService.enrichShell")(function* (
+    shell: OrchestrationProjectShell,
+  ) {
+    const [enrichment, trackedFolders] = yield* Effect.all([
+      projectEnrichment.getAvailable(shell.workspaceRoot),
+      shell.trackedFolders === undefined
+        ? Effect.undefined
+        : filterScratchDiscovered(shell.workspaceRoot, shell.trackedFolders),
+    ]);
+    return {
+      ...shell,
+      ...(trackedFolders === undefined ? {} : { trackedFolders }),
+      repositoryIdentity: enrichment.repositoryIdentity,
+    };
+  });
 
   const getShell: ProjectService["Service"]["getShell"] = Effect.fn("ProjectService.getShell")(
     function* (projectId) {

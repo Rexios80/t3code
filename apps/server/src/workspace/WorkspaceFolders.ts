@@ -30,6 +30,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -474,6 +475,26 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   };
 });
 
+export const isScratchWorkspaceRoot = Effect.fn("WorkspaceFolders.isScratchWorkspaceRoot")(
+  function* (
+    workspaceRoot: string,
+  ): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+    const path = yield* Path.Path;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const home = yield* HostProcess.HomeDirectory;
+    const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const scratchRoot = Option.isSome(serverConfig)
+      ? path.resolve(serverConfig.value.baseDir, "scratch")
+      : path.resolve(home, ".t3", "scratch");
+    const root = path.resolve(expandHomePath(workspaceRoot.trim(), home));
+    if (isWithinRoot(path, root, scratchRoot)) return true;
+    const realPath = (target: string) =>
+      fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+    const [realRoot, realScratchRoot] = yield* Effect.all([realPath(root), realPath(scratchRoot)]);
+    return isWithinRoot(path, realRoot, realScratchRoot);
+  },
+);
+
 /**
  * The repositories inside a project folder, read from disk: the ones a scan finds there, less
  * those the project's `t3.json` leaves out. A folder outside it is never found this way, since
@@ -484,6 +505,10 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
 ): Effect.fn.Return<ReadonlyArray<ProjectTrackedFolder>, never, FileSystem.FileSystem | Path.Path> {
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
+  const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
+  // Scratch ("No project") threads create ad-hoc repos inside the scratch root; never promote them
+  // into tracked project repositories.
+  if (yield* isScratchWorkspaceRoot(root)) return [];
   // One discovery reads each `.gitmodules` once; a failed read is tried again.
   const declarations = yield* Cache.makeWith(readDeclaredSubmodules(fileSystem), {
     capacity: 64,
@@ -491,7 +516,6 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   });
   const declaredSubmodules: DeclaredSubmodules = (filePath) => Cache.get(declarations, filePath);
   const { realPath, ownsHistory } = yield* folderProbes(declaredSubmodules);
-  const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
   const ignored = (
     parseT3ProjectFile(
       yield* readRegularFile(path.join(root, T3_PROJECT_FILE_NAME)).pipe(
@@ -590,6 +614,7 @@ export const sameProjectFolders = (
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolders = yield* TaskFolderStore.TaskFolderStore;
   const git = yield* GitVcsDriver.GitVcsDriver;
@@ -617,11 +642,15 @@ const make = Effect.gen(function* () {
   const foldersOf = (project: {
     readonly workspaceRoot: string;
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
-  }) =>
-    projectFolders(project).pipe(
+  }) => {
+    const base = projectFolders(project).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
+    return Option.isSome(serverConfig)
+      ? Effect.provideService(base, ServerConfig.ServerConfig, serverConfig.value)
+      : base;
+  };
 
   // `identity` is `root` in the checkout the thread's was made from: it names the same submodule
   // in every worktree. `budget` is shared by one listing: a `.gitmodules` file is untrusted, and
