@@ -91,6 +91,27 @@ export class GitHubStackRebaseFailedError extends Schema.TaggedError<GitHubStack
   }
 }
 
+export class GitHubStackAdminMergeFailedError extends Schema.TaggedError<GitHubStackAdminMergeFailedError>()(
+  "GitHubStackAdminMergeFailedError",
+  { ...stackErrorIdentity, completed: Schema.Int, total: Schema.Int, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    const detail =
+      this.cause instanceof Error && this.cause.message !== ""
+        ? this.cause.message
+        : typeof this.cause === "object" &&
+            this.cause !== null &&
+            "message" in this.cause &&
+            typeof this.cause.message === "string" &&
+            this.cause.message !== ""
+          ? this.cause.message
+          : "Merge failed.";
+    return this.completed > 0
+      ? `Admin stack merge stopped at PR #${this.number} after merging ${this.completed} of ${this.total} layers: ${detail}`
+      : `Admin stack merge failed at PR #${this.number}: ${detail}`;
+  }
+}
+
 export type GitHubStackActionError =
   | GitHubStackChangedError
   | GitHubStackUnsupportedError
@@ -98,7 +119,8 @@ export type GitHubStackActionError =
   | GitHubStackMergeRejectedError
   | GitHubStackMergePendingError
   | GitHubStackPermissionError
-  | GitHubStackRebaseFailedError;
+  | GitHubStackRebaseFailedError
+  | GitHubStackAdminMergeFailedError;
 
 const MergeResponse = Schema.Struct({
   status: Schema.Literals(["pending", "merged", "enqueued", "failed"]),
@@ -110,7 +132,10 @@ const MergeResponse = Schema.Struct({
 
 const decodeMergeResponse = Schema.decodeEffect(Schema.fromJsonString(MergeResponse));
 
-export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* <E>(input: {
+export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* <
+  E,
+  E2 = never,
+>(input: {
   cwd: string;
   repository: string;
   host: string;
@@ -118,9 +143,15 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
   stackNumber: number;
   expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
   action: PullRequestAction;
+  admin?: boolean;
   resolveMergeMethod: (
     branch: string,
   ) => Effect.Effect<Exclude<PullRequestMergeMethod, "fast-forward">, E>;
+  adminMergeLayer?: (input: {
+    readonly number: number;
+    readonly expectedHeadSha: string;
+    readonly mergeMethod: Exclude<PullRequestMergeMethod, "fast-forward">;
+  }) => Effect.Effect<unknown, E2>;
 }) {
   const api = yield* GitHubRest.GitHubRest;
   const identity = {
@@ -241,6 +272,97 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
   const mergeMethod = yield* input.resolveMergeMethod(stack.base);
   // Auto-merge is armed by the caller's GraphQL mutation once the layers are pinned here.
   if (input.action === "enable-auto-merge") return mergeMethod;
+  if (input.admin === true) {
+    const adminMergeLayer = input.adminMergeLayer;
+    if (adminMergeLayer === undefined) {
+      return yield* new GitHubStackUnsupportedError({ ...identity });
+    }
+    yield* api.rest({
+      host: input.host,
+      operation: "runGitHubStackAction",
+      method: "POST",
+      path: `${endpoint}/stacks/${stack.number}/unstack`,
+      discardSuccessBody: true,
+    });
+    const retargetToBase = (number: number) =>
+      api.rest({
+        host: input.host,
+        operation: "runGitHubStackAction",
+        method: "PATCH",
+        path: `${endpoint}/pulls/${number}`,
+        body: { base: stack.base },
+        discardSuccessBody: true,
+      });
+    const above = stack.layers.slice(targetIndex + 1).find((layer) => layer.state === "open");
+    const isTransientStackMergeError = (cause: unknown) => {
+      const message =
+        cause instanceof Error
+          ? cause.message
+          : typeof cause === "object" && cause !== null && "message" in cause
+            ? String(cause.message)
+            : "";
+      return /base branch was modified|not mergeable|mergeability/i.test(message);
+    };
+    for (let index = 0; index < open.length; index++) {
+      const layer = open[index]!;
+      const nextLayer = open[index + 1] ?? above;
+      if (index === 0 && stack.layers[0]?.number !== layer.number) {
+        yield* retargetToBase(layer.number).pipe(
+          Effect.mapError(
+            (cause) =>
+              new GitHubStackAdminMergeFailedError({
+                ...identity,
+                number: layer.number,
+                completed: index,
+                total: open.length,
+                cause,
+              }),
+          ),
+        );
+      }
+      if (nextLayer !== undefined) {
+        yield* retargetToBase(nextLayer.number).pipe(
+          Effect.mapError(
+            (cause) =>
+              new GitHubStackAdminMergeFailedError({
+                ...identity,
+                number: nextLayer.number,
+                completed: index,
+                total: open.length,
+                cause,
+              }),
+          ),
+        );
+      }
+      const mergeAttempt = adminMergeLayer({
+        number: layer.number,
+        expectedHeadSha: layer.headSha!,
+        mergeMethod,
+      });
+      // After merging a lower layer into trunk, GitHub can briefly report the next PR as
+      // unmergeable while recomputing its merge commit against the advanced base branch.
+      let merged = false;
+      for (let attempt = 0; !merged; attempt++) {
+        const outcome = yield* mergeAttempt.pipe(Effect.result);
+        if (Result.isSuccess(outcome)) {
+          merged = true;
+          break;
+        }
+        if (index > 0 && attempt < 3 && isTransientStackMergeError(outcome.failure)) {
+          yield* Effect.sleep(1_000 * 2 ** attempt);
+          continue;
+        }
+        return yield* new GitHubStackAdminMergeFailedError({
+          ...identity,
+          number: layer.number,
+          completed: index,
+          total: open.length,
+          cause: outcome.failure,
+        });
+      }
+    }
+    return;
+  }
   const decode = (raw: string) =>
     decodeMergeResponse(raw).pipe(
       Effect.mapError((cause) => new GitHubStackResponseInvalidError({ ...identity, cause })),

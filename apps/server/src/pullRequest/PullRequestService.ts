@@ -71,6 +71,7 @@ import {
   type PullRequestReviewerCandidatesInput,
   type PullRequestReviewerRequestInput,
   type PullRequestLabelCandidateList,
+  type PullRequestAssigneeChangeInput,
   type PullRequestLabelChangeInput,
   type PullRequestSetFilesViewedInput,
   type PullRequestState,
@@ -312,6 +313,15 @@ export class PullRequestService extends Context.Service<
     readonly addressedProject: (
       projectId: ProjectId,
     ) => Effect.Effect<OrchestrationProjectShell | undefined, PullRequestError>;
+    /** Supported repositories tracked by this project (its root and any tracked folders). */
+    readonly projectRepositories: (projectId: ProjectId) => Effect.Effect<
+      ReadonlyArray<{
+        readonly host: string;
+        readonly repository: string;
+        readonly workspaceRoot: string;
+      }>,
+      PullRequestError
+    >;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
       mode?: "conversation",
@@ -342,6 +352,15 @@ export class PullRequestService extends Context.Service<
     readonly rerunChecks: (
       input: PullRequestRef & { readonly check?: string },
     ) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, PullRequestError>;
+    /** Triggers a manual workflow run (e.g. GitHub Actions workflow_dispatch). */
+    readonly dispatchWorkflow: (input: {
+      readonly projectId: ProjectId;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly workflow: string;
+      readonly ref: string;
+      readonly inputs?: Readonly<Record<string, string>> | undefined;
+    }) => Effect.Effect<void, PullRequestError>;
     readonly update: (input: PullRequestUpdateInput) => Effect.Effect<void, PullRequestError>;
     readonly comment: (input: PullRequestCommentInput) => Effect.Effect<void, PullRequestError>;
     readonly updateComment: (
@@ -382,6 +401,9 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<PullRequestLabelCandidateList, PullRequestError>;
     readonly setLabels: (
       input: PullRequestLabelChangeInput,
+    ) => Effect.Effect<void, PullRequestError>;
+    readonly setAssignees: (
+      input: PullRequestAssigneeChangeInput,
     ) => Effect.Effect<void, PullRequestError>;
     readonly invalidate: (
       input: PullRequestInvalidateInput,
@@ -817,6 +839,9 @@ function withRateLimitBackoff(
     ...(api.rerunChecks === undefined
       ? {}
       : { rerunChecks: interactive("rerunChecks", api.rerunChecks) }),
+    ...(api.dispatchWorkflow === undefined
+      ? {}
+      : { dispatchWorkflow: interactive("dispatchWorkflow", api.dispatchWorkflow) }),
     ...(api.updateChangeRequest === undefined
       ? {}
       : {
@@ -833,6 +858,9 @@ function withRateLimitBackoff(
       ? {}
       : { listLabelCandidates: interactive("listLabelCandidates", api.listLabelCandidates) }),
     ...(api.setLabels === undefined ? {} : { setLabels: interactive("setLabels", api.setLabels) }),
+    ...(api.setAssignees === undefined
+      ? {}
+      : { setAssignees: interactive("setAssignees", api.setAssignees) }),
     ...(api.listRepositoryLabels === undefined
       ? {}
       : { listRepositoryLabels: interactive("listRepositoryLabels", api.listRepositoryLabels) }),
@@ -1582,6 +1610,17 @@ const make = Effect.gen(function* () {
           ? own.project
           : { ...own.project, repositoryIdentity: { ...identity, provider: own.kind } };
       }),
+    );
+
+  const projectRepositories: PullRequestService["Service"]["projectRepositories"] = (projectId) =>
+    listWorkspaceProjects({ projectId }).pipe(
+      Effect.map(({ supported }) =>
+        supported.map((entry) => ({
+          host: entry.host,
+          repository: entry.repository,
+          workspaceRoot: entry.project.workspaceRoot,
+        })),
+      ),
     );
 
   const changes: PullRequestService["Service"]["changes"] = (input) =>
@@ -2813,6 +2852,20 @@ const make = Effect.gen(function* () {
             }),
           );
         }
+        if (
+          input.admin === true &&
+          (input.action !== "merge" || project.api.capabilities.adminMerge !== true)
+        ) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail:
+                input.action !== "merge"
+                  ? "Admin merge bypass is only supported for immediate merges."
+                  : "This host does not support admin merge bypass.",
+            }),
+          );
+        }
         // Refuse unsupported strategies; providers silently map unrecognized methods to their default.
         if (
           input.mergeMethod !== undefined &&
@@ -2868,7 +2921,7 @@ const make = Effect.gen(function* () {
             }
             const mergeSettings =
               project.api.mergeMessageRewrite !== undefined &&
-              input.stackNumber === undefined &&
+              (input.stackNumber === undefined || input.admin === true) &&
               (input.action === "merge" || input.action === "enable-auto-merge")
                 ? serverSettings.getSettings.pipe(
                     Effect.map(
@@ -2909,6 +2962,7 @@ const make = Effect.gen(function* () {
                     ...(input.updateMethod === undefined
                       ? {}
                       : { updateMethod: input.updateMethod }),
+                    ...(input.admin === undefined ? {} : { admin: input.admin }),
                   })
                   .pipe(
                     Effect.ensuring(
@@ -2930,7 +2984,8 @@ const make = Effect.gen(function* () {
                           ? input.repository.trim()
                           : project.repository,
                       summary:
-                        value === undefined || input.stackNumber !== undefined
+                        value === undefined ||
+                        (input.stackNumber !== undefined && input.admin !== true)
                           ? undefined
                           : toSummary(project, value, observedAt, true),
                     })),
@@ -3059,9 +3114,18 @@ const make = Effect.gen(function* () {
             }),
           );
         }
+        if (input.baseBranch !== undefined && project.api.capabilities.edit?.baseBranch !== true) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "update",
+              detail: "This host does not support changing a pull request's base branch.",
+            }),
+          );
+        }
         if (
           input.title === undefined &&
           input.body === undefined &&
+          input.baseBranch === undefined &&
           input.maintainerCanModify === undefined
         ) {
           return Effect.fail(
@@ -3081,6 +3145,7 @@ const make = Effect.gen(function* () {
             : { maintainerCanModify: input.maintainerCanModify }),
           ...(input.title === undefined ? {} : { title: input.title }),
           ...(input.body === undefined ? {} : { body: input.body }),
+          ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
         }).pipe(Effect.mapError(toPullRequestError("update")));
       }),
     );
@@ -3479,6 +3544,40 @@ const make = Effect.gen(function* () {
                   labels: input.labels,
                   applied: input.applied,
                 }).pipe(Effect.mapError(toPullRequestError("setLabels"))),
+          ),
+        );
+      }),
+    );
+
+  const setAssignees: PullRequestService["Service"]["setAssignees"] = (input) =>
+    requireProject(input).pipe(
+      Effect.flatMap((project): Effect.Effect<void, PullRequestError> => {
+        const change = project.api.setAssignees;
+        if (change === undefined) {
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "setAssignees",
+              detail: "This host cannot change the assignees on a change request.",
+            }),
+          );
+        }
+        return viewerPermissionsOf(project, input, "setAssignees").pipe(
+          Effect.flatMap((viewer): Effect.Effect<void, PullRequestError> =>
+            viewer.labels === false
+              ? Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "setAssignees",
+                    detail: "You do not have permission to change assignees on this pull request.",
+                  }),
+                )
+              : change({
+                  cwd: project.project.workspaceRoot,
+                  repository: project.repository,
+                  host: project.host,
+                  number: input.number,
+                  assignees: input.assignees,
+                  applied: input.applied,
+                }).pipe(Effect.mapError(toPullRequestError("setAssignees"))),
           ),
         );
       }),
@@ -5158,6 +5257,32 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const dispatchWorkflow: PullRequestService["Service"]["dispatchWorkflow"] = Effect.fn(
+    "PullRequestService.dispatchWorkflow",
+  )(function* (input) {
+    const project = yield* requireProject({
+      projectId: input.projectId,
+      host: input.host,
+      repository: input.repository,
+      number: 1,
+    });
+    const dispatch = project.api.dispatchWorkflow;
+    if (dispatch === undefined) {
+      return yield* new PullRequestOperationError({
+        operation: "dispatchWorkflow",
+        detail: "This host cannot dispatch CI workflows.",
+      });
+    }
+    yield* dispatch({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      workflow: input.workflow,
+      ref: input.ref,
+      ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
+    }).pipe(Effect.mapError(toPullRequestError("dispatchWorkflow")));
+  });
+
   const runActionAndInvalidate: PullRequestService["Service"]["runAction"] = Effect.fn(
     "PullRequestService.runActionAndInvalidate",
   )(function* (input) {
@@ -5402,6 +5527,7 @@ const make = Effect.gen(function* () {
     changes,
     servesProject,
     addressedProject,
+    projectRepositories,
     preview: credentialCached(preview),
     threadComments,
     diff: credentialCached(diff),
@@ -5414,6 +5540,7 @@ const make = Effect.gen(function* () {
     runAction: runActionAndInvalidate,
     checkLogs,
     rerunChecks,
+    dispatchWorkflow,
     update: invalidatedByMutation(update),
     comment: invalidatedByMutation(comment),
     updateComment: invalidatedByMutation(updateComment),
@@ -5426,6 +5553,7 @@ const make = Effect.gen(function* () {
     requestReviewers: invalidatedByMutation(requestReviewers),
     labelCandidates,
     setLabels: invalidatedByMutation(setLabels),
+    setAssignees: invalidatedByMutation(setAssignees),
     invalidate,
   });
 });

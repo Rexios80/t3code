@@ -303,6 +303,7 @@ export class GitManager extends Context.Service<
        */
       readonly headBranch?: string | undefined;
       readonly projectId: ProjectId;
+      readonly repository?: string | undefined;
       readonly title: string;
       readonly body: string;
       readonly baseBranch?: string | undefined;
@@ -2650,6 +2651,7 @@ export const make = Effect.gen(function* () {
     >,
     ownerHeadSelector?: string,
     baseBranch?: string,
+    repository?: string,
   ) {
     const provider = yield* branchChangeRequestProvider(cwd, headContext.remoteName);
     const probe = headBranchProbe(provider, headContext.headSelectors, "open", ownerHeadSelector);
@@ -2660,6 +2662,7 @@ export const make = Effect.gen(function* () {
         state: "open",
         // Filtering by base happens after the host's limit, so one result can hide the match.
         limit: baseBranch === undefined ? probe.limit : Math.max(probe.limit, 20),
+        ...(repository === undefined ? {} : { repository }),
       });
       const normalizedPullRequests = pullRequests.map(toPullRequestInfo);
 
@@ -3236,6 +3239,7 @@ export const make = Effect.gen(function* () {
       readonly headBranch: string;
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
     expectedBranch?: string,
+    requestedRepository?: string,
   ) {
     // The caller pushed or refreshed the upstream just before this, so the local refs are current.
     const [provider, details] = yield* Effect.all(
@@ -3272,10 +3276,43 @@ export const make = Effect.gen(function* () {
         );
 
     // A separate push remote receives the commits while the branch keeps tracking its upstream.
-    const headContext = yield* resolveBranchHeadContext(
+    const rawHeadContext = yield* resolveBranchHeadContext(
       cwd,
       headRef ? { branch, ...headRef } : { branch, upstreamRef: details.upstreamRef },
     );
+    // An explicit target repository (e.g. opening against a fork instead of upstream) overrides
+    // whether the PR is cross-repository relative to the head repository.
+    const headContext = (() => {
+      if (requestedRepository === undefined) return rawHeadContext;
+      const targetMatchesHead =
+        rawHeadContext.headRepositoryNameWithOwner !== null &&
+        rawHeadContext.headRepositoryNameWithOwner.toLowerCase() ===
+          requestedRepository.toLowerCase();
+      const isCrossRepository =
+        rawHeadContext.headRepositoryNameWithOwner !== null
+          ? !targetMatchesHead
+          : rawHeadContext.isCrossRepository;
+      const ownerHeadSelector =
+        rawHeadContext.headRepositoryOwnerLogin && rawHeadContext.headBranch.length > 0
+          ? `${rawHeadContext.headRepositoryOwnerLogin}:${rawHeadContext.headBranch}`
+          : null;
+      const preferredHeadSelector =
+        isCrossRepository && ownerHeadSelector ? ownerHeadSelector : rawHeadContext.headBranch;
+      const headSelectors = isCrossRepository
+        ? rawHeadContext.headSelectors
+        : [
+            rawHeadContext.headBranch,
+            ...rawHeadContext.headSelectors.filter(
+              (selector) => selector !== rawHeadContext.headBranch,
+            ),
+          ];
+      return {
+        ...rawHeadContext,
+        isCrossRepository,
+        preferredHeadSelector,
+        headSelectors,
+      };
+    })();
 
     // Returning an existing PR needs no base lookup. Cancel the speculative read on early return.
     const resolveBase =
@@ -3286,7 +3323,13 @@ export const make = Effect.gen(function* () {
           )
         : Effect.succeed({ baseBranch: requestedBase, baseRef: requestedBase });
     // A head can have open PRs into several bases; only one into the requested base is this PR.
-    const findExisting = findOpenPr(cwd, headContext, undefined, requestedBase).pipe(
+    const findExisting = findOpenPr(
+      cwd,
+      headContext,
+      undefined,
+      requestedBase,
+      requestedRepository,
+    ).pipe(
       Effect.map((existing) =>
         existing === null
           ? null
@@ -3351,6 +3394,7 @@ export const make = Effect.gen(function* () {
     const creating = provider
       .createChangeRequest({
         cwd,
+        ...(requestedRepository === undefined ? {} : { repository: requestedRepository }),
         baseRefName: baseBranch,
         headSelector: headContext.preferredHeadSelector,
         ...(provider.kind === "gitlab" &&
@@ -3388,7 +3432,7 @@ export const make = Effect.gen(function* () {
     // The PR already exists at this point, so a failed lookup only loses its metadata.
     const created =
       answered === undefined
-        ? yield* findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
+        ? yield* findOpenPr(cwd, headContext, undefined, baseBranch, requestedRepository).pipe(
             Effect.catch((error) =>
               Effect.logWarning("GitManager.runPrStep lookup after create failed", {
                 provider: provider.kind,
@@ -3717,6 +3761,7 @@ export const make = Effect.gen(function* () {
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),
         input.headBranch,
+        input.repository,
       );
       if (!status.branch || (push === null && !status.hasUpstream)) return yield* opened;
       return yield* opened.pipe(

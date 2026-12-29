@@ -48,6 +48,8 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import {
   namesPullRequest,
+  PullRequestHostRequiredError,
+  PullRequestTargetIncompleteError,
   resolveBranchTarget,
   resolveTarget,
   type ResolvedTarget,
@@ -565,10 +567,11 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
 
   // A multi-repository project's folder is usually not a repository itself, so the PR opens from
-  // the one repository the thread works in there.
+  // the one repository the thread works in there (or the one matching `requestedRepository`).
   const pullRequestCwd = Effect.fn("PullRequestsToolkit.pullRequestCwd")(function* (
     thread: OrchestrationV2ThreadShell,
     project: OrchestrationProjectShell,
+    requestedRepository?: string | undefined,
   ) {
     const own = thread.worktreePath ?? project.workspaceRoot;
     if (project.repositoryIdentity != null) return own;
@@ -591,12 +594,49 @@ const make = Effect.gen(function* () {
       );
     const repositories = folders.filter((folder) => folder.isGitRepository);
     if (repositories.length <= 1) return repositories[0]?.path ?? own;
+    if (requestedRepository !== undefined) {
+      const tracked = yield* pullRequests
+        .projectRepositories(project.id)
+        .pipe(Effect.orElseSucceed(() => []));
+      const matched = tracked.find(
+        (entry) => entry.repository.toLowerCase() === requestedRepository.toLowerCase(),
+      );
+      if (matched !== undefined) {
+        const folder = repositories.find(
+          (candidate) =>
+            candidate.repositoryPath === matched.workspaceRoot ||
+            candidate.path === matched.workspaceRoot,
+        );
+        if (folder !== undefined) return folder.path;
+      }
+    }
     return yield* new PullRequestForgeError({
       local: "several-repositories",
       detail: `This project's folder is not a repository and holds several (${repositories
         .map((folder) => folder.name)
-        .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
+        .join(
+          ", ",
+        )}), so pull_request_create cannot tell which one to open a PR from. Pass repository to pick one.`,
     });
+  });
+
+  const resolveProjectHost = Effect.fn("PullRequestsToolkit.resolveProjectHost")(function* (
+    project: OrchestrationProjectShell,
+    repository: string | undefined,
+  ) {
+    const tracked = yield* pullRequests
+      .projectRepositories(project.id)
+      .pipe(Effect.orElseSucceed(() => []));
+    if (repository !== undefined) {
+      const matched = tracked.find(
+        (entry) => entry.repository.toLowerCase() === repository.toLowerCase(),
+      );
+      if (matched !== undefined) return matched.host;
+    }
+    const hosts = [...new Set(tracked.map((entry) => entry.host.toLowerCase()))];
+    if (hosts.length === 1) return hosts[0];
+    if (repository !== undefined && repository.includes("/")) return "github.com";
+    return undefined;
   });
 
   const dispatchFailure =
@@ -846,24 +886,46 @@ const make = Effect.gen(function* () {
         : sourceControlDefinitions
             .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
             ?.toLowerCase();
-    // A number names a PR on the project's own host when it has one; links only fill a missing host.
-    const matchedLinks = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
-      (link) =>
-        link.number === input.number &&
-        (projectHost == null || link.host.toLowerCase() === projectHost) &&
-        (targetRepository === undefined ||
-          link.repository.toLowerCase() === targetRepository.toLowerCase()),
-    );
-    // A known PR's own URL names its host, which a project without a recognised remote cannot.
-    const known = matchedLinks.length === 1 ? matchedLinks[0] : undefined;
-    const named =
-      known !== undefined
-        ? { url: known.url, repository: known.repository, number: known.number }
-        : { number: input.number, repository: targetRepository };
-    const target =
-      input.number === undefined
-        ? yield* branchTarget(thread, project)
-        : yield* resolveTarget(named, project);
+    let target: ResolvedTarget;
+    if (input.url !== undefined) {
+      target = yield* resolveTarget(
+        {
+          url: input.url,
+          repository: input.repository,
+          number: input.number,
+          host: input.host,
+        },
+        project,
+      );
+    } else if (input.number === undefined) {
+      target = yield* branchTarget(thread, project);
+    } else {
+      const matchHost = input.host?.toLowerCase() ?? projectHost;
+      // A number names a PR on the project's own host when it has one; links only fill a missing host.
+      const matchedLinks = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
+        (link) =>
+          link.number === input.number &&
+          (matchHost == null || link.host.toLowerCase() === matchHost) &&
+          (targetRepository === undefined ||
+            link.repository.toLowerCase() === targetRepository.toLowerCase()),
+      );
+      // A known PR's own URL names its host, which a project without a recognised remote cannot.
+      const known = matchedLinks.length === 1 ? matchedLinks[0] : undefined;
+      const inferredHost =
+        known === undefined && input.host === undefined && projectHost == null
+          ? yield* resolveProjectHost(project, targetRepository)
+          : undefined;
+      const resolvedHost = input.host ?? inferredHost;
+      const named =
+        known !== undefined
+          ? { url: known.url, repository: known.repository, number: known.number }
+          : {
+              number: input.number,
+              repository: targetRepository,
+              ...(resolvedHost === undefined ? {} : { host: resolvedHost }),
+            };
+      target = yield* resolveTarget(named, project);
+    }
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
@@ -1525,7 +1587,7 @@ const make = Effect.gen(function* () {
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = yield* pullRequestCwd(thread, project);
+        const cwd = yield* pullRequestCwd(thread, project, input.repository);
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -1536,6 +1598,7 @@ const make = Effect.gen(function* () {
               cwd,
               headBranch: input.head,
               projectId: project.id,
+              repository: input.repository,
               title: input.title,
               body: input.body,
               baseBranch: input.base,
@@ -1671,23 +1734,28 @@ const make = Effect.gen(function* () {
         if (
           input.title === undefined &&
           input.body === undefined &&
+          input.base === undefined &&
           input.ready === undefined &&
           input.state === undefined &&
           input.addLabels === undefined &&
           input.removeLabels === undefined &&
+          input.addAssignees === undefined &&
+          input.removeAssignees === undefined &&
           input.requestReviewers === undefined
         ) {
           return yield* new PullRequestNothingToDoError({
-            detail: "Pass title, body, ready, state, addLabels, removeLabels, or requestReviewers.",
+            detail:
+              "Pass title, body, base, ready, state, addLabels, removeLabels, addAssignees, removeAssignees, or requestReviewers.",
           });
         }
         const { target, ref } = yield* locate(input);
-        if (input.title !== undefined || input.body !== undefined) {
+        if (input.title !== undefined || input.body !== undefined || input.base !== undefined) {
           yield* pullRequests
             .update({
               ...ref,
               ...(input.title === undefined ? {} : { title: input.title }),
               ...(input.body === undefined ? {} : { body: input.body }),
+              ...(input.base === undefined ? {} : { baseBranch: input.base }),
             })
             .pipe(Effect.mapError(forgeFailure));
         }
@@ -1698,6 +1766,16 @@ const make = Effect.gen(function* () {
           if (labels !== undefined) {
             yield* pullRequests
               .setLabels({ ...ref, labels, applied })
+              .pipe(Effect.mapError(forgeFailure));
+          }
+        }
+        for (const [assignees, applied] of [
+          [input.addAssignees, true],
+          [input.removeAssignees, false],
+        ] as const) {
+          if (assignees !== undefined) {
+            yield* pullRequests
+              .setAssignees({ ...ref, assignees, applied })
               .pipe(Effect.mapError(forgeFailure));
           }
         }
@@ -1792,6 +1870,12 @@ const make = Effect.gen(function* () {
     ),
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
+        if (input.admin === true && input.auto === true) {
+          return yield* new PullRequestForgeError({
+            detail:
+              "Cannot combine admin and auto. Pass admin: true to merge immediately with administrator privileges, or auto: true to merge once requirements pass.",
+          });
+        }
         const { target, ref } = yield* locate(input);
         // A host whose plain merge lands the layers below takes no stack scope.
         const stack =
@@ -1805,6 +1889,7 @@ const make = Effect.gen(function* () {
             action: input.auto === true ? "enable-auto-merge" : "merge",
             expectedHeadSha: input.expectedHeadSha,
             ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+            ...(input.auto === true ? {} : { admin: input.admin === true }),
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));
@@ -1866,6 +1951,69 @@ const make = Effect.gen(function* () {
             );
         }
         return { ...identityOf(target), checks };
+      }),
+    ),
+    ci_dispatch: McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        const thread = yield* requireThread(PullRequestForgeError, undefined, false);
+        const project = yield* projectOf(thread, PullRequestForgeError);
+        if (project === undefined) {
+          return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
+        }
+        const branchRepository =
+          project.repositoryIdentity == null
+            ? undefined
+            : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ??
+              undefined);
+        const projectHost =
+          project.repositoryIdentity == null
+            ? null
+            : sourceControlDefinitions
+                .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
+                ?.toLowerCase();
+        let targetRepository = input.repository ?? branchRepository;
+        let host = input.host?.toLowerCase() ?? projectHost ?? undefined;
+        if (targetRepository === undefined) {
+          const tracked = yield* pullRequests
+            .projectRepositories(project.id)
+            .pipe(Effect.orElseSucceed(() => []));
+          if (tracked.length === 1) {
+            targetRepository = tracked[0]!.repository;
+            host ??= tracked[0]!.host.toLowerCase();
+          }
+        }
+        if (targetRepository === undefined) {
+          return yield* new PullRequestTargetIncompleteError({});
+        }
+        if (host === undefined) {
+          host = yield* resolveProjectHost(project, targetRepository);
+        }
+        if (host === undefined) {
+          return yield* new PullRequestHostRequiredError({});
+        }
+        const stringInputs =
+          input.inputs === undefined
+            ? undefined
+            : Object.fromEntries(
+                Object.entries(input.inputs).map(([key, value]) => [key, String(value)]),
+              );
+        yield* pullRequests
+          .dispatchWorkflow({
+            projectId: project.id,
+            host,
+            repository: targetRepository,
+            workflow: input.workflow,
+            ref: input.ref,
+            ...(stringInputs === undefined ? {} : { inputs: stringInputs }),
+          })
+          .pipe(Effect.mapError(forgeFailure));
+        return {
+          host,
+          repository: targetRepository.toLowerCase(),
+          workflow: input.workflow,
+          ref: input.ref,
+          dispatched: true as const,
+        };
       }),
     ),
   } satisfies McpToolAccess.Handlers<typeof PullRequestsToolkit.tools>;

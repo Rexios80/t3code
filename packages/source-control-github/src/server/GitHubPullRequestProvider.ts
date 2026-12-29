@@ -59,6 +59,7 @@ const CAPABILITIES: PullRequestCapabilities = {
   comment: true,
   actions: [...definition.changeRequestActions],
   mergeMethods: ["merge", "squash", "rebase"],
+  adminMerge: true,
   deleteBranch: true,
   updateMethods: ["merge", "rebase"],
   search: true,
@@ -74,7 +75,7 @@ const CAPABILITIES: PullRequestCapabilities = {
     verdicts: ["comment", "approve", "request-changes"],
   },
   reviewers: { request: true, listCandidates: true, searchCandidates: true },
-  edit: { changeRequest: true, comment: true, maintainerEdits: true },
+  edit: { changeRequest: true, comment: true, maintainerEdits: true, baseBranch: true },
   artifacts: true,
   stacks: true,
   stackActions: true,
@@ -840,6 +841,18 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(fail("setLabels"))),
 
+    setAssignees: (input) =>
+      cli
+        .setAssignees({
+          cwd: input.cwd,
+          repository: input.repository,
+          host: input.host,
+          number: input.number,
+          assignees: input.assignees,
+          applied: input.applied,
+        })
+        .pipe(Effect.mapError(fail("setAssignees"))),
+
     runAction: (input) =>
       cli
         .runPullRequestAction({
@@ -858,11 +871,14 @@ export const make = Effect.gen(function* () {
             : { expectedHeadSha: input.expectedHeadSha }),
           ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
           ...(input.updateMethod === undefined ? {} : { updateMethod: input.updateMethod }),
+          ...(input.admin === undefined ? {} : { admin: input.admin }),
         })
         .pipe(Effect.mapError(fail("runAction"))),
 
     getCheckLogs: (input) => cli.readCheckLogs(input).pipe(Effect.mapError(fail("getCheckLogs"))),
     rerunChecks: (input) => cli.rerunChecks(input).pipe(Effect.mapError(fail("rerunChecks"))),
+    dispatchWorkflow: (input) =>
+      cli.dispatchWorkflow(input).pipe(Effect.mapError(fail("dispatchWorkflow"))),
 
     updateChangeRequest: (input) =>
       cli
@@ -876,6 +892,7 @@ export const make = Effect.gen(function* () {
           number: input.number,
           ...(input.title === undefined ? {} : { title: input.title }),
           ...(input.body === undefined ? {} : { body: input.body }),
+          ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
         })
         .pipe(Effect.mapError(fail("updateChangeRequest"))),
 
@@ -990,6 +1007,7 @@ export const make = Effect.gen(function* () {
     runAction: inRepository(provider.runAction),
     getCheckLogs: inRepository(provider.getCheckLogs),
     rerunChecks: inRepository(provider.rerunChecks),
+    dispatchWorkflow: inRepository(provider.dispatchWorkflow),
     updateChangeRequest: inRepository(provider.updateChangeRequest),
     comment: inRepository(provider.comment),
     updateComment: inRepository(provider.updateComment),

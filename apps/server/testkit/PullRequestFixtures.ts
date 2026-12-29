@@ -144,6 +144,7 @@ export function pullRequestServiceTestLayer(
     changes: () => Effect.succeed(Stream.empty),
     servesProject: () => Effect.succeed(false),
     addressedProject: () => Effect.undefined,
+    projectRepositories: () => Effect.succeed([]),
     threadComments: unused("PullRequestService.threadComments"),
     diff: unused("PullRequestService.diff"),
     diffFileContents: unused("PullRequestService.diffFileContents"),
@@ -153,6 +154,7 @@ export function pullRequestServiceTestLayer(
     runAction: unused("PullRequestService.runAction"),
     checkLogs: unused("PullRequestService.checkLogs"),
     rerunChecks: unused("PullRequestService.rerunChecks"),
+    dispatchWorkflow: unused("PullRequestService.dispatchWorkflow"),
     update: unused("PullRequestService.update"),
     comment: unused("PullRequestService.comment"),
     updateComment: unused("PullRequestService.updateComment"),
@@ -165,6 +167,7 @@ export function pullRequestServiceTestLayer(
     requestReviewers: unused("PullRequestService.requestReviewers"),
     labelCandidates: unused("PullRequestService.labelCandidates"),
     setLabels: unused("PullRequestService.setLabels"),
+    setAssignees: unused("PullRequestService.setAssignees"),
     invalidate: () => Effect.void,
     ...overrides,
   });

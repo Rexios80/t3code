@@ -242,6 +242,11 @@ export class SourceControlProvider extends Context.Service<
       readonly context?: SourceControlProviderContext;
       readonly source?: SourceControlRefSelector;
       readonly target?: SourceControlRefSelector;
+      /**
+       * `owner/name` to open the change request in instead of the checkout's default target
+       * repository (e.g. a fork repository when `upstream` is canonical).
+       */
+      readonly repository?: string;
       readonly baseRefName: string;
       readonly headSelector: string;
       readonly title: string;

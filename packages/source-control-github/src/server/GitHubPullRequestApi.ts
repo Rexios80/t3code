@@ -373,9 +373,24 @@ class GitHubMergeMethodUnavailableError extends Schema.TaggedError<GitHubMergeMe
   }
 }
 
+class GitHubMergeBlockedError extends Schema.TaggedError<GitHubMergeBlockedError>()(
+  "GitHubMergeBlockedError",
+  {
+    number: Schema.Int,
+    mergeStateStatus: Schema.Literals(["BLOCKED", "BEHIND"]),
+  },
+) {
+  override get message(): string {
+    return this.mergeStateStatus === "BEHIND"
+      ? `Pull request #${this.number} is behind its base branch. Update the branch first, use auto: true, or pass admin: true to merge with administrator privileges.`
+      : `Pull request #${this.number} is blocked by base branch protection rules. Wait for required reviews or checks, use auto: true, or pass admin: true to merge with administrator privileges.`;
+  }
+}
+
 export type GitHubPullRequestApiError =
   | GitHubBranchDeletionRefusedError
   | GitHubMergeMethodUnavailableError
+  | GitHubMergeBlockedError
   | GitHubStackActionError
   | GitHubStackBranchedError
   | GitHubStackTooTallError
@@ -970,6 +985,15 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly applied: boolean;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
 
+    readonly setAssignees: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+      readonly assignees: ReadonlyArray<string>;
+      readonly applied: boolean;
+    }) => Effect.Effect<void, GitHubPullRequestApiError>;
+
     readonly readCheckLogs: (input: {
       readonly host: string;
       readonly repository: string;
@@ -981,6 +1005,13 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly checks: ReadonlyArray<ProviderCheckReference>;
     }) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, GitHubPullRequestApiError>;
+    readonly dispatchWorkflow: (input: {
+      readonly host: string;
+      readonly repository: string;
+      readonly workflow: string;
+      readonly ref: string;
+      readonly inputs?: Readonly<Record<string, string>> | undefined;
+    }) => Effect.Effect<void, GitHubPullRequestApiError>;
     readonly runPullRequestAction: (input: {
       readonly cwd: string;
       readonly repository: string;
@@ -993,6 +1024,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
+      readonly admin?: boolean;
     }) => Effect.Effect<ProviderChangeRequestSummary | void, GitHubPullRequestApiError>;
 
     readonly commentOnPullRequest: (input: {
@@ -1054,6 +1086,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly number: number;
       readonly title?: string | undefined;
       readonly body?: string | undefined;
+      readonly baseBranch?: string | undefined;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
 
     readonly updateComment: (input: {
@@ -3688,7 +3721,28 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    runPullRequestAction: Effect.fn("GitHubPullRequestApi.runPullRequestAction")(function (input) {
+    setAssignees: Effect.fn("GitHubPullRequestApi.setAssignees")(function* (input) {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      const needsViewer = input.assignees.some((login) => login.trim().toLowerCase() === "@me");
+      const viewer = needsViewer
+        ? (yield* getRoutingIdentity({ cwd: input.cwd, host: input.host })).viewer
+        : undefined;
+      const assignees = input.assignees.map((login) =>
+        login.trim().toLowerCase() === "@me" && viewer !== undefined ? viewer : login.trim(),
+      );
+      yield* api.rest({
+        host: input.host,
+        operation: "setAssignees",
+        method: input.applied ? "POST" : "DELETE",
+        path: `repos/${owner}/${name}/issues/${input.number}/assignees`,
+        body: { assignees },
+      });
+    }),
+
+    runPullRequestAction: Effect.fn("GitHubPullRequestApi.runPullRequestAction")(function runAction(
+      this: unknown,
+      input,
+    ): Effect.Effect<ProviderChangeRequestSummary | void, GitHubPullRequestApiError> {
       if (input.action === "delete-branch") {
         return Effect.gen(function* () {
           if (input.stackNumber !== undefined) {
@@ -3782,6 +3836,7 @@ export const make = Effect.gen(function* () {
               ).pipe(graphql(target)),
             ),
           );
+        let adminStackLastSummary: ProviderChangeRequestSummary | void = undefined;
         const stackAction = (action: typeof input.action) =>
           runGitHubStackAction({
             ...input,
@@ -3793,6 +3848,30 @@ export const make = Effect.gen(function* () {
                   resolveGitHubMergeMethod(branch, capabilities, input.mergeMethod),
                 ),
               ),
+            ...(action === "merge" && input.admin === true
+              ? {
+                  adminMergeLayer: ({ number, expectedHeadSha, mergeMethod }) =>
+                    runAction({
+                      cwd: input.cwd,
+                      repository: input.repository,
+                      host: input.host,
+                      number,
+                      action: "merge",
+                      expectedHeadSha,
+                      mergeMethod,
+                      admin: true,
+                      ...(input.removeAgentCreditsOnMerge === true
+                        ? { removeAgentCreditsOnMerge: true }
+                        : {}),
+                    }).pipe(
+                      Effect.tap((summary) =>
+                        Effect.sync(() => {
+                          adminStackLastSummary = summary;
+                        }),
+                      ),
+                    ),
+                }
+              : {}),
           }).pipe(
             Effect.provideService(GitHubRest.GitHubRest, api),
             Effect.provideService(GitHubAppAccess.GitHubAppAccess, appAccess),
@@ -3802,7 +3881,7 @@ export const make = Effect.gen(function* () {
             Effect.provideService(FileSystem.FileSystem, fileSystem),
           );
         if (input.action !== "enable-auto-merge")
-          return stackAction(input.action).pipe(Effect.asVoid);
+          return stackAction(input.action).pipe(Effect.map(() => adminStackLastSummary));
         const expectedHeadOid = input.expectedStackHeads?.find(
           (layer) => layer.number === input.number,
         )?.headSha;
@@ -4023,7 +4102,20 @@ export const make = Effect.gen(function* () {
             );
         }
         const ready = IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus);
-        if (state.isMergeQueueEnabled && (ready || !repository.autoMergeAllowed)) {
+        const bypassMergeQueue = action === "merge" && input.admin === true;
+        const useMergeQueue = state.isMergeQueueEnabled && !bypassMergeQueue;
+        if (
+          action === "merge" &&
+          input.admin === false &&
+          !useMergeQueue &&
+          (state.mergeStateStatus === "BLOCKED" || state.mergeStateStatus === "BEHIND")
+        ) {
+          return yield* new GitHubMergeBlockedError({
+            number: input.number,
+            mergeStateStatus: state.mergeStateStatus,
+          });
+        }
+        if (useMergeQueue && (ready || !repository.autoMergeAllowed)) {
           return yield* client
             .EnqueuePullRequest({
               input: {
@@ -4045,15 +4137,11 @@ export const make = Effect.gen(function* () {
         const method = yield* resolveGitHubMergeMethod(
           state.stack?.baseRefName ?? state.baseRefName,
           capabilities,
-          state.isMergeQueueEnabled ? undefined : input.mergeMethod,
+          useMergeQueue ? undefined : input.mergeMethod,
         );
         let body: string | undefined;
         let expectedHead: string | undefined;
-        if (
-          !state.isMergeQueueEnabled &&
-          input.removeAgentCreditsOnMerge === true &&
-          method !== "rebase"
-        ) {
+        if (!useMergeQueue && input.removeAgentCreditsOnMerge === true && method !== "rebase") {
           const messageVariables = {
             owner,
             name,
@@ -4070,7 +4158,11 @@ export const make = Effect.gen(function* () {
             Effect.flatMap(found(target)),
           );
           // GitHub's merge queue chooses its own message and ignores custom text.
-          if (!("isMergeQueueEnabled" in message) || !message.isMergeQueueEnabled) {
+          if (
+            !("isMergeQueueEnabled" in message) ||
+            !message.isMergeQueueEnabled ||
+            bypassMergeQueue
+          ) {
             const cleaned = removeAgentCredits(message.viewerMergeBodyText);
             if (cleaned !== message.viewerMergeBodyText) {
               body = cleaned;
@@ -4078,7 +4170,7 @@ export const make = Effect.gen(function* () {
             }
           }
         }
-        const auto = state.isMergeQueueEnabled || (action === "enable-auto-merge" && !ready);
+        const auto = useMergeQueue || (action === "enable-auto-merge" && !ready);
         const merge = {
           pullRequestId: state.id,
           mergeMethod: GRAPHQL_MERGE_METHODS[method],
@@ -4444,6 +4536,25 @@ export const make = Effect.gen(function* () {
       );
     }),
 
+    dispatchWorkflow: Effect.fn("GitHubPullRequestApi.dispatchWorkflow")(function (input) {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      return api
+        .rest({
+          host: input.host,
+          operation: "dispatchWorkflow",
+          method: "POST",
+          path: `repos/${owner}/${name}/actions/workflows/${encodeURIComponent(input.workflow)}/dispatches`,
+          body: {
+            ref: input.ref,
+            ...(input.inputs === undefined || Object.keys(input.inputs).length === 0
+              ? {}
+              : { inputs: input.inputs }),
+          },
+          discardSuccessBody: true,
+        })
+        .pipe(Effect.asVoid);
+    }),
+
     updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function (input) {
       const { owner, name } = parseRepositorySelector(input.repository);
       return api
@@ -4458,6 +4569,7 @@ export const make = Effect.gen(function* () {
               : { maintainer_can_modify: input.maintainerCanModify }),
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.body === undefined ? {} : { body: input.body }),
+            ...(input.baseBranch === undefined ? {} : { base: input.baseBranch }),
           },
           discardSuccessBody: true,
         })

@@ -241,6 +241,9 @@ export class IssueService extends Context.Service<
     readonly create: (input: IssueCreateInput) => Effect.Effect<IssueCreateResult, IssueError>;
     readonly comment: (input: IssueCommentInput) => Effect.Effect<void, IssueError>;
     readonly update: (input: IssueUpdateInput) => Effect.Effect<void, IssueError>;
+    readonly viewerLogin: (
+      ref: IssueRef & { readonly host: string },
+    ) => Effect.Effect<string, IssueError>;
     readonly setState: (input: IssueSetStateInput) => Effect.Effect<void, IssueError>;
     readonly react: (input: IssueReactionInput) => Effect.Effect<void, IssueError>;
     /**
@@ -869,15 +872,25 @@ const make = Effect.gen(function* () {
             new IssueOperationError({ operation: "update", detail: "Nothing to change." }),
           );
         }
-        if (project.api.update === undefined) return Effect.fail(unsupported("update", "edits"));
+        const updateIssue = project.api.update;
+        if (updateIssue === undefined) return Effect.fail(unsupported("update", "edits"));
         if (wantsWords && !capabilities.edit)
           return Effect.fail(unsupported("update", "editing the title or body"));
         if (input.labels !== undefined && !capabilities.labels)
           return Effect.fail(unsupported("update", "labels"));
         if (input.assignees !== undefined && !capabilities.assignees)
           return Effect.fail(unsupported("update", "assignees"));
-        return project.api
-          .update({
+        return Effect.gen(function* () {
+          let assignees = input.assignees;
+          if (assignees?.some((login) => login.trim().toLowerCase() === "@me")) {
+            const viewer = yield* project.api
+              .getViewer({ cwd: project.project.workspaceRoot, host: project.host })
+              .pipe(Effect.mapError(toIssueError("update")));
+            assignees = assignees.map((login) =>
+              login.trim().toLowerCase() === "@me" ? viewer : login.trim(),
+            );
+          }
+          yield* updateIssue({
             cwd: project.project.workspaceRoot,
             host: project.host,
             scope: project.scope,
@@ -885,13 +898,22 @@ const make = Effect.gen(function* () {
             title: input.title,
             body: input.body,
             labels: input.labels,
-            assignees: input.assignees,
-          })
-          .pipe(
+            assignees,
+          }).pipe(
             Effect.mapError(toIssueError("update")),
             Effect.ensuring(invalidateDetail(project, input.key)),
           );
+        });
       }),
+    );
+
+  const viewerLogin: IssueService["Service"]["viewerLogin"] = (ref) =>
+    requireWritable(ref, "viewer").pipe(
+      Effect.flatMap((project) =>
+        project.api
+          .getViewer({ cwd: project.project.workspaceRoot, host: project.host })
+          .pipe(Effect.mapError(toIssueError("viewer"))),
+      ),
     );
 
   const setState: IssueService["Service"]["setState"] = (input) =>
@@ -1143,6 +1165,7 @@ const make = Effect.gen(function* () {
     create: interactive(traced("create", create)),
     comment: interactive(traced("comment", comment)),
     update: interactive(traced("update", update)),
+    viewerLogin: interactive(traced("viewerLogin", viewerLogin)),
     setState: interactive(traced("setState", setState)),
     react: interactive(traced("react", react)),
     projectScope,

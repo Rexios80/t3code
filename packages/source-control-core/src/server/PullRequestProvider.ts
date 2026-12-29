@@ -670,6 +670,7 @@ export interface PullRequestProviderApi {
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
+      readonly admin?: boolean;
     },
   ) => Effect.Effect<ProviderChangeRequestSummary | void, PullRequestProviderError>;
 
@@ -686,6 +687,15 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & { readonly checks: ReadonlyArray<ProviderCheckReference> },
   ) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, PullRequestProviderError>;
 
+  /** Triggers a manual workflow run (e.g. GitHub Actions workflow_dispatch). */
+  readonly dispatchWorkflow?: (
+    input: ProviderRepositoryRef & {
+      readonly workflow: string;
+      readonly ref: string;
+      readonly inputs?: Readonly<Record<string, string>> | undefined;
+    },
+  ) => Effect.Effect<void, PullRequestProviderError>;
+
   /** Requires edit capability and at least one field. */
   readonly updateChangeRequest?: (
     input: ProviderRepositoryRef & {
@@ -693,6 +703,7 @@ export interface PullRequestProviderApi {
       readonly number: number;
       readonly title?: string | undefined;
       readonly body?: string | undefined;
+      readonly baseBranch?: string | undefined;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
 
@@ -778,6 +789,14 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly labels: ReadonlyArray<string>;
+      readonly applied: boolean;
+    },
+  ) => Effect.Effect<void, PullRequestProviderError>;
+
+  readonly setAssignees?: (
+    input: ProviderRepositoryRef & {
+      readonly number: number;
+      readonly assignees: ReadonlyArray<string>;
       readonly applied: boolean;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;

@@ -1264,7 +1264,13 @@ export const make = Effect.gen(function* () {
     refusesDuplicateChangeRequests: true,
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
-        const locator = yield* resolveRepository(input);
+        const resolvedBase = yield* resolveRepository(input);
+        const locator =
+          input.repository === undefined
+            ? resolvedBase
+            : parseGitHubRepositorySelector(input.repository, resolvedBase.host);
+        if (locator === null)
+          return yield* failure(`${input.repository} is not a GitHub repository.`);
         const body = yield* fileSystem
           .readFileString(input.bodyFile)
           .pipe(

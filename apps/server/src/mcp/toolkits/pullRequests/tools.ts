@@ -608,6 +608,8 @@ export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   number: BranchDefaultNumber,
   repository: Schema.optional(TrimmedNonEmptyString),
+  host: Schema.optional(TrimmedNonEmptyString),
+  url: Schema.optional(TrimmedNonEmptyString),
 });
 export type ThreadPullRequestInput = typeof ThreadPullRequestInput.Type;
 
@@ -864,6 +866,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     "Push this thread's branch, or `head`, then open and link its PR or return its open PR. First check `head` out in a worktree.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    repository: Schema.optional(TrimmedNonEmptyString),
     head: Schema.optional(TrimmedNonEmptyString),
     title: TrimmedNonEmptyString,
     body: Schema.String,
@@ -891,15 +894,22 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
 
 const UpdatePullRequestTool = Tool.make("pull_request_update", {
   description:
-    "Edit a PR's title, body, labels or reviewers, close or reopen it, or set ready (false: draft).",
+    "Edit a PR's title, body, base branch, labels, assignees or reviewers, close or reopen it, or set ready (false: draft).",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     title: Schema.optional(TrimmedNonEmptyString),
     body: Schema.optional(Schema.String),
+    base: Schema.optional(TrimmedNonEmptyString),
     ready: Schema.optional(Schema.Boolean),
     state: Schema.optional(Schema.Literals(["open", "closed"])),
     addLabels: Schema.optional(UpdateNames),
     removeLabels: Schema.optional(UpdateNames),
+    addAssignees: Schema.optional(
+      UpdateNames.annotate({ description: "Logins (or `@me` for the signed-in user)." }),
+    ),
+    removeAssignees: Schema.optional(
+      UpdateNames.annotate({ description: "Logins (or `@me` for the signed-in user)." }),
+    ),
     requestReviewers: Schema.optional(UpdateNames.annotate({ description: "Logins or org/team." })),
   }),
   success: Schema.Struct(PullRequestIdentity),
@@ -979,6 +989,12 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
         description: "Merge when required checks pass. GitLab: a push cancels.",
       }),
     ),
+    admin: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Bypass GitHub branch protection or merge queues as admin. Not with auto. With stack, unstacks and admin-merges bottom-to-top.",
+      }),
+    ),
     stack: Schema.optional(
       Schema.Boolean.annotate({
         description: "Merge this PR and every open stack layer below it at once.",
@@ -1022,6 +1038,15 @@ export const RerunChecksResult = Schema.Struct({
 });
 export type RerunChecksResult = typeof RerunChecksResult.Type;
 
+export const DispatchWorkflowResult = Schema.Struct({
+  host: Schema.String,
+  repository: Schema.String,
+  workflow: Schema.String,
+  ref: Schema.String,
+  dispatched: Schema.Literal(true),
+});
+export type DispatchWorkflowResult = typeof DispatchWorkflowResult.Type;
+
 const CheckLogsTool = Tool.make("ci_logs", {
   description: "Read the tail of a PR's failing check logs, or one named check's.",
   parameters: Schema.Struct({
@@ -1061,6 +1086,36 @@ const RerunChecksTool = Tool.make("ci_rerun", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
+const DispatchWorkflowTool = Tool.make("ci_dispatch", {
+  description: "Trigger a GitHub Actions workflow_dispatch run on a branch or tag.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    workflow: TrimmedNonEmptyString.annotate({
+      description: "Workflow filename (e.g. fork-release.yml) or numeric ID.",
+    }),
+    ref: TrimmedNonEmptyString.annotate({
+      description: "Branch or tag name to run the workflow on.",
+    }),
+    repository: Schema.optional(TrimmedNonEmptyString),
+    host: Schema.optional(TrimmedNonEmptyString),
+    inputs: Schema.optional(
+      Schema.Record(
+        TrimmedNonEmptyString,
+        Schema.Union([Schema.String, Schema.Boolean, Schema.Number]),
+      ),
+    ),
+  }),
+  success: DispatchWorkflowResult,
+  failure: PullRequestToolError,
+  dependencies: forgeDependencies,
+})
+  .annotate(Tool.Title, "Dispatch CI workflow")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+
 export const PullRequestsToolkit = Toolkit.make(
   LinkPullRequestTool,
   LinkPullRequestsTool,
@@ -1080,4 +1135,5 @@ export const PullRequestsToolkit = Toolkit.make(
   MergePullRequestTool,
   CheckLogsTool,
   RerunChecksTool,
+  DispatchWorkflowTool,
 );
