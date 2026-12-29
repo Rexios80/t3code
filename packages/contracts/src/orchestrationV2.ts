@@ -1679,6 +1679,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
       type: Schema.Literal("live"),
       providerSessionId: ProviderSessionId,
       supportsFeedback: Schema.optional(Schema.Boolean),
+      /** Opt in only for a complete, single action in native Auto mode that permits automated consent. */
+      allowAutoReview: Schema.optionalKey(Schema.Literal(true)),
     }),
     Schema.Struct({ type: Schema.Literal("message") }),
     Schema.Struct({ type: Schema.Literal("not_resumable"), reason: Schema.String }),
@@ -2425,6 +2427,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       requestKind: ProviderRequestKind,
       prompt: Schema.optional(Schema.String),
       reason: Schema.optional(Schema.String),
+      reasonGenerating: Schema.optional(Schema.Boolean),
       fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
       appName: Schema.optional(Schema.String),
       pushHooks: Schema.optional(ProviderApprovalPushHooks),

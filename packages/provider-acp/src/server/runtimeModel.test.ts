@@ -460,6 +460,114 @@ describe("AcpRuntimeModel", () => {
         toolCall: { toolCallId: "blank-cmd", kind: "execute", rawInput: { command: " \r\n" } },
       }),
     ).toMatchObject({ kind: "execute", detail: "Ran command" });
+
+    // Antigravity call_mcp_tool surfaces server/tool identity and code arguments instead of bare "MCP Tool execute".
+    const cfScript =
+      'async () => {\n  return await cloudflare.request({ method: "GET", path: "/zones" });\n}';
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "mcp-cf-1",
+          kind: "execute",
+          title: "MCP Tool execute",
+          rawInput: {
+            ServerName: "cloudflare",
+            ToolName: "execute",
+            Arguments: { code: cfScript },
+          },
+        },
+      }),
+    ).toMatchObject({
+      kind: "execute",
+      appName: "cloudflare",
+      detail: `cloudflare.execute\n${cfScript}`,
+    });
+
+    // Zero-arg call_mcp_tool omits wrapper keys from the detail.
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "mcp-cf-2",
+          kind: "execute",
+          title: "MCP Tool whoami",
+          rawInput: {
+            ServerName: "cloudflare",
+            ToolName: "whoami",
+          },
+        },
+      }),
+    ).toMatchObject({
+      kind: "execute",
+      appName: "cloudflare",
+      detail: "cloudflare.whoami",
+    });
+
+    // Generic MCP titles without server metadata still include sanitized tool inputs.
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "mcp-generic-1",
+          kind: "execute",
+          title: "MCP Tool execute",
+          rawInput: {
+            code: cfScript,
+            apiToken: "cf-secret-value",
+          },
+        },
+      }),
+    ).toMatchObject({
+      kind: "execute",
+      detail: `MCP Tool execute\n{"apiToken":"[REDACTED]"}\n${cfScript}`,
+    });
+
+    // Shell commands that invoke acp-mcp-call keep the verbatim shell command for approval.
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "shell-mcp-fallback",
+          kind: "execute",
+          title: "Run command",
+          rawInput: {
+            command: 'node /srv/t3/bin.ts acp-mcp-call html_render \'{"path":"/tmp/p.html"}\'',
+          },
+        },
+      }),
+    ).toMatchObject({
+      kind: "execute",
+      detail: 'node /srv/t3/bin.ts acp-mcp-call html_render \'{"path":"/tmp/p.html"}\'',
+    });
+
+    // ID-only permission requests inherit tracked _meta and name for MCP identity + arguments.
+    const trackedCodexMcp: AcpToolCallState = {
+      toolCallId: "mcp-codex-1",
+      kind: "execute",
+      data: {
+        toolCallId: "mcp-codex-1",
+        title: "mcp.cloudflare.execute",
+        meta: { is_mcp_tool_call: true },
+        rawInput: {
+          server: "cloudflare",
+          tool: "execute",
+          arguments: { code: cfScript },
+        },
+      },
+    };
+    expect(
+      parsePermissionRequest(
+        withTrackedPermissionToolCall(
+          {
+            sessionId: "session-1",
+            options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+            toolCall: { toolCallId: "mcp-codex-1" },
+          },
+          trackedCodexMcp,
+        ),
+      ),
+    ).toMatchObject({
+      kind: "execute",
+      appName: "cloudflare",
+      detail: `cloudflare.execute\n${cfScript}`,
+    });
   });
 
   it("carries tracked edit kind, locations, content, and rawInput into omitted permission fields", () => {

@@ -14444,6 +14444,56 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const approvalTurnItem = context.item;
       if (
+        command.createdBy === "system" &&
+        command.creationSource === "server" &&
+        command.commandId.startsWith("server:auto-approve:")
+      ) {
+        const thread = yield* projectionStore
+          .findThread(command.threadId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        const live = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs", "attempts"])
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        const run = live.runs.find((candidate) => candidate.id === context.node?.runId);
+        const attemptModes = live.attempts.find(
+          (attempt) => attempt.id === run?.activeAttemptId,
+        )?.startedModes;
+        const allowed =
+          thread !== null &&
+          thread.deletedAt === null &&
+          thread.runtimeMode === "auto" &&
+          thread.interactionMode !== "plan" &&
+          (thread.linkOrigin === undefined || thread.linkOrigin.adopted === true) &&
+          (runtimeModeCeiling === undefined ||
+            !isRuntimeModeAbove("auto", runtimeModeCeiling.maxRuntimeMode)) &&
+          (attemptModes === undefined ||
+            (attemptModes.runtimeMode === "auto" && attemptModes.interactionMode !== "plan")) &&
+          command.decision === "accept" &&
+          runtimeRequest.responseCapability.type === "live" &&
+          runtimeRequest.responseCapability.allowAutoReview === true &&
+          runtimeRequest.kind === "command" &&
+          approvalTurnItem?.type === "approval_request" &&
+          approvalTurnItem.requestKind === runtimeRequest.kind &&
+          approvalTurnItem.status === "waiting" &&
+          approvalTurnItem.pushHooks === undefined &&
+          approvalTurnItem.fullAccessOverride === undefined;
+        if (!allowed) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Auto-approval is not permitted for this request or thread state.",
+          });
+        }
+      }
+      if (
         command.decision === "acceptAlways" &&
         approvalTurnItem?.type === "approval_request" &&
         approvalTurnItem.options?.some(

@@ -481,6 +481,7 @@ type AcpPromptOutcomeCheck = (
 export interface AcpApprovalPresentation {
   readonly requestKind?: ProviderRequestKind;
   readonly prompt?: string;
+  readonly appName?: string;
 }
 
 interface AcpSubagentModel {
@@ -8739,6 +8740,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           params: EffectAcpSchema.RequestPermissionRequest,
           generation: number,
           transportRequestId: string,
+          nativeAuto: boolean,
         ) {
           yield* closeTextStreams(context);
           const parsed = parsePermissionRequest(params);
@@ -8768,6 +8770,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const nodeId = idAllocator.derive.approvalNode({ requestId });
           const requestKind = presentation?.requestKind ?? providerRequestKind(parsed.kind);
           const prompt = presentation?.prompt ?? parsed.detail;
+          const appName = presentation?.appName ?? parsed.appName;
           const nativeItemRef = { driver, nativeId: nativeRequestId, strength: "weak" as const };
           const ordinal = yield* resolveItemOrdinal(
             context,
@@ -8783,6 +8786,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             responseCapability: {
               type: "live",
               providerSessionId: input.providerSessionId,
+              ...(nativeAuto && parsed.hasCompleteAction && presentation === undefined
+                ? { allowAutoReview: true as const }
+                : {}),
             },
             createdAt: now,
             resolvedAt: null,
@@ -8823,6 +8829,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             requestId,
             requestKind,
             ...(prompt === undefined ? {} : { prompt }),
+            ...(appName === undefined ? {} : { appName }),
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
           };
           yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -9811,6 +9818,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   }
                   const approvalContext = yield* activeContext;
                   yield* applySteerBoundaryPermissionRequest(approvalContext, params);
+                  const mode = (yield* targetRuntime.getModeState)?.currentModeId;
+                  const policy = approvalContext.input.runtimePolicy;
+                  const nativeAuto =
+                    // Client-mediated terminals turn even a one-off execute approval into a turn grant.
+                    clientTerminals === undefined &&
+                    policy.runtimeMode === "auto" &&
+                    policy.approvalPolicy === undefined &&
+                    policy.sandboxPolicy === undefined &&
+                    mode !== undefined &&
+                    flavor.runtimeModeForSessionMode?.(mode) === "auto" &&
+                    params.sessionId === (yield* Ref.get(activeSessionId)) &&
+                    (params.subject?.type === "command" ||
+                      (nativeParams.toolCall.rawInput != null &&
+                        nativeParams.toolCall.rawInput === params.toolCall.rawInput)) &&
+                    selectPermissionOptionId(answerableParams, "accept") !== undefined;
                   return {
                     _tag: "Pending" as const,
                     pending: yield* beginApprovalRequest(
@@ -9818,6 +9840,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       params,
                       handlerGeneration,
                       transportRequestId,
+                      nativeAuto,
                     ),
                   };
                 }),

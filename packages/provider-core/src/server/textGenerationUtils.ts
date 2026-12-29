@@ -8,6 +8,9 @@ const isTextGenerationError = Schema.is(TextGenerationError);
 const decodeJsonThreadTitle = Schema.decodeOption(
   Schema.fromJsonString(Schema.Struct({ title: Schema.String })),
 );
+const decodeJsonApprovalReason = Schema.decodeOption(
+  Schema.fromJsonString(Schema.Struct({ reason: Schema.String })),
+);
 
 export function toJsonSchemaObject(schema: Schema.Top): unknown {
   const document = Schema.toJsonSchemaDocument(Schema.toType(schema), {
@@ -71,6 +74,28 @@ export function sanitizeThreadTitle(raw: string): string {
   }
 
   return `${graphemePrefix(normalized, MAX_THREAD_TITLE_CHARS - 3).trimEnd()}...`;
+}
+
+const MAX_APPROVAL_REASON_CHARS = 280;
+
+export function sanitizeApprovalReason(raw: string): string {
+  const decoded = decodeJsonApprovalReason(raw);
+  const reason = Option.isSome(decoded) ? decoded.value.reason : raw;
+  const normalized = reason
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/^(['"`])((?:(?!\1).)*)\1$/, "$2")
+    .trim();
+
+  if (normalized.length === 0) {
+    return "";
+  }
+
+  if (normalized.length <= MAX_APPROVAL_REASON_CHARS) {
+    return normalized;
+  }
+
+  return `${graphemePrefix(normalized, MAX_APPROVAL_REASON_CHARS - 1).trimEnd()}…`;
 }
 
 function cliLabel(cliName: string): string {

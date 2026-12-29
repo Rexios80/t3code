@@ -2,6 +2,7 @@ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
 import type { BranchNamingOptions } from "@t3tools/contracts/settings";
 import type * as Duration from "effect/Duration";
@@ -121,6 +122,31 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export type ApprovalAutoDecision = "allow" | "ask";
+
+export interface ApprovalReasonGenerationInput {
+  cwd: string;
+  requestKind: ProviderRequestKind;
+  prompt?: string | undefined;
+  appName?: string | undefined;
+  projectTitle?: string | undefined;
+  threadTitle?: string | undefined;
+  recentContext?: string | undefined;
+  /** When true, also classify whether Auto mode should auto-approve this request. */
+  classifyAuto?: boolean | undefined;
+  /** Human-authored current-run user instructions; sole source of user authorization. */
+  userMessages?: string | undefined;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+  /** How long to wait for the model's answer once the provider is ready, not for it to start. */
+  responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+}
+
+export interface ApprovalReasonGenerationResult {
+  reason: string;
+  decision?: ApprovalAutoDecision | undefined;
+}
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
@@ -145,4 +171,8 @@ export interface ProviderTextGeneration {
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
   ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
+
+  readonly generateApprovalReason: (
+    input: ApprovalReasonGenerationInput,
+  ) => Effect.Effect<ApprovalReasonGenerationResult, TextGenerationError>;
 }

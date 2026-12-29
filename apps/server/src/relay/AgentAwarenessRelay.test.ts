@@ -1358,3 +1358,53 @@ it.effect("catches up after startup without polling after success", () =>
     assert.equal(publications[1]?.state?.threadId, THREAD_ID);
   }),
 );
+
+it.effect(
+  "defers auto-mode eligible approvals per request and suppresses auto-approved waits",
+  () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      const autoApproval = (id: string, kind: "command" | "mcp-elicitation" = "command") =>
+        shell({
+          runtimeMode: "auto",
+          status: "running",
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make(id),
+            kind,
+            createdAt: DateTime.makeUnsafe(NOW),
+          },
+        });
+
+      yield* Ref.set(currentShell, shell({ runtimeMode: "auto", status: "running" }));
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+
+      // First approval auto-approved within 8s: never alerts.
+      yield* Ref.set(currentShell, autoApproval("auto-req-1"));
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 1);
+
+      // Consecutive approval gets its own fresh 8s window instead of inheriting req-1's deadline.
+      yield* Ref.set(currentShell, autoApproval("auto-req-2"));
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("4 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 1);
+
+      // Past 8s for req-2: escalates waiting_for_approval.
+      yield* TestClock.adjust("4 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 2);
+      assert.equal(publications[1]?.state?.phase, "waiting_for_approval");
+
+      // Non-auto-approvable kind (mcp-elicitation) publishes immediately without 8s deferral.
+      yield* Ref.set(currentShell, shell({ runtimeMode: "auto", status: "running" }));
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(currentShell, autoApproval("auto-req-3", "mcp-elicitation"));
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 4);
+      assert.equal(publications[3]?.state?.phase, "waiting_for_approval");
+    }),
+);

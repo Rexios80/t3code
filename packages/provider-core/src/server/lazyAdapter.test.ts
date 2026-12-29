@@ -304,6 +304,7 @@ it.effect(
             generateReviewGuide: () => unsupported("generateReviewGuide"),
             generateTranscriptionPostProcessing: () =>
               unsupported("generateTranscriptionPostProcessing"),
+            generateApprovalReason: () => unsupported("generateApprovalReason"),
           } satisfies ProviderTextGeneration;
         }),
       }).pipe(

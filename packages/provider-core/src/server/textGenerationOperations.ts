@@ -8,8 +8,9 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type { ApprovalAutoDecision, ProviderTextGeneration } from "./textGeneration.ts";
 import {
+  buildApprovalReasonPrompt,
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
@@ -17,6 +18,7 @@ import {
   buildThreadTitlePrompt,
 } from "./textGenerationPrompts.ts";
 import {
+  sanitizeApprovalReason,
   sanitizeCommitSubject,
   sanitizePrTitle,
   sanitizeThreadTitle,
@@ -119,6 +121,24 @@ export const generatedThreadTitle = (raw: string) => {
       )
     : Effect.succeed(title);
 };
+
+export const generatedApprovalReason = (raw: string) => {
+  const reason = sanitizeApprovalReason(raw);
+  return reason.length === 0 || reason.toLowerCase() === "reason"
+    ? Effect.fail(
+        new TextGenerationError({
+          operation: "generateApprovalReason",
+          detail: "The model returned an empty or placeholder approval reason.",
+        }),
+      )
+    : Effect.succeed(reason);
+};
+
+export const normalizeApprovalAutoDecision = (
+  classifyAuto: boolean | undefined,
+  generated: { readonly reason: string; readonly decision?: unknown },
+): ApprovalAutoDecision | undefined =>
+  classifyAuto ? (generated.decision === "allow" ? "allow" : "ask") : undefined;
 
 export function fromRunner(
   name: string,
@@ -247,6 +267,23 @@ export function fromRunner(
     });
   });
 
+  const generateApprovalReason: ProviderTextGeneration["generateApprovalReason"] = Effect.fn(
+    `${name}.generateApprovalReason`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "generateApprovalReason",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      responseTimeout: input.responseTimeout,
+      ...buildApprovalReasonPrompt(input),
+    });
+    const decision = normalizeApprovalAutoDecision(input.classifyAuto, generated);
+    return {
+      reason: yield* generatedApprovalReason(generated.reason),
+      ...(decision === undefined ? {} : { decision }),
+    };
+  });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -254,5 +291,6 @@ export function fromRunner(
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateApprovalReason,
   } satisfies ProviderTextGeneration;
 }

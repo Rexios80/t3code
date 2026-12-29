@@ -333,6 +333,10 @@ interface WaitingChild {
 
 interface SubagentWait extends SubagentRequestAwareness {
   readonly child: WaitingChild;
+  readonly runtimeMode: AgentAwarenessThread["runtimeMode"];
+  readonly requestKind:
+    | NonNullable<AgentAwarenessThread["pendingRuntimeRequest"]>["kind"]
+    | undefined;
 }
 
 const waitingUser = (thread: AgentAwarenessThread | null) =>
@@ -557,10 +561,15 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   let publishedRelayConfig: NonNullable<Effect.Success<typeof readRelayConfig>> | undefined;
 
   // Confirm through the same worker so tombstones cannot race live updates; recovery clears the deadline.
-  const publishConfirmDeadlines = new Map<ThreadId, number>();
+  const publishConfirmDeadlines = new Map<
+    ThreadId,
+    | { readonly kind: "approval"; readonly requestId: string | null; readonly deadline: number }
+    | { readonly kind: "terminal"; readonly deadline: number }
+  >();
   // Threads whose confirmation holds a completion, so a thread that settles during the hold still alerts.
   const heldCompletions = new Set<ThreadId>();
-  let schedulePublishConfirm: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
+  let schedulePublishConfirm: (threadId: ThreadId, delayMs?: number) => Effect.Effect<void> = () =>
+    Effect.void;
   // Bumped when the link is forgotten, so nothing armed or in flight under it reaches the next.
   let linkGeneration = 0;
   const publishRetries = new Map<
@@ -801,15 +810,41 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       Option.isSome(thread) &&
       thread.value.lineage.sideChat === true &&
       thread.value.activeRunId !== null;
+    const waitRequestKind =
+      snapshot.subagentWait !== null
+        ? snapshot.subagentWait.requestKind
+        : threadShell?.pendingRuntimeRequest?.kind;
+    const defersAutoApproval =
+      snapshot.state?.phase === "waiting_for_approval" &&
+      (snapshot.subagentWait?.runtimeMode ?? threadShell?.runtimeMode) === "auto" &&
+      waitRequestKind === "command";
     const requiresConfirmation =
-      snapshot.state === null ? !sideChatResumed : snapshot.state.phase === "completed";
+      snapshot.state === null
+        ? !sideChatResumed
+        : snapshot.state.phase === "completed" || defersAutoApproval;
+    const confirmDelayMs = defersAutoApproval ? 8_000 : 5_000;
     if (isTerminalOrRemoved && relayMayHoldRow) yield* setPendingRemoval(threadId, true);
     if (requiresConfirmation) {
       if (snapshot.state?.phase === "completed") heldCompletions.add(threadId);
       const nowMs = (yield* DateTime.now).epochMilliseconds;
-      const deadline = publishConfirmDeadlines.get(threadId);
-      if (deadline === undefined) {
-        publishConfirmDeadlines.set(threadId, nowMs + 5_000);
+      const existingConfirm = publishConfirmDeadlines.get(threadId);
+      const matchesExistingConfirm =
+        existingConfirm !== undefined &&
+        (defersAutoApproval
+          ? existingConfirm.kind === "approval" &&
+            existingConfirm.requestId === snapshot.waitRequestId
+          : existingConfirm.kind === "terminal");
+      if (!matchesExistingConfirm) {
+        publishConfirmDeadlines.set(
+          threadId,
+          defersAutoApproval
+            ? {
+                kind: "approval",
+                requestId: snapshot.waitRequestId,
+                deadline: nowMs + confirmDelayMs,
+              }
+            : { kind: "terminal", deadline: nowMs + confirmDelayMs },
+        );
         yield* Effect.logInfo("agent activity publish deferred pending confirmation", {
           environmentId,
           threadId,
@@ -817,10 +852,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           statePhase: snapshot.state?.phase ?? null,
           shell: describeThreadShellForAwareness(thread),
         });
-        yield* schedulePublishConfirm(threadId);
+        yield* schedulePublishConfirm(threadId, confirmDelayMs);
         return;
       }
-      if (nowMs < deadline) {
+      if (nowMs < existingConfirm.deadline) {
         return;
       }
       yield* Effect.logInfo("agent activity deferred publish confirmed", {
@@ -854,7 +889,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         }).pipe(withRelayClientTracing);
         heldCompletions.delete(threadId);
         publishedWaitByThread.delete(threadId);
-        publishConfirmDeadlines.set(threadId, nowMs + 5_000);
+        publishConfirmDeadlines.set(threadId, { kind: "terminal", deadline: nowMs + 5_000 });
         yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
           new Map(publishedStates).set(
             threadId,
@@ -992,6 +1027,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           requestId: wait.id,
           updatedAt: child.updatedAt,
           waitsForInput: wait.waitsForInput,
+          runtimeMode: child.runtimeMode,
+          requestKind: child.pendingRuntimeRequest?.kind,
         };
       }
     }
@@ -1167,10 +1204,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     }
   });
 
-  schedulePublishConfirm = (threadId) => {
+  schedulePublishConfirm = (threadId, delayMs = 5_000) => {
     const generation = linkGeneration;
     return Effect.forkIn(
-      Effect.sleep("5 seconds").pipe(
+      Effect.sleep(delayMs).pipe(
         Effect.andThen(
           Effect.suspend(() =>
             generation === linkGeneration ? worker.enqueue(threadId) : Effect.void,
