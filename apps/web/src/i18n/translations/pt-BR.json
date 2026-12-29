@@ -10349,7 +10349,6 @@
   "cbf6a6bbc17e75e1": "Mostra um aviso quando outra thread termina, falha ou precisa de uma resposta ou aprovação enquanto o app está em foco.",
   "83ca942c7163904f": "Combina repositórios correspondentes entre ambientes.",
   "609da998ca13521e": "Ordem dos projetos no seletor da barra lateral e na paleta de comandos.",
-  "b4c541137a76b351": "Agrupa as threads em andamento e em monitoramento em uma seção Trabalhando. Elas voltam ao topo da caixa de entrada quando precisam de você. A barra lateral sem graça do Labs não tem seção Trabalhando.",
   "e815f49e5abedcfd": "Pergunta antes de desafixar uma thread da seção de fixadas.",
   "41210f99adeeba78": "Exige um segundo clique para confirmar antes de arquivar uma thread.",
   "84f3d2cefc8d2a74": "Pergunta antes de excluir uma thread e o histórico dela.",
@@ -11604,7 +11603,6 @@
   "f1057208d1899124": "adiar predefinições horários mais tarde hoje à noite amanhã próxima semana lembrar",
   "79cc709a153be9b7": "uso cota limite de taxa redefinir despertar recuperar continuar",
   "97159b8f9c3349a4": "uso cota limite de taxa redefinir recuperar continuar",
-  "cac7d70a0cd22347": "ocultar agrupar em execução monitoramento threads caixa de entrada barra lateral prateleira",
   "743dda5e37bdd614": "beta pastas projeto árvore barra lateral clássica",
   "43eeee8c6cc810b8": "beta barra lateral sem graça pasta linhas várias linhas branch pull request detalhes",
   "87826b0c9c56666e": "ocultar chamadas de ferramentas comandos edições pesquisas registro de trabalho atividade chat silencioso zen só respostas finais",
@@ -13224,5 +13222,8 @@
   "540c4e1590706994": "Aprovado localmente no T3 Code. Clique para remover.",
   "60ce730c0c606665": "Aprovar localmente no T3 Code. Redefine se novos commits forem enviados.",
   "8061c7eecb203b1c": "Aprovado localmente",
-  "cd9ca3ef769275cd": "Mostra uma próxima mensagem prevista no editor vazio após um turno. Tab a usa na web e no desktop, Espaço no celular. Usa a previsão própria do provedor quando suportada; caso contrário, o modelo de geração de texto. Threads abertas podem precisar ser reiniciadas para aplicar uma mudança."
+  "cd9ca3ef769275cd": "Mostra uma próxima mensagem prevista no editor vazio após um turno. Tab a usa na web e no desktop, Espaço no celular. Usa a previsão própria do provedor quando suportada; caso contrário, o modelo de geração de texto. Threads abertas podem precisar ser reiniciadas para aplicar uma mudança.",
+  "67beaee3e0d2bddd": "Aguardando",
+  "4e67193ef4ecda2e": "Agrupa as threads em andamento e aguardando nas seções Trabalhando e Aguardando. Elas voltam ao topo da caixa de entrada quando precisam de você. A barra lateral sem graça do Labs oculta essas seções.",
+  "378ee0285982a8a8": "ocultar agrupar em execução aguardando monitoramento threads caixa de entrada barra lateral prateleira"
 }

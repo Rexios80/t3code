@@ -10388,7 +10388,6 @@
   "cbf6a6bbc17e75e1": "Muestra un aviso cuando otro hilo termina, falla o necesita una respuesta o aprobación mientras la app está en primer plano.",
   "83ca942c7163904f": "Combina los repositorios coincidentes de distintos entornos.",
   "609da998ca13521e": "Orden de los proyectos en el selector de la barra lateral y en la paleta de comandos.",
-  "b4c541137a76b351": "Agrupa los hilos activos y en seguimiento en la sección En curso. Vuelven arriba de la bandeja de entrada cuando te necesitan. La barra lateral simple (en Experimentos) no tiene sección En curso.",
   "e815f49e5abedcfd": "Pregunta antes de desfijar un hilo de la sección de fijados.",
   "41210f99adeeba78": "Pide un segundo clic en la acción de archivar antes de archivar un hilo.",
   "84f3d2cefc8d2a74": "Pregunta antes de eliminar un hilo y su historial de chat.",
@@ -11648,7 +11647,6 @@
   "f1057208d1899124": "posponer valores predefinidos horas más tarde esta noche mañana la próxima semana recordar",
   "79cc709a153be9b7": "uso cuota límite de uso restablecer reactivar recuperar continuar",
   "97159b8f9c3349a4": "uso cuota límite de uso restablecer recuperar continuar",
-  "cac7d70a0cd22347": "ocultar agrupar en ejecución seguimiento hilos bandeja de entrada barra lateral estante en curso",
   "743dda5e37bdd614": "beta carpetas proyecto árbol barra lateral clásica",
   "43eeee8c6cc810b8": "beta barra lateral simple boring sidebar filas de carpetas multilínea rama pull request detalles",
   "87826b0c9c56666e": "ocultar llamadas a herramientas comandos ediciones búsquedas registro de trabajo actividad chat silencioso zen solo respuestas finales",
@@ -13270,5 +13268,8 @@
   "540c4e1590706994": "Aprobado localmente en T3 Code. Haz clic para quitarlo.",
   "60ce730c0c606665": "Dar visto bueno localmente en T3 Code. Se restablece si se suben nuevos commits.",
   "8061c7eecb203b1c": "Aprobado localmente",
-  "cd9ca3ef769275cd": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno. Tab lo usa en la web y el escritorio, y Espacio en el móvil. Usa la predicción propia del proveedor cuando es compatible; de lo contrario, el modelo de generación de texto. Los hilos abiertos pueden necesitar reiniciarse para aplicar un cambio."
+  "cd9ca3ef769275cd": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno. Tab lo usa en la web y el escritorio, y Espacio en el móvil. Usa la predicción propia del proveedor cuando es compatible; de lo contrario, el modelo de generación de texto. Los hilos abiertos pueden necesitar reiniciarse para aplicar un cambio.",
+  "67beaee3e0d2bddd": "En espera",
+  "4e67193ef4ecda2e": "Agrupa los hilos en curso y en espera en las secciones En curso y En espera. Vuelven arriba de la bandeja de entrada cuando te necesitan. La barra lateral simple (en Experimentos) oculta estas secciones.",
+  "378ee0285982a8a8": "ocultar agrupar en ejecución esperando espera seguimiento hilos bandeja de entrada barra lateral estante en curso"
 }

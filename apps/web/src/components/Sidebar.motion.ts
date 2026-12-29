@@ -15,8 +15,10 @@ type RowPosition = {
 
 // Starting or finishing a run can carry a row across the whole list, so it fades out at its old
 // place and in at its new one instead of sliding.
+const isAwaySection = (section: string | undefined) =>
+  section === "working" || section === "waiting";
 const crossesWorking = (from: RowPosition, to: RowPosition) =>
-  from.section !== to.section && (from.section === "working" || to.section === "working");
+  from.section !== to.section && (isAwaySection(from.section) || isAwaySection(to.section));
 
 function progress(animation: Animation) {
   return animation.playState === "finished"

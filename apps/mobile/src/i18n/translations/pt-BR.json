@@ -1564,7 +1564,6 @@
   "dc07aa37cbf0c321": "Agrupamento de projetos",
   "8350874538c8d96b": "Usado por Configurações → Projetos.",
   "6274c9c302ffafc6": "Barra lateral",
-  "b7b0662e634f2b0f": "Agrupa as threads em andamento e em monitoramento em uma seção Trabalhando. Elas voltam ao topo da lista quando precisam de você. Enquanto isso estiver ativado, as threads ativas são ordenadas por tempo e não podem ser movidas.",
   "557a6e22489fb58d": "Seção Trabalhando",
   "bd96d1be6b0a3e4e": "Novas threads",
   "9b342b6e545956b2": "Usar o último projeto",
@@ -6677,7 +6676,6 @@
   "7a9aecbb0df4bf6b": ["Mover ", ["item"], " para ", ["line"]],
   "2c1b72057929c0eb": ["Remover ", ["item"]],
   "bd1801b4c1402c9f": "Os padrões de conclusão automática diferem",
-  "a39859173ceced06": "Agrupa as threads em andamento e em monitoramento em uma seção Trabalhando. Elas voltam ao topo da lista quando precisam de você. Enquanto isso estiver ativado, as threads ativas são ordenadas por tempo e não podem ser movidas.",
   "f5b1b8a844c0bd76": "URL do endpoint",
   "49d25a72875dfca5": "URL do hub",
   "3a260203f2c67208": "Os relatórios vão para a equipe do T3. Um relatório que você pede é mostrado primeiro para você em um cartão, com um resumo dos turnos recentes. Ative \"Incluir a conversa\" nele para adicionar as mensagens dos turnos de que o relatório trata.",
@@ -8357,5 +8355,11 @@
   "19951ac86bb7bbd7": "Layout do diff",
   "f9cad7b5da390ede": "layout do diff",
   "c278bb3e5585d1ca": "diff lado a lado",
-  "45d87acfebd6d847": "lado a lado"
+  "45d87acfebd6d847": "lado a lado",
+  "0668127573310264": "Aguardando",
+  "36bd863dff661405": "Agrupa as threads em andamento e aguardando nas seções Trabalhando e Aguardando. Elas voltam ao topo da lista quando precisam de você. Enquanto isso estiver ativado, as threads ativas são ordenadas por tempo e não podem ser movidas.",
+  "443e5ea384764c6c": "Agrupa as threads em andamento e aguardando nas seções Trabalhando e Aguardando. Elas voltam ao topo da lista quando precisam de você. Enquanto isso estiver ativado, as threads ativas são ordenadas por tempo e não podem ser movidas.",
+  "f060f97f8a45de7d": [["count", "plural", { "one": [["count"], " thread aguardando"], "other": [["count"], " threads aguardando"] }]],
+  "4d08aaf8bd897ff4": "Recolhe as threads aguardando.",
+  "d5b7c7300bde3c23": "Expande as threads aguardando."
 }

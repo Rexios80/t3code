@@ -1564,7 +1564,6 @@
   "dc07aa37cbf0c321": "Grupowanie projektów",
   "8350874538c8d96b": "Używane przez Ustawienia → Projekty.",
   "6274c9c302ffafc6": "Pasek boczny",
-  "b7b0662e634f2b0f": "Składaj wątki robocze i monitorujące do Sekcji roboczej. Wracają na górę listy, gdy Cię potrzebują. Gdy to jest włączone, aktywne wątki są uporządkowane według czasu i nie można ich przenosić.",
   "557a6e22489fb58d": "Sekcja robocza",
   "bd96d1be6b0a3e4e": "Nowe wątki",
   "9b342b6e545956b2": "Używaj ostatniego projektu",
@@ -7183,7 +7182,6 @@
   "7a9aecbb0df4bf6b": ["Przenieś ", ["item"], " do: ", ["line"]],
   "2c1b72057929c0eb": ["Usuń: ", ["item"]],
   "bd1801b4c1402c9f": "Domyślne automatyczne dokańczanie różni się",
-  "a39859173ceced06": "Składaj wątki robocze i monitorujące do Sekcji roboczej. Wracają na górę listy, gdy Cię potrzebują. Gdy to jest włączone, aktywne wątki są uporządkowane według czasu i nie można ich przenosić.",
   "f5b1b8a844c0bd76": "Adres URL punktu końcowego",
   "49d25a72875dfca5": "Adres URL huba",
   "3a260203f2c67208": "Raporty trafiają do zespołu T3. Raport, o który poprosisz, jest najpierw pokazywany Tobie w karcie, wraz ze zarysami ostatnich tur. Włącz tam Dołącz rozmowę, aby dodać wiadomości tur, których dotyczy raport.",
@@ -9033,5 +9031,11 @@
   "19951ac86bb7bbd7": "Układ diff",
   "f9cad7b5da390ede": "układ diff",
   "c278bb3e5585d1ca": "podzielony diff",
-  "45d87acfebd6d847": "obok siebie"
+  "45d87acfebd6d847": "obok siebie",
+  "0668127573310264": "Oczekujące",
+  "36bd863dff661405": "Zwiń działające i oczekujące wątki do sekcji Działające i Oczekujące. Wracają na górę listy, gdy Cię potrzebują. Gdy to jest włączone, aktywne wątki są uporządkowane według czasu i nie można ich przenosić.",
+  "443e5ea384764c6c": "Zwiń działające i oczekujące wątki do sekcji Działające i Oczekujące. Wracają na górę listy, gdy Cię potrzebują. Gdy to jest włączone, aktywne wątki są uporządkowane według czasu i nie można ich przenosić.",
+  "f060f97f8a45de7d": [["count", "plural", { "few": [["count"], " oczekujące wątki"], "many": [["count"], " oczekujących wątków"], "one": [["count"], " oczekujący wątek"], "other": [["count"], " oczekujących wątków"] }]],
+  "4d08aaf8bd897ff4": "Zwija oczekujące wątki.",
+  "d5b7c7300bde3c23": "Rozwija oczekujące wątki."
 }

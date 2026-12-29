@@ -1,4 +1,6 @@
 // oxlint-disable effecttsgo/global-timers -- Shelf placement timers run in web and native clients, outside an Effect runtime.
+import { backgroundWorkIsOnlyPassiveWait } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import {
   activeOrderKeyAt,
@@ -19,11 +21,21 @@ type WorkingThreadInput = Pick<
   | "latestRun"
   | "runtime"
   | "remoteWorking"
->;
+> & {
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+};
 
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
   return isThreadRunWorking(thread);
+}
+
+/** True when an away-from-inbox thread is only held by passive external waits (PR watches, monitors, wakeups). */
+export function isThreadWaiting(thread: WorkingThreadInput): boolean {
+  if (!isThreadWorking(thread)) return false;
+  if (thread.remoteWorking) return false;
+  if (thread.runtime?.status !== "idle") return false;
+  return backgroundWorkIsOnlyPassiveWait(thread.pendingBackgroundTasks ?? []);
 }
 
 /** Like `isThreadWorking`, but a pending guest request does not pause the run itself. */
@@ -218,6 +230,7 @@ const STALE_EXIT_MS = 60_000;
  */
 interface InboxTrackState {
   working: boolean;
+  waiting: boolean;
   pending: { deadline: number; completedAt: number | null } | null;
   hasPlacement: boolean;
   archivedAt: string | null;
@@ -245,9 +258,11 @@ export function createInboxReturnTracker() {
   let version = 0;
   let observeEpoch = 0;
   let lastObservedWorking: ReadonlyMap<string, boolean> | null = null;
+  let lastObservedWaiting: ReadonlyMap<string, boolean> | null = null;
   let lastObservedReturns: ReadonlyMap<string, number> | null = null;
   let lastObserved: {
     readonly isWorking: (thread: WorkingThreadInput & ThreadKeyInput) => boolean;
+    readonly isWaiting: (thread: WorkingThreadInput & ThreadKeyInput) => boolean;
     readonly returnedAt: (thread: ThreadKeyInput) => number | undefined;
   } | null = null;
   const now = () => {
@@ -276,12 +291,14 @@ export function createInboxReturnTracker() {
         for (const [key, state] of states) {
           if (state.pending !== null && state.pending.deadline <= at) {
             state.working = false;
+            state.waiting = false;
             returns.set(key, state.pending.completedAt ?? at);
             state.pending = null;
           }
         }
         lastObserved = null;
         lastObservedWorking = null;
+        lastObservedWaiting = null;
         lastObservedReturns = null;
         schedule();
         version++;
@@ -300,6 +317,7 @@ export function createInboxReturnTracker() {
     getSnapshot: () => version,
     observe(threads: readonly TrackedInboxThread[] | null): {
       readonly isWorking: (thread: WorkingThreadInput & ThreadKeyInput) => boolean;
+      readonly isWaiting: (thread: WorkingThreadInput & ThreadKeyInput) => boolean;
       readonly returnedAt: (thread: ThreadKeyInput) => number | undefined;
     } {
       if (threads === null) {
@@ -309,8 +327,13 @@ export function createInboxReturnTracker() {
         returns.clear();
         lastObserved = null;
         lastObservedWorking = null;
+        lastObservedWaiting = null;
         lastObservedReturns = null;
-        return { isWorking: isThreadWorking, returnedAt: () => undefined };
+        return {
+          isWorking: isThreadWorking,
+          isWaiting: isThreadWaiting,
+          returnedAt: () => undefined,
+        };
       }
       observeEpoch += 1;
       const epoch = observeEpoch;
@@ -318,6 +341,7 @@ export function createInboxReturnTracker() {
       let seenExisting = 0;
       let sawDuplicate = false;
       let workingChanged = false;
+      let waitingChanged = false;
       let returnsChanged = false;
       let nextDeadline = Infinity;
       const at = now();
@@ -390,6 +414,12 @@ export function createInboxReturnTracker() {
           }
         }
         const working = actual || (pending !== null && pending.deadline > at);
+        // During the exit grace, keep the thread on whichever shelf it was leaving so it does not flicker across shelves.
+        const waiting = actual
+          ? isThreadWaiting(thread)
+          : working
+            ? (previous?.waiting ?? false)
+            : false;
         if (previous?.working && !working) {
           const returnTime = completedAt ?? at;
           if (returns.get(key) !== returnTime) {
@@ -408,8 +438,10 @@ export function createInboxReturnTracker() {
         }
         if (previous === undefined) {
           workingChanged = true;
+          waitingChanged = true;
           states.set(key, {
             working,
+            waiting,
             pending: nextPending,
             hasPlacement,
             archivedAt,
@@ -427,7 +459,9 @@ export function createInboxReturnTracker() {
           });
         } else {
           if (previous.working !== working) workingChanged = true;
+          if (previous.waiting !== waiting) waitingChanged = true;
           previous.working = working;
+          previous.waiting = waiting;
           previous.pending = nextPending;
           previous.hasPlacement = hasPlacement;
           previous.archivedAt = archivedAt;
@@ -449,12 +483,13 @@ export function createInboxReturnTracker() {
           if (state.epoch !== epoch) {
             states.delete(key);
             workingChanged = true;
+            waitingChanged = true;
             if (returns.delete(key)) returnsChanged = true;
           }
         }
       }
       schedule(sawDuplicate ? undefined : nextDeadline);
-      if (lastObserved !== null && !workingChanged && !returnsChanged) {
+      if (lastObserved !== null && !workingChanged && !waitingChanged && !returnsChanged) {
         return lastObserved;
       }
       const observedWorking =
@@ -465,6 +500,14 @@ export function createInboxReturnTracker() {
               for (const [key, state] of states) map.set(key, state.working);
               return map;
             })();
+      const observedWaiting =
+        lastObservedWaiting !== null && !waitingChanged
+          ? lastObservedWaiting
+          : (() => {
+              const map = new Map<string, boolean>();
+              for (const [key, state] of states) map.set(key, state.waiting);
+              return map;
+            })();
       const observedReturns =
         lastObservedReturns !== null && !returnsChanged
           ? lastObservedReturns
@@ -472,15 +515,19 @@ export function createInboxReturnTracker() {
             ? EMPTY_INBOX_RETURNS
             : new Map(returns);
       lastObservedWorking = observedWorking;
+      lastObservedWaiting = observedWaiting;
       lastObservedReturns = observedReturns;
       lastObserved = {
         isWorking: (thread) => observedWorking.get(keyOf(thread)) ?? isThreadWorking(thread),
+        isWaiting: (thread) => observedWaiting.get(keyOf(thread)) ?? isThreadWaiting(thread),
         returnedAt: (thread) => observedReturns.get(keyOf(thread)),
       };
       return lastObserved;
     },
     isWorking: (thread: WorkingThreadInput & ThreadKeyInput) =>
       states.get(keyOf(thread))?.working ?? isThreadWorking(thread),
+    isWaiting: (thread: WorkingThreadInput & ThreadKeyInput) =>
+      states.get(keyOf(thread))?.waiting ?? isThreadWaiting(thread),
     returnedAt: (thread: ThreadKeyInput) => returns.get(keyOf(thread)),
   };
 }

@@ -98,6 +98,31 @@ export function backgroundWorkHoldsCompletion(
   );
 }
 
+export const CLAUDE_SCHEDULED_WAKEUP_TASK_ID = "claude-scheduled-wakeup";
+
+/** Passive external waits (PR watches, awaited monitors, scheduled wakeups) run no local compute. */
+function isPassiveWaitingBackgroundTask(
+  task: Pick<PendingBackgroundWorkTask, "taskId" | "kind" | "awaited">,
+): boolean {
+  return (
+    (task.kind === "monitor" && task.awaited === true) ||
+    (task.kind === "background_task" && task.taskId === CLAUDE_SCHEDULED_WAKEUP_TASK_ID)
+  );
+}
+
+/** True when every task holding completion is a passive external wait rather than active compute. */
+export function backgroundWorkIsOnlyPassiveWait(
+  tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "taskId" | "kind" | "awaited">>,
+): boolean {
+  let hasHolding = false;
+  for (const task of tasks) {
+    if (task.awaited !== true && !backgroundWorkKindHoldsCompletion(task.kind)) continue;
+    if (!isPassiveWaitingBackgroundTask(task)) return false;
+    hasHolding = true;
+  }
+  return hasHolding;
+}
+
 /** The agent waits on work only a person can finish, such as a sign-in link, so the thread asks for input. */
 export function backgroundWorkNeedsUserAction(
   tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "needsUserAction">>,

@@ -1592,7 +1592,6 @@
   "dc07aa37cbf0c321": "Projektgruppierung",
   "8350874538c8d96b": "Wird von Einstellungen → Projekte verwendet.",
   "6274c9c302ffafc6": "Seitenleiste",
-  "b7b0662e634f2b0f": "Laufende und überwachende Threads im Bereich „In Arbeit“ bündeln. Sie rücken in der Liste wieder nach oben, sobald sie dich brauchen. Solange das aktiv ist, werden aktive Threads nach Zeit sortiert und können nicht verschoben werden.",
   "557a6e22489fb58d": "Bereich „In Arbeit“",
   "bd96d1be6b0a3e4e": "Neue Threads",
   "9b342b6e545956b2": "Letztes Projekt verwenden",
@@ -6867,7 +6866,6 @@
   "7a9aecbb0df4bf6b": [["item"], " nach ", ["line"], " verschieben"],
   "2c1b72057929c0eb": [["item"], " entfernen"],
   "bd1801b4c1402c9f": "Standards für automatisches Erledigen unterscheiden sich",
-  "a39859173ceced06": "Laufende und überwachende Threads im Bereich „In Arbeit“ bündeln. Sie rücken in der Liste wieder nach oben, sobald sie dich brauchen. Solange das aktiv ist, werden aktive Threads nach Zeit sortiert und können nicht verschoben werden.",
   "f5b1b8a844c0bd76": "Endpunkt-URL",
   "49d25a72875dfca5": "Hub-URL",
   "3a260203f2c67208": "Berichte gehen an das T3-Team. Ein von dir angeforderter Bericht wird dir zuerst in einer Karte mit einer Übersicht der letzten Runden angezeigt. Aktiviere dort „Unterhaltung mitsenden“, um die Nachrichten der Runden hinzuzufügen, um die es im Bericht geht.",
@@ -8553,5 +8551,11 @@
   "19951ac86bb7bbd7": "Diff-Layout",
   "f9cad7b5da390ede": "diff-layout",
   "c278bb3e5585d1ca": "geteilter diff",
-  "45d87acfebd6d847": "nebeneinander"
+  "45d87acfebd6d847": "nebeneinander",
+  "0668127573310264": "Wartend",
+  "36bd863dff661405": "Laufende und wartende Threads in den Bereichen „In Arbeit“ und „Wartend“ bündeln. Sie rücken in der Liste wieder nach oben, sobald sie dich brauchen. Solange das aktiv ist, werden aktive Threads nach Zeit sortiert und können nicht verschoben werden.",
+  "443e5ea384764c6c": "Laufende und wartende Threads in den Bereichen „In Arbeit“ und „Wartend“ bündeln. Sie rücken in der Liste wieder nach oben, sobald sie dich brauchen. Solange das aktiv ist, werden aktive Threads nach Zeit sortiert und können nicht verschoben werden.",
+  "f060f97f8a45de7d": [["count", "plural", { "one": [["count"], " wartender Thread"], "other": [["count"], " wartende Threads"] }]],
+  "4d08aaf8bd897ff4": "Klappt die wartenden Threads ein.",
+  "d5b7c7300bde3c23": "Klappt die wartenden Threads aus."
 }
