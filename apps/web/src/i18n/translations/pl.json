@@ -14138,5 +14138,6 @@
   "cd9ca3ef769275cd": "Pokazuj przewidywaną następną wiadomość w pustym composerze po turze. W przeglądarce i na komputerze wpisuje ją Tab, na telefonie spacja. Korzysta z własnej predykcji dostawcy, gdy jest obsługiwana, a w przeciwnym razie z modelu generowania tekstu. Otwarte wątki mogą wymagać restartu, by uwzględnić zmianę.",
   "67beaee3e0d2bddd": "Oczekujące",
   "4e67193ef4ecda2e": "Zwiń pracujące i oczekujące wątki do sekcji Pracujące i Oczekujące. Wracają na górę skrzynki odbiorczej, gdy potrzebują Cię. Nudny pasek boczny w Laboratorium ukrywa te sekcje.",
-  "378ee0285982a8a8": "ukryj zwiń uruchomione oczekujące monitorowane wątki skrzynka panel boczny półka"
+  "378ee0285982a8a8": "ukryj zwiń uruchomione oczekujące monitorowane wątki skrzynka panel boczny półka",
+  "2f28460d3487b74e": "Sugerowanie kolejnego promptu…"
 }

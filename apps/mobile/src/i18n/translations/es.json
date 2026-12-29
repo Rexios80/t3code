@@ -8397,5 +8397,6 @@
   "443e5ea384764c6c": "Agrupa los hilos en curso y en espera en las secciones En curso y En espera. Vuelven arriba de la lista cuando te necesitan. Mientras esté activado, los hilos activos se ordenan por tiempo y no se pueden mover.",
   "f060f97f8a45de7d": [["count", "plural", { "one": [["count"], " hilo en espera"], "other": [["count"], " hilos en espera"] }]],
   "4d08aaf8bd897ff4": "Contrae los hilos en espera.",
-  "d5b7c7300bde3c23": "Expande los hilos en espera."
+  "d5b7c7300bde3c23": "Expande los hilos en espera.",
+  "2f28460d3487b74e": "Sugiriendo el siguiente prompt…"
 }

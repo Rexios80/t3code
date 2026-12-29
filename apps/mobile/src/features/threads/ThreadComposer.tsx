@@ -175,6 +175,7 @@ export interface ThreadComposerProps {
   readonly placeholder: string;
   /** The provider's predicted next prompt; a space typed into the empty composer inserts it. */
   readonly promptSuggestion?: string | null;
+  readonly promptSuggestionGenerating?: boolean;
   readonly contentMaxWidth?: number;
   readonly draftControls?: ReactNode;
   readonly commandMenuStyle?: ComponentProps<typeof Animated.View>["style"];
@@ -652,7 +653,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     queuedEditAttachments.some((attachment) => voiceMessageDuration(attachment) !== null);
   const offeredPromptSuggestion =
     draftMessage.length === 0 ? (props.promptSuggestion ?? null) : null;
-  const editorPlaceholder = offeredPromptSuggestion ?? props.placeholder;
+  const showPromptSuggestionGenerating =
+    draftMessage.length === 0 &&
+    offeredPromptSuggestion === null &&
+    props.promptSuggestionGenerating === true;
+  const editorPlaceholder =
+    offeredPromptSuggestion ??
+    (showPromptSuggestionGenerating ? gt`Suggesting next prompt…` : props.placeholder);
   const editorPlaceholderHint = offeredPromptSuggestion === null ? undefined : gt`Space to use`;
   const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
   const showsCommandMenu =

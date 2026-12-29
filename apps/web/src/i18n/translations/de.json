@@ -13519,5 +13519,6 @@
   "cd9ca3ef769275cd": "Nach einer Runde eine vorhergesagte nächste Nachricht im leeren Eingabefeld anzeigen. Im Web und auf dem Desktop übernimmt Tab sie, auf Mobilgeräten die Leertaste. Nutzt die eigene Vorhersage des Anbieters, sofern unterstützt, andernfalls das Textgenerierungsmodell. Offene Threads übernehmen eine Änderung eventuell erst nach einem Neustart.",
   "67beaee3e0d2bddd": "Wartend",
   "4e67193ef4ecda2e": "Laufende und wartende Threads in den Bereichen „In Arbeit“ und „Wartend“ bündeln. Sie rücken im Posteingang wieder nach oben, sobald sie dich brauchen. Die schlichte Seitenleiste unter Labs blendet diese Bereiche aus.",
-  "378ee0285982a8a8": "ausblenden einklappen laufende wartende überwachende threads posteingang seitenleiste in arbeit wartend ablage"
+  "378ee0285982a8a8": "ausblenden einklappen laufende wartende überwachende threads posteingang seitenleiste in arbeit wartend ablage",
+  "2f28460d3487b74e": "Nächsten Prompt vorschlagen…"
 }

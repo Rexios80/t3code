@@ -8557,5 +8557,6 @@
   "443e5ea384764c6c": "Laufende und wartende Threads in den Bereichen „In Arbeit“ und „Wartend“ bündeln. Sie rücken in der Liste wieder nach oben, sobald sie dich brauchen. Solange das aktiv ist, werden aktive Threads nach Zeit sortiert und können nicht verschoben werden.",
   "f060f97f8a45de7d": [["count", "plural", { "one": [["count"], " wartender Thread"], "other": [["count"], " wartende Threads"] }]],
   "4d08aaf8bd897ff4": "Klappt die wartenden Threads ein.",
-  "d5b7c7300bde3c23": "Klappt die wartenden Threads aus."
+  "d5b7c7300bde3c23": "Klappt die wartenden Threads aus.",
+  "2f28460d3487b74e": "Nächsten Prompt vorschlagen…"
 }

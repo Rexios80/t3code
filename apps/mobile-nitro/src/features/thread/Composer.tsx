@@ -1649,15 +1649,23 @@ export const Composer = memo(function Composer(props: {
     (compatibility.status === "unsupported" || compatibility.status === "broken")
       ? { message: compatibility.message, broken: compatibility.status === "broken" }
       : null;
-  const offeredPromptSuggestion =
+  const canOfferPromptSuggestion =
     draft.length === 0 &&
     editable &&
     controls?.busy !== true &&
     queuedEdit === null &&
     !freshSession &&
-    props.run?.promptSuggestion?.runId !== sentOverSuggestionRunId
+    props.run?.promptSuggestion?.runId !== sentOverSuggestionRunId;
+  const offeredPromptSuggestion =
+    canOfferPromptSuggestion &&
+    props.run?.promptSuggestion?.status !== "generating" &&
+    (props.run?.promptSuggestion?.text.length ?? 0) > 0
       ? (props.run?.promptSuggestion?.text ?? null)
       : null;
+  const showPromptSuggestionGenerating =
+    canOfferPromptSuggestion &&
+    offeredPromptSuggestion === null &&
+    props.run?.promptSuggestion?.status === "generating";
   // apps/mobile's expanded editor: a multi-line draft takes the row and the controls move below.
   const expanded = textSize.expanded && (draft !== "" || offeredPromptSuggestion !== null);
   const suggestionHint = m(msg("Space to use"));
@@ -2127,7 +2135,10 @@ export const Composer = memo(function Composer(props: {
             {expanded ? null : attachButton}
             <View layout={textLayout}>
               <ComposerEditor
-                placeholder={offeredPromptSuggestion ?? placeholder}
+                placeholder={
+                  offeredPromptSuggestion ??
+                  (showPromptSuggestionGenerating ? m(msg("Suggesting next prompt…")) : placeholder)
+                }
                 placeholderHint={offeredPromptSuggestion === null ? undefined : suggestionHint}
                 textColor={theme.foreground}
                 placeholderColor={theme.secondary}

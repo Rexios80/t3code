@@ -3586,34 +3586,61 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           const model = liveModelOf(live);
           if (stateSessionFile(live) !== sessionFile || model === undefined) return;
           const liveSessionId = recordString(live, "sessionId");
-          const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-pi-suggestion-" });
-          const copied = yield* snapshotSessionFile(sessionFile, dir);
-          if (copied === null) return;
-          const guard = path.join(dir, "suggestion-guard.ts");
-          yield* fileSystem.writeFileString(guard, PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE);
-          const { copy, reply } = yield* openSessionCopy({
-            dir,
-            snapshot: copied.snapshot,
-            extensionArgs: ["--extension", guard],
-            model,
-            liveLike: true,
-            ...(liveSessionId === undefined
-              ? {}
-              : { environment: { [T3_PI_CACHE_SESSION_ID_ENV]: liveSessionId } }),
-          });
-          yield* copy.request({ type: "prompt", message: PROMPT_SUGGESTION_INSTRUCTION });
-          const replyText = (yield* Deferred.await(reply)) ?? "";
-          // Stripping ANSI alone would leave any decorated extension text in the suggestion.
-          if (/\p{Cc}/u.test(replyText.replaceAll(/[\t\n\r]/g, ""))) return;
-          const text = offerablePromptSuggestion(source, replyText);
-          if (text === null) return;
+          let emitted = false;
           yield* emit({
             type: "prompt_suggestion.updated",
             driver: PI_PROVIDER,
             threadId: source.threadId,
             runId: source.runId,
-            text,
+            text: "",
+            status: "generating",
           });
+          yield* Effect.ensuring(
+            Effect.gen(function* () {
+              const dir = yield* fileSystem.makeTempDirectoryScoped({
+                prefix: "t3-pi-suggestion-",
+              });
+              const copied = yield* snapshotSessionFile(sessionFile, dir);
+              if (copied === null) return;
+              const guard = path.join(dir, "suggestion-guard.ts");
+              yield* fileSystem.writeFileString(guard, PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE);
+              const { copy, reply } = yield* openSessionCopy({
+                dir,
+                snapshot: copied.snapshot,
+                extensionArgs: ["--extension", guard],
+                model,
+                liveLike: true,
+                ...(liveSessionId === undefined
+                  ? {}
+                  : { environment: { [T3_PI_CACHE_SESSION_ID_ENV]: liveSessionId } }),
+              });
+              yield* copy.request({ type: "prompt", message: PROMPT_SUGGESTION_INSTRUCTION });
+              const replyText = (yield* Deferred.await(reply)) ?? "";
+              // Stripping ANSI alone would leave any decorated extension text in the suggestion.
+              if (/\p{Cc}/u.test(replyText.replaceAll(/[\t\n\r]/g, ""))) return;
+              const text = offerablePromptSuggestion(source, replyText);
+              if (text === null) return;
+              yield* emit({
+                type: "prompt_suggestion.updated",
+                driver: PI_PROVIDER,
+                threadId: source.threadId,
+                runId: source.runId,
+                text,
+              });
+              emitted = true;
+            }),
+            Effect.suspend(() =>
+              emitted
+                ? Effect.void
+                : emit({
+                    type: "prompt_suggestion.updated",
+                    driver: PI_PROVIDER,
+                    threadId: source.threadId,
+                    runId: source.runId,
+                    text: "",
+                  }),
+            ),
+          );
         },
         Effect.scoped,
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

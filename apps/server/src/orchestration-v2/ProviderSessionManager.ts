@@ -23,6 +23,7 @@ import {
   OrchestrationV2Subagent,
   type OrchestrationV2AppThread,
   type OrchestrationV2PromptSuggestion,
+  type OrchestrationV2PromptSuggestionStatus,
   type OrchestrationV2RestartCancelledBackgroundWork as Work,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderThread,
@@ -403,6 +404,7 @@ export interface ProviderSessionManagerV2Shape {
   /** The thread's latest predicted next prompt, then each replacement. */
   readonly subscribePromptSuggestion: (
     threadId: ThreadId,
+    options?: { readonly includeGenerating?: boolean },
   ) => Stream.Stream<OrchestrationV2PromptSuggestion>;
   /**
    * Schedules a text-generation prompt prediction after a completed root run when the provider
@@ -638,12 +640,25 @@ export const layerWithOptions = (
           map.delete(existingThreadId);
         }
       };
-      const recordPromptSuggestion = (threadId: ThreadId, runId: RunId, text: string) =>
+      const recordPromptSuggestion = (
+        threadId: ThreadId,
+        runId: RunId,
+        text: string,
+        status?: OrchestrationV2PromptSuggestionStatus,
+      ) =>
         SubscriptionRef.update(promptSuggestionStore, (current) => {
           const next = new Map(current);
+          if (status !== "generating" && text === "") {
+            if (next.get(threadId)?.runId === runId) {
+              next.delete(threadId);
+            }
+            return next;
+          }
           next.delete(threadId);
-          if (text === "") return next;
-          next.set(threadId, { runId, text });
+          next.set(
+            threadId,
+            status === "generating" ? { runId, text: "", status: "generating" } : { runId, text },
+          );
           trimPromptSuggestions(next);
           return next;
         });
@@ -3914,6 +3929,7 @@ export const layerWithOptions = (
                   nativeEvent.threadId,
                   nativeEvent.runId,
                   nativeEvent.text,
+                  nativeEvent.status,
                 );
               });
             }
@@ -4848,9 +4864,14 @@ export const layerWithOptions = (
             return new Map(current).set(key, { ...entry, loadedProviderThreadKeyByThread });
           }),
         // Stored suggestions can outlive a deleted thread, so check the thread before serving one.
-        subscribePromptSuggestion: (threadId) =>
-          SubscriptionRef.changes(promptSuggestionStore).pipe(
-            Stream.map((suggestions) => suggestions.get(threadId) ?? null),
+        subscribePromptSuggestion: (threadId, options) => {
+          const includeGenerating = options?.includeGenerating === true;
+          return SubscriptionRef.changes(promptSuggestionStore).pipe(
+            Stream.map((suggestions) => {
+              const suggestion = suggestions.get(threadId) ?? null;
+              if (suggestion === null) return null;
+              return !includeGenerating && suggestion.status === "generating" ? null : suggestion;
+            }),
             Stream.changes,
             Stream.mapEffect((suggestion) =>
               suggestion === null
@@ -4861,7 +4882,8 @@ export const layerWithOptions = (
                   ),
             ),
             Stream.changes,
-          ),
+          );
+        },
         schedulePromptSuggestion: Effect.fn("ProviderSessionManagerV2.schedulePromptSuggestion")(
           function* (input) {
             if (
@@ -4902,38 +4924,50 @@ export const layerWithOptions = (
                 records.messages.filter((message) => !message.streaming),
               );
               if (conversation.length === 0) return;
-              // Providers run in a working directory; prediction must not read a checkout.
-              const cwd = yield* fileSystem.makeTempDirectoryScoped({
-                prefix: "t3-prompt-suggestion-",
-              });
-              const generated = yield* textGeneration.value.generatePromptSuggestion({
-                cwd,
-                conversation,
-                modelSelection,
-                projectId: records.thread.projectId,
-                responseTimeout: PROMPT_SUGGESTION_TIMEOUT,
-              });
-              if (/\p{Cc}/u.test(generated.suggestion.replaceAll(/[\t\n\r]/g, ""))) return;
-              const text = offerablePromptSuggestion(
-                { message: input.message, appThread: input.appThread },
-                generated.suggestion,
+              let emitted = false;
+              yield* recordPromptSuggestion(input.appThread.id, input.runId, "", "generating");
+              yield* Effect.ensuring(
+                Effect.gen(function* () {
+                  // Providers run in a working directory; prediction must not read a checkout.
+                  const cwd = yield* fileSystem.makeTempDirectoryScoped({
+                    prefix: "t3-prompt-suggestion-",
+                  });
+                  const generated = yield* textGeneration.value.generatePromptSuggestion({
+                    cwd,
+                    conversation,
+                    modelSelection,
+                    projectId: records.thread.projectId,
+                    responseTimeout: PROMPT_SUGGESTION_TIMEOUT,
+                  });
+                  if (/\p{Cc}/u.test(generated.suggestion.replaceAll(/[\t\n\r]/g, ""))) return;
+                  const text = offerablePromptSuggestion(
+                    { message: input.message, appThread: input.appThread },
+                    generated.suggestion,
+                  );
+                  if (text === null) return;
+                  if (
+                    !(yield* promptSuggestionsEnabled) ||
+                    nativePromptSuggestionRuns.get(input.appThread.id) === input.runId
+                  ) {
+                    return;
+                  }
+                  const shell = yield* projectionStore.getThreadShell(input.appThread.id);
+                  if (
+                    shell === null ||
+                    shell.archivedAt !== null ||
+                    (shell.activeRunId !== null && shell.activeRunId !== input.runId)
+                  ) {
+                    return;
+                  }
+                  yield* recordPromptSuggestion(input.appThread.id, input.runId, text);
+                  emitted = true;
+                }),
+                Effect.suspend(() =>
+                  emitted || nativePromptSuggestionRuns.get(input.appThread.id) === input.runId
+                    ? Effect.void
+                    : recordPromptSuggestion(input.appThread.id, input.runId, ""),
+                ),
               );
-              if (text === null) return;
-              if (
-                !(yield* promptSuggestionsEnabled) ||
-                nativePromptSuggestionRuns.get(input.appThread.id) === input.runId
-              ) {
-                return;
-              }
-              const shell = yield* projectionStore.getThreadShell(input.appThread.id);
-              if (
-                shell === null ||
-                shell.archivedAt !== null ||
-                (shell.activeRunId !== null && shell.activeRunId !== input.runId)
-              ) {
-                return;
-              }
-              yield* recordPromptSuggestion(input.appThread.id, input.runId, text);
             }).pipe(
               Effect.scoped,
               Effect.catchCause((cause) =>

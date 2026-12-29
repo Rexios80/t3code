@@ -420,6 +420,8 @@ import {
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
+import { ActivityShimmerOverlay } from "./TimelineRowParts";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
@@ -3346,15 +3348,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
 
   // Escape dismisses the suggestion so Tab moves focus again.
-  const { suggestion: promptSuggestion, dismiss: dismissPromptSuggestion } = usePromptSuggestion(
-    environmentId,
-    activeThread,
-    activeThreadRuns,
-  );
+  const {
+    suggestion: promptSuggestion,
+    generating: promptSuggestionGenerating,
+    dismiss: dismissPromptSuggestion,
+  } = usePromptSuggestion(environmentId, activeThread, activeThreadRuns);
   // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
-  const offeredPromptSuggestion =
+  const canOfferPromptSuggestion =
     phase !== "running" &&
     !isSendBusy &&
     !freshSessionArmed &&
@@ -3363,9 +3365,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !isComposerApprovalState &&
     !activePendingProgress &&
     !projectSelectionRequired &&
-    !showProviderUnavailable
-      ? promptSuggestion
-      : null;
+    !showProviderUnavailable;
+  const offeredPromptSuggestion = canOfferPromptSuggestion ? promptSuggestion : null;
+  const showPromptSuggestionGenerating =
+    canOfferPromptSuggestion && offeredPromptSuggestion === null && promptSuggestionGenerating;
 
   const canRecallPromptHistory = useStableCallback(
     (targetKey: string, edge: "start" | "end") =>
@@ -5265,6 +5268,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     <span dir="auto" className="block truncate text-start">
                       {offeredPromptSuggestion}
                     </span>
+                  ) : prompt.length === 0 && showPromptSuggestionGenerating ? (
+                    <span
+                      ref={observeVisibleAnimation}
+                      className="relative block w-fit max-w-full overflow-hidden truncate text-start"
+                    >
+                      {gt`Suggesting next prompt…`}
+                      <ActivityShimmerOverlay className="truncate">
+                        {gt`Suggesting next prompt…`}
+                      </ActivityShimmerOverlay>
+                    </span>
                   ) : (
                     gt`Ask anything...`
                   )}
@@ -5470,8 +5483,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : (offeredPromptSuggestion ??
+                                (showPromptSuggestionGenerating
+                                  ? gt`Suggesting next prompt…`
+                                  : m(DEFAULT_COMPOSER_PLACEHOLDER)))
                     }
+                    placeholderShimmer={showPromptSuggestionGenerating}
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (
                         // The placeholder ignores pointer events so clicks reach the editor; only this hint opts back in.

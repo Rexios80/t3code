@@ -13225,5 +13225,6 @@
   "cd9ca3ef769275cd": "Mostra uma próxima mensagem prevista no editor vazio após um turno. Tab a usa na web e no desktop, Espaço no celular. Usa a previsão própria do provedor quando suportada; caso contrário, o modelo de geração de texto. Threads abertas podem precisar ser reiniciadas para aplicar uma mudança.",
   "67beaee3e0d2bddd": "Aguardando",
   "4e67193ef4ecda2e": "Agrupa as threads em andamento e aguardando nas seções Trabalhando e Aguardando. Elas voltam ao topo da caixa de entrada quando precisam de você. A barra lateral sem graça do Labs oculta essas seções.",
-  "378ee0285982a8a8": "ocultar agrupar em execução aguardando monitoramento threads caixa de entrada barra lateral prateleira"
+  "378ee0285982a8a8": "ocultar agrupar em execução aguardando monitoramento threads caixa de entrada barra lateral prateleira",
+  "2f28460d3487b74e": "Sugerindo o próximo prompt…"
 }

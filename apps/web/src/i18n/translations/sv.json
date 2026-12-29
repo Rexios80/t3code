@@ -13005,5 +13005,6 @@
   "cd9ca3ef769275cd": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång. Tab använder det på webben och datorn, mellanslag i mobilen. Använder leverantörens egen förutsägelse när det stöds, annars modellen för textgenerering. Öppna trådar kan behöva startas om för att ta in en ändring.",
   "67beaee3e0d2bddd": "Väntar",
   "4e67193ef4ecda2e": "Fäll in arbetande och väntande trådar i avsnitten Arbetar och Väntar. De återvänder överst i inkorgen när de behöver dig. Det enkla sidofältet i Labs döljer dessa avsnitt.",
-  "378ee0285982a8a8": "dölj fäll ihop pågående väntande bevakning trådar inkorg sidofält hylla"
+  "378ee0285982a8a8": "dölj fäll ihop pågående väntande bevakning trådar inkorg sidofält hylla",
+  "2f28460d3487b74e": "Föreslår nästa prompt…"
 }

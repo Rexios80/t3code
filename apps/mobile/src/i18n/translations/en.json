@@ -7905,5 +7905,6 @@
   "443e5ea384764c6c": "Fold working and waiting threads into Working and Waiting sections. They return to the top of the list when they need you. While this is on, active threads are ordered by time and cannot be moved.",
   "f060f97f8a45de7d": [["count", "plural", { "one": [["count"], " waiting thread"], "other": [["count"], " waiting threads"] }]],
   "4d08aaf8bd897ff4": "Collapses the waiting threads.",
-  "d5b7c7300bde3c23": "Expands the waiting threads."
+  "d5b7c7300bde3c23": "Expands the waiting threads.",
+  "2f28460d3487b74e": "Suggesting next prompt…"
 }

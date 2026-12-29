@@ -32,7 +32,7 @@ export function usePromptSuggestion(
     enabled && shell?.latestRun
       ? orchestrationEnvironment.v2.promptSuggestion({
           environmentId,
-          input: { threadId: shell.id },
+          input: { threadId: shell.id, includeGenerating: true },
         })
       : NO_SUGGESTION,
   );

@@ -8417,5 +8417,6 @@
   "443e5ea384764c6c": "Regroupe les fils en cours et en attente dans les sections En cours et En attente. Ils reviennent en haut de la liste quand ils ont besoin de vous. Tant que l’option est activée, les fils actifs sont triés par date et ne peuvent pas être déplacés.",
   "f060f97f8a45de7d": [["count", "plural", { "one": [["count"], " fil en attente"], "other": [["count"], " fils en attente"] }]],
   "4d08aaf8bd897ff4": "Réduit les fils en attente.",
-  "d5b7c7300bde3c23": "Développe les fils en attente."
+  "d5b7c7300bde3c23": "Développe les fils en attente.",
+  "2f28460d3487b74e": "Suggestion du prochain prompt…"
 }

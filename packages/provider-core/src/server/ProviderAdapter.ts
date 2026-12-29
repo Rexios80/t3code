@@ -25,6 +25,7 @@ import {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderSession,
   OrchestrationV2PlanArtifact,
+  OrchestrationV2PromptSuggestionStatus,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderRetry,
@@ -265,13 +266,14 @@ export const ProviderAdapterEvent = Schema.Union([
       Schema.declare<() => string>((value): value is () => string => typeof value === "function"),
     ),
   }),
-  /** Unpersisted predicted next prompt for the run; empty `text` withdraws it. */
+  /** Unpersisted predicted next prompt for the run; empty `text` withdraws it, `status: "generating"` marks generation in flight. */
   Schema.Struct({
     type: Schema.Literal("prompt_suggestion.updated"),
     driver: ProviderDriverKind,
     threadId: ThreadId,
     runId: RunId,
     text: Schema.String,
+    status: Schema.optionalKey(OrchestrationV2PromptSuggestionStatus),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime_request.updated"),

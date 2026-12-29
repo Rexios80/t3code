@@ -8361,5 +8361,6 @@
   "443e5ea384764c6c": "Agrupa as threads em andamento e aguardando nas seções Trabalhando e Aguardando. Elas voltam ao topo da lista quando precisam de você. Enquanto isso estiver ativado, as threads ativas são ordenadas por tempo e não podem ser movidas.",
   "f060f97f8a45de7d": [["count", "plural", { "one": [["count"], " thread aguardando"], "other": [["count"], " threads aguardando"] }]],
   "4d08aaf8bd897ff4": "Recolhe as threads aguardando.",
-  "d5b7c7300bde3c23": "Expande as threads aguardando."
+  "d5b7c7300bde3c23": "Expande as threads aguardando.",
+  "2f28460d3487b74e": "Sugerindo o próximo prompt…"
 }

@@ -13271,5 +13271,6 @@
   "cd9ca3ef769275cd": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno. Tab lo usa en la web y el escritorio, y Espacio en el móvil. Usa la predicción propia del proveedor cuando es compatible; de lo contrario, el modelo de generación de texto. Los hilos abiertos pueden necesitar reiniciarse para aplicar un cambio.",
   "67beaee3e0d2bddd": "En espera",
   "4e67193ef4ecda2e": "Agrupa los hilos en curso y en espera en las secciones En curso y En espera. Vuelven arriba de la bandeja de entrada cuando te necesitan. La barra lateral simple (en Experimentos) oculta estas secciones.",
-  "378ee0285982a8a8": "ocultar agrupar en ejecución esperando espera seguimiento hilos bandeja de entrada barra lateral estante en curso"
+  "378ee0285982a8a8": "ocultar agrupar en ejecución esperando espera seguimiento hilos bandeja de entrada barra lateral estante en curso",
+  "2f28460d3487b74e": "Sugiriendo el siguiente prompt…"
 }

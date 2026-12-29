@@ -145,7 +145,9 @@ import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor
 import { resolveDiffThemeName } from "~/lib/diffRendering";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { isRichTextFormattingShortcut } from "~/keybindings";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { cn, isMacPlatform } from "~/lib/utils";
+import { ActivityShimmerOverlay } from "./chat/TimelineRowParts";
 import { isThreadNavigationShortcut } from "~/keybindings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -238,6 +240,8 @@ export interface ComposerPromptEditorProps {
   disabled: boolean;
   workspaceUnavailable?: boolean;
   placeholder: string;
+  /** Sweep a subtle shimmer across the placeholder while waiting on a suggestion. */
+  placeholderShimmer?: boolean;
   /** Rendered after the placeholder text, such as a key hint. */
   placeholderSuffix?: ReactNode;
   ariaLabel?: string | undefined;
@@ -1422,6 +1426,7 @@ function ComposerPromptEditorTiptapInner(
     containerClassName,
     className,
     placeholderClassName,
+    placeholderShimmer,
     placeholderSuffix,
     onChange,
     onVisibleSelectionChange,
@@ -2815,7 +2820,17 @@ function ComposerPromptEditorTiptapInner(
                   placeholderClassName,
                 )}
               >
-                {placeholder}
+                {placeholderShimmer ? (
+                  <span
+                    ref={observeVisibleAnimation}
+                    className="relative block w-fit max-w-full overflow-hidden"
+                  >
+                    {placeholder}
+                    <ActivityShimmerOverlay>{placeholder}</ActivityShimmerOverlay>
+                  </span>
+                ) : (
+                  placeholder
+                )}
                 {placeholderSuffix}
               </div>
             ) : null}

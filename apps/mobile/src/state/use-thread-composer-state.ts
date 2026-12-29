@@ -537,13 +537,13 @@ export function useThreadComposerState(input: {
     selectedThread && latestRun !== null && serverConfig?.settings.promptSuggestionsEnabled === true
       ? orchestrationEnvironment.v2.promptSuggestion({
           environmentId: selectedThread.environmentId,
-          input: { threadId: selectedThread.id },
+          input: { threadId: selectedThread.id, includeGenerating: true },
         })
       : null,
   );
   // A fresh session cannot see what the suggestion refers to; a queued edit owns the composer.
   // A sent message is not yet a run, so the last run's suggestion would return until it starts.
-  const promptSuggestion =
+  const offeredSuggestion =
     activeThreadBusy ||
     selectedThreadQueuedMessages.length > 0 ||
     selectedThreadPendingAcknowledgedMessages.length > 0 ||
@@ -551,11 +551,16 @@ export function useThreadComposerState(input: {
     queuedRunEdit !== null ||
     selectedDraft.freshContext === true
       ? null
-      : (offeredPromptSuggestion(
+      : offeredPromptSuggestion(
           promptSuggestionQuery.data,
           latestRun,
           selectedThreadProjection?.projection.runs ?? [],
-        )?.text ?? null);
+        );
+  const promptSuggestionGenerating = offeredSuggestion?.status === "generating";
+  const promptSuggestion =
+    offeredSuggestion && !promptSuggestionGenerating && offeredSuggestion.text.length > 0
+      ? offeredSuggestion.text
+      : null;
   const nowMinuteMs = useNowMinuteMs();
   const compactTokens =
     selectedDraft.freshContext === true
@@ -1149,6 +1154,7 @@ export function useThreadComposerState(input: {
 
   return {
     promptSuggestion,
+    promptSuggestionGenerating,
     feedbackSubmissions,
     dismissFeedback,
     selectedThreadActivityRun,

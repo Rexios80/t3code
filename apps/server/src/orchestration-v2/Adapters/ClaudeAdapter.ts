@@ -8069,6 +8069,28 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const settledTurnByNativeThread = new Map<string, ActiveClaudeTurnContext>();
         // Runs T3 stopped reading at their turn's end, though Claude can keep working on their agents.
         const runsClosedToAgents = new Set<RunId>();
+        const pendingPromptSuggestionsByThread = new Map<
+          ThreadId,
+          { readonly runId: RunId; readonly timer: Fiber.Fiber<void> }
+        >();
+        const clearPendingPromptSuggestion = Effect.fnUntraced(function* (
+          threadId: ThreadId,
+          emitClear: boolean,
+        ) {
+          const pending = pendingPromptSuggestionsByThread.get(threadId);
+          if (pending === undefined) return;
+          pendingPromptSuggestionsByThread.delete(threadId);
+          yield* Fiber.interrupt(pending.timer).pipe(Effect.forkDetach);
+          if (emitClear) {
+            yield* emitProviderEvent({
+              type: "prompt_suggestion.updated",
+              driver: CLAUDE_PROVIDER,
+              threadId,
+              runId: pending.runId,
+              text: "",
+            });
+          }
+        });
         const subagentStopOutcomes = new Map<
           string,
           Deferred.Deferred<ProviderAdapter.ProviderAdapterSubagentOutcome>
@@ -12919,8 +12941,48 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             !(yield* Ref.get(interruptedTurns)).has(input.context.providerTurnId);
           if (input.status === "completed" || processOutlivesTurn) {
             settledTurnByNativeThread.set(input.context.nativeThreadId, input.context);
+            if (
+              input.status === "completed" &&
+              live?.options.promptSuggestions === true &&
+              !live.stopping &&
+              live.nativeThreadId === input.context.nativeThreadId &&
+              canSuggestPrompt(input.context.input) &&
+              (yield* promptSuggestionsEnabled)
+            ) {
+              const threadId = input.context.input.threadId;
+              const runId = input.context.input.runId;
+              yield* clearPendingPromptSuggestion(threadId, false);
+              yield* emitProviderEvent({
+                type: "prompt_suggestion.updated",
+                driver: CLAUDE_PROVIDER,
+                threadId,
+                runId,
+                text: "",
+                status: "generating",
+              });
+              // Claude SDK does not notify when it skips a suggestion; clear after a timeout.
+              const timer = yield* Effect.sleep("30 seconds").pipe(
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    const current = pendingPromptSuggestionsByThread.get(threadId);
+                    if (current?.runId !== runId) return Effect.void;
+                    pendingPromptSuggestionsByThread.delete(threadId);
+                    return emitProviderEvent({
+                      type: "prompt_suggestion.updated",
+                      driver: CLAUDE_PROVIDER,
+                      threadId,
+                      runId,
+                      text: "",
+                    });
+                  }),
+                ),
+                Effect.forkIn(sessionScope),
+              );
+              pendingPromptSuggestionsByThread.set(threadId, { runId, timer });
+            }
           } else {
             settledTurnByNativeThread.delete(input.context.nativeThreadId);
+            yield* clearPendingPromptSuggestion(input.context.input.threadId, true);
           }
           yield* Ref.update(interruptedTurns, (current) => {
             const next = new Set(current);
@@ -13906,6 +13968,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ) {
               return;
             }
+            const hadPending = pendingPromptSuggestionsByThread.has(settled.input.threadId);
+            yield* clearPendingPromptSuggestion(settled.input.threadId, false);
             const text = offerablePromptSuggestion(settled.input, message.suggestion);
             if (text !== null) {
               yield* emitProviderEvent({
@@ -13914,6 +13978,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 threadId: settled.input.threadId,
                 runId: settled.input.runId,
                 text,
+              });
+            } else if (hadPending) {
+              yield* emitProviderEvent({
+                type: "prompt_suggestion.updated",
+                driver: CLAUDE_PROVIDER,
+                threadId: settled.input.threadId,
+                runId: settled.input.runId,
+                text: "",
               });
             }
             return;
@@ -17862,6 +17934,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   current?.query === querySession ? [true, null] : [false, current],
                 );
                 if (ownsLiveQuery) {
+                  for (const threadId of pendingPromptSuggestionsByThread.keys()) {
+                    yield* clearPendingPromptSuggestion(threadId, true);
+                  }
                   yield* finalizeActiveTurnAfterQueryExit(
                     context,
                     exit._tag === "Failure" ? exit.cause : undefined,
@@ -17884,6 +17959,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const startTurn = Effect.fn("ClaudeAdapter.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterTurnInput) {
+            yield* clearPendingPromptSuggestion(turnInput.threadId, true);
             const turnCatalog = yield* loadModelCatalog;
             modelCatalog = turnCatalog;
             const startedAt = yield* DateTime.now;

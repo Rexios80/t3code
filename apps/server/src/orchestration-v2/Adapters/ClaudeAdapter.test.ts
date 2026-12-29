@@ -8217,20 +8217,23 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       assert.equal(h.claude.processCount(), 2);
       yield* h.finishTurn();
       yield* h.claude.emitAndWait(F.promptSuggestion("Check the logs"));
-      assert.isEmpty(h.harness.eventsOf("prompt_suggestion.updated"));
+      assert.isEmpty(h.harness.eventsOf("prompt_suggestion.updated").filter((e) => e.text !== ""));
 
       const followUp = yield* h.startTurn("Ship it.");
       assert.strictEqual(h.claude.latestOptions(), resumed);
       assert.equal(h.claude.processCount(), 2);
       yield* h.finishTurn();
       yield* h.claude.emit(F.promptSuggestion("Tag the release"));
-      assert.deepEqual(yield* h.harness.awaitEventOf("prompt_suggestion.updated"), {
-        type: "prompt_suggestion.updated",
-        driver: ClaudeAdapter.CLAUDE_PROVIDER,
-        threadId: h.threadId,
-        runId: followUp.runId,
-        text: "Tag the release",
-      });
+      assert.deepEqual(
+        yield* h.harness.awaitEventOf("prompt_suggestion.updated", (e) => e.text !== ""),
+        {
+          type: "prompt_suggestion.updated",
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          threadId: h.threadId,
+          runId: followUp.runId,
+          text: "Tag the release",
+        },
+      );
 
       yield* Ref.set(promptSuggestions, false);
       yield* h.startTurn("Pause suggestions.");
@@ -8252,7 +8255,10 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       assert.equal(h.claude.processCount(), 4);
       yield* h.finishTurn();
       yield* h.claude.emitAndWait(F.promptSuggestion("Check the logs"));
-      assert.lengthOf(h.harness.eventsOf("prompt_suggestion.updated"), 1);
+      assert.lengthOf(
+        h.harness.eventsOf("prompt_suggestion.updated").filter((e) => e.text !== ""),
+        1,
+      );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -8288,8 +8294,23 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         yield* h.finishTurn();
         assert.equal(h.claude.latestOptions()?.promptSuggestions, offered);
         if (!offered) return;
+        const generating = yield* h.harness.awaitEventOf(
+          "prompt_suggestion.updated",
+          (event) => event.status === "generating",
+        );
+        assert.deepEqual(generating, {
+          type: "prompt_suggestion.updated",
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          threadId: h.threadId,
+          runId: turn.runId,
+          text: "",
+          status: "generating",
+        });
         yield* h.claude.emit(F.promptSuggestion("  add tests for subtract\n"));
-        const suggestion = yield* h.harness.awaitEventOf("prompt_suggestion.updated");
+        const suggestion = yield* h.harness.awaitEventOf(
+          "prompt_suggestion.updated",
+          (event) => event.status !== "generating",
+        );
         assert.deepEqual(suggestion, {
           type: "prompt_suggestion.updated",
           driver: ClaudeAdapter.CLAUDE_PROVIDER,
@@ -12150,9 +12171,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         const userTurn = yield* h.startTurn("Ship it.", { providerTurnOrdinal: 4 });
         yield* h.finishTurn("Shipped.");
         yield* h.claude.emit(F.promptSuggestion("Open the release notes"));
-        yield* h.harness.awaitEventOf("prompt_suggestion.updated");
+        yield* h.harness.awaitEventOf("prompt_suggestion.updated", (e) => e.text !== "");
         assert.deepEqual(
-          h.harness.eventsOf("prompt_suggestion.updated").map((e) => [e.runId, e.text]),
+          h.harness
+            .eventsOf("prompt_suggestion.updated")
+            .filter((e) => e.text !== "")
+            .map((e) => [e.runId, e.text]),
           [[userTurn.runId, "Open the release notes"]],
         );
       }).pipe(Effect.provide(layerAdapterTest)),

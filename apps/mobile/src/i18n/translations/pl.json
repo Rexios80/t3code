@@ -9037,5 +9037,6 @@
   "443e5ea384764c6c": "Zwiń działające i oczekujące wątki do sekcji Działające i Oczekujące. Wracają na górę listy, gdy Cię potrzebują. Gdy to jest włączone, aktywne wątki są uporządkowane według czasu i nie można ich przenosić.",
   "f060f97f8a45de7d": [["count", "plural", { "few": [["count"], " oczekujące wątki"], "many": [["count"], " oczekujących wątków"], "one": [["count"], " oczekujący wątek"], "other": [["count"], " oczekujących wątków"] }]],
   "4d08aaf8bd897ff4": "Zwija oczekujące wątki.",
-  "d5b7c7300bde3c23": "Rozwija oczekujące wątki."
+  "d5b7c7300bde3c23": "Rozwija oczekujące wątki.",
+  "2f28460d3487b74e": "Sugerowanie kolejnego promptu…"
 }

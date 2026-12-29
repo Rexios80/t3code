@@ -3484,13 +3484,33 @@ describe("PiAdapter", () => {
       yield* fake.takeRequest("prompt");
       yield* fake.emitTurnEnd();
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
-      assert.deepEqual(yield* harness.awaitEventOf("prompt_suggestion.updated"), {
-        type: "prompt_suggestion.updated",
-        driver: PI_PROVIDER,
-        threadId: THREAD_ID,
-        runId: turn.runId,
-        text: "add tests for subtract",
-      });
+      assert.deepEqual(
+        yield* harness.awaitEventOf(
+          "prompt_suggestion.updated",
+          (event) => event.status === "generating",
+        ),
+        {
+          type: "prompt_suggestion.updated",
+          driver: PI_PROVIDER,
+          threadId: THREAD_ID,
+          runId: turn.runId,
+          text: "",
+          status: "generating",
+        },
+      );
+      assert.deepEqual(
+        yield* harness.awaitEventOf(
+          "prompt_suggestion.updated",
+          (event) => event.status !== "generating",
+        ),
+        {
+          type: "prompt_suggestion.updated",
+          driver: PI_PROVIDER,
+          threadId: THREAD_ID,
+          runId: turn.runId,
+          text: "add tests for subtract",
+        },
+      );
       const copyArgs = forkFake.lastSpawn().args;
       // Launched like the live Pi so the request can hit its cache; the guard blocks every tool.
       assert.isFalse(copyArgs.includes("--no-tools") || copyArgs.includes("--no-extensions"));

@@ -3380,44 +3380,69 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (!canSuggestPrompt(source) || !(yield* promptSuggestionsEnabled)) {
               return;
             }
-            const response = yield* client.raw.request("thread/sample", {
-              threadId: nativeThreadId,
-              expectedTurnId: nativeTurnId,
-              turnTrigger: "automation",
-              prompt: PROMPT_SUGGESTION_INSTRUCTION,
-              effort: "low",
-            });
-            yield* adapterOptions.sampleUsage
-              .record({
-                instanceId: adapterOptions.instanceId,
-                nativeThreadId,
-                nativeTurnId,
-                model: context.input.modelSelection.model,
-                serviceTier:
-                  context.appliedServiceTier ??
-                  getCodexServiceTierOptionValue(context.input.modelSelection),
-                response,
-              })
-              .pipe(
-                Effect.catchTags({
-                  CodexSampleUsageWriteError: (error) =>
-                    Effect.logWarning("orchestration-v2.codex-sample-usage-write-failed", {
-                      error,
-                    }),
-                }),
-              );
-            const suggestion = offerablePromptSuggestion(
-              source,
-              (yield* decodeCodexThreadSampleResponse(response)).text ?? "",
-            );
-            if (suggestion === null) return;
+            let emitted = false;
             yield* emitProviderEvent({
               type: "prompt_suggestion.updated",
               driver: CODEX_PROVIDER,
               threadId: context.projectionThreadId,
               runId: context.input.runId,
-              text: suggestion,
+              text: "",
+              status: "generating",
             });
+            yield* Effect.ensuring(
+              Effect.gen(function* () {
+                const response = yield* client.raw.request("thread/sample", {
+                  threadId: nativeThreadId,
+                  expectedTurnId: nativeTurnId,
+                  turnTrigger: "automation",
+                  prompt: PROMPT_SUGGESTION_INSTRUCTION,
+                  effort: "low",
+                });
+                yield* adapterOptions.sampleUsage
+                  .record({
+                    instanceId: adapterOptions.instanceId,
+                    nativeThreadId,
+                    nativeTurnId,
+                    model: context.input.modelSelection.model,
+                    serviceTier:
+                      context.appliedServiceTier ??
+                      getCodexServiceTierOptionValue(context.input.modelSelection),
+                    response,
+                  })
+                  .pipe(
+                    Effect.catchTags({
+                      CodexSampleUsageWriteError: (error) =>
+                        Effect.logWarning("orchestration-v2.codex-sample-usage-write-failed", {
+                          error,
+                        }),
+                    }),
+                  );
+                const suggestion = offerablePromptSuggestion(
+                  source,
+                  (yield* decodeCodexThreadSampleResponse(response)).text ?? "",
+                );
+                if (suggestion === null) return;
+                yield* emitProviderEvent({
+                  type: "prompt_suggestion.updated",
+                  driver: CODEX_PROVIDER,
+                  threadId: context.projectionThreadId,
+                  runId: context.input.runId,
+                  text: suggestion,
+                });
+                emitted = true;
+              }),
+              Effect.suspend(() =>
+                emitted
+                  ? Effect.void
+                  : emitProviderEvent({
+                      type: "prompt_suggestion.updated",
+                      driver: CODEX_PROVIDER,
+                      threadId: context.projectionThreadId,
+                      runId: context.input.runId,
+                      text: "",
+                    }),
+              ),
+            );
           },
           Effect.catchCause((cause) =>
             Effect.logDebug("orchestration-v2.codex-prompt-suggestion-failed", { cause }),

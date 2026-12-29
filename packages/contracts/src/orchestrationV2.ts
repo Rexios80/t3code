@@ -4663,11 +4663,21 @@ export class OrchestrationV2CommandOutputError extends Schema.TaggedError<Orches
 
 export const OrchestrationV2SubscribePromptSuggestionInput = Schema.Struct({
   threadId: ThreadId,
+  /** Opt into `{ status: "generating" }` frames; older clients expect only ready text. */
+  includeGenerating: Schema.optionalKey(Schema.Boolean),
 });
+
+export const OrchestrationV2PromptSuggestionStatus = Schema.Literals(["generating", "ready"]);
+export type OrchestrationV2PromptSuggestionStatus =
+  typeof OrchestrationV2PromptSuggestionStatus.Type;
 
 /** Unpersisted predicted next prompt for the run that produced it; null when there is none. */
 export const OrchestrationV2PromptSuggestion = Schema.NullOr(
-  Schema.Struct({ runId: RunId, text: Schema.String }),
+  Schema.Struct({
+    runId: RunId,
+    text: Schema.String,
+    status: Schema.optionalKey(OrchestrationV2PromptSuggestionStatus),
+  }),
 );
 export type OrchestrationV2PromptSuggestion = typeof OrchestrationV2PromptSuggestion.Type;
 

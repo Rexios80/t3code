@@ -347,6 +347,7 @@ export interface ThreadDetailScreenProps {
   readonly selectedThreadQueueCount: number;
   /** The provider's predicted next prompt, offered while the composer is empty. */
   readonly promptSuggestion?: string | null;
+  readonly promptSuggestionGenerating?: boolean;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
   readonly dispatchingMessageId: MessageId | null;
   readonly serverConfig: T3ServerConfig | null;
@@ -2326,6 +2327,13 @@ function ThreadDetailBody(
                           props.activePendingUserInput !== null
                             ? null
                             : (props.promptSuggestion ?? null)
+                        }
+                        promptSuggestionGenerating={
+                          !props.draftMode &&
+                          props.canOperateThread &&
+                          props.activePendingApproval === null &&
+                          props.activePendingUserInput === null &&
+                          props.promptSuggestionGenerating === true
                         }
                         placeholder={
                           props.activePendingApproval

@@ -13324,5 +13324,6 @@
   "cd9ca3ef769275cd": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour. Tab l’utilise sur le web et le bureau, Espace sur mobile. Utilise la prédiction du fournisseur lorsqu’elle est prise en charge, sinon le modèle de génération de texte. Les fils ouverts peuvent nécessiter un redémarrage pour appliquer un changement.",
   "67beaee3e0d2bddd": "En attente",
   "4e67193ef4ecda2e": "Regroupe les fils en cours et en attente dans les sections En cours et En attente. Ils reviennent en haut de la boîte de réception quand ils ont besoin de vous. La barre latérale classique de Labs masque ces sections.",
-  "378ee0285982a8a8": "masquer regrouper en cours en attente surveillance fils boîte de réception barre latérale étagère"
+  "378ee0285982a8a8": "masquer regrouper en cours en attente surveillance fils boîte de réception barre latérale étagère",
+  "2f28460d3487b74e": "Suggestion du prochain prompt…"
 }

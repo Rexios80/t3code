@@ -2306,7 +2306,22 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const { turn: human } = yield* thread.turn("Add a subtract function.", {
         creationSource: "mobile",
       });
-      const suggestion = yield* harness.awaitEventOf("prompt_suggestion.updated");
+      const generating = yield* harness.awaitEventOf(
+        "prompt_suggestion.updated",
+        (event) => event.status === "generating",
+      );
+      assert.deepEqual(generating, {
+        type: "prompt_suggestion.updated",
+        driver: CODEX_DRIVER_KIND,
+        threadId: thread.threadId,
+        runId: human.runId,
+        text: "",
+        status: "generating",
+      });
+      const suggestion = yield* harness.awaitEventOf(
+        "prompt_suggestion.updated",
+        (event) => event.status !== "generating",
+      );
       assert.deepEqual(suggestion, {
         type: "prompt_suggestion.updated",
         driver: CODEX_DRIVER_KIND,
@@ -2360,7 +2375,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         },
       });
       yield* thread.turn("Continue the task.");
-      assert.equal((yield* harness.awaitEventOf("prompt_suggestion.updated")).text, "Add tests");
+      assert.equal(
+        (yield* harness.awaitEventOf(
+          "prompt_suggestion.updated",
+          (event) => event.status !== "generating",
+        )).text,
+        "Add tests",
+      );
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
