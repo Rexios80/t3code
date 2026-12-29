@@ -1060,6 +1060,36 @@ type CursorTurnUsage = NonNullable<Extract<InteractionUpdate, { type: "turn-ende
 const CURSOR_BACKGROUND_WAIT_INSTRUCTIONS =
   'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId or pid>"]` (as strings) before you end your turn. It returns at once, and T3 wakes you when the shell exits. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.';
 
+const GLOBAL_AGENTS_MD_MAX_BYTES = 32 * 1024;
+
+const readCursorGlobalAgentInstructions = Effect.fn("CursorAdapter.readGlobalAgentInstructions")(
+  function* (
+    fileSystem: FileSystem.FileSystem,
+    path: Path.Path,
+    environment: NodeJS.ProcessEnv,
+    homeDirectory: string,
+  ) {
+    const userHome = environment.HOME?.trim() || environment.USERPROFILE?.trim() || homeDirectory;
+    if (!userHome) return undefined;
+    const instructionsPath = path.join(userHome, ".agents", "AGENTS.md");
+    const info = yield* fileSystem.stat(instructionsPath);
+    if (info.type !== "File" || Number(info.size) <= 0) return undefined;
+    const chunks = yield* Stream.runCollect(
+      fileSystem.stream(instructionsPath, { bytesToRead: GLOBAL_AGENTS_MD_MAX_BYTES + 1 }),
+    );
+    const bytes = Buffer.concat(chunks);
+    const truncated = bytes.length > GLOBAL_AGENTS_MD_MAX_BYTES;
+    const content = new TextDecoder()
+      .decode(truncated ? bytes.subarray(0, GLOBAL_AGENTS_MD_MAX_BYTES) : bytes, {
+        stream: truncated,
+      })
+      .trim();
+    if (content.length === 0) return undefined;
+    return `<user_global_instructions source="~/.agents/AGENTS.md">\n${content}\n</user_global_instructions>`;
+  },
+  Effect.orElseSucceed(() => undefined),
+);
+
 const BACKGROUND_SHELL_DETAIL_COMMAND_MAX_LENGTH = 200;
 
 function cursorBackgroundShellDetail(exit: {
@@ -1118,6 +1148,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
   const platform = yield* HostProcess.Platform;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
@@ -3174,7 +3205,13 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               detail: "Grok Build turn requires non-empty text or attachments.",
             });
           }
-          const runtimeInstructions = buildRuntimeInstructions({
+          const globalInstructions = yield* readCursorGlobalAgentInstructions(
+            fileSystem,
+            path,
+            adapterOptions.environment,
+            homeDirectory,
+          );
+          const baseRuntimeInstructions = buildRuntimeInstructions({
             agentFeedback: mcpServers === undefined ? "off" : (turnInput.agentFeedback ?? "off"),
             harness: "Cursor",
             model: turnInput.modelSelection.model,
@@ -3183,6 +3220,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             ),
             runtimePolicy: turnInput.runtimePolicy,
           });
+          const runtimeInstructions =
+            globalInstructions === undefined
+              ? baseRuntimeInstructions
+              : `${globalInstructions}\n\n${baseRuntimeInstructions}`;
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
           const text = sendRuntimeInstructions
