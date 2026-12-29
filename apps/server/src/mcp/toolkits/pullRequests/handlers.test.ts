@@ -45,6 +45,7 @@ import {
   v2PullRequestThread,
 } from "../../../../testkit/PullRequestFixtures.ts";
 import * as GitManager from "../../../git/GitManager.ts";
+import * as PushHookApprovals from "../../../git/PushHookApprovals.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -313,6 +314,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       }),
     ),
     NodeServices.layer,
+    PushHookApprovals.layerMemory,
     ServerSettings.layerTest({}, options.managedPolicy),
     Layer.succeed(
       ThreadManagement.ThreadManagementService,

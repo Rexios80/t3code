@@ -73,6 +73,18 @@ const accepted = Effect.fnUntraced(function* (id: string | undefined, state?: st
 });
 
 /**
+ * Whether an "accepted" approval in this invocation was confirmed by a person in T3 Code's UI
+ * rather than self-reported by an outside MCP client or an adapter that does not show requests.
+ */
+export const isHumanConfirmedApproval = Effect.fn("McpClientInput.isHumanConfirmedApproval")(
+  function* () {
+    const requests = yield* threadRequests;
+    if (requests === undefined) return false;
+    return yield* requests.sessions.areApprovalRequestsShown(requests.thread.providerInstanceId);
+  },
+);
+
+/**
  * The reply this call brings to `key`, with the `state` of the request it answers: what a
  * sessionless client sends when it calls again. A handler reads it before it does anything a
  * decline rules out, and it is read once: the request it answers is no longer waiting, so the

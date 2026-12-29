@@ -140,6 +140,11 @@ model.
   For a client T3 Code shows no request for (an outside MCP client that declared elicitation,
   or a provider whose adapter does not pass on the person's answer), the client's reply is all
   there is and is taken as the person's answer.
+  Once a person approves a push-hook digest in T3 Code's UI, [`PushHookApprovals`](../../apps/server/src/git/PushHookApprovals.ts)
+  persists a repository-scoped key under the server's state directory (`push-hook-approvals.json`)
+  so later `pull_request_create` calls for that repository across threads, worktrees, and restarts
+  reuse the approval while the digest still matches; unconfirmed client replies are not persisted,
+  and any edit to a covered hook file or configured command produces a new digest and prompts again.
   What those files go on to run, such as a package script or a file they source, is not part of
   the digest, so an approval is for the named files and not for everything the push executes.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on

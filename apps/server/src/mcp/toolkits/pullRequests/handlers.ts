@@ -41,6 +41,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../../../config.ts";
 import * as GitManager from "../../../git/GitManager.ts";
+import * as PushHookApprovals from "../../../git/PushHookApprovals.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullRequestWatch.ts";
@@ -511,6 +512,7 @@ const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
   const git = yield* GitManager.GitManager;
+  const pushHookApprovals = yield* PushHookApprovals.PushHookApprovals;
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1623,6 +1625,14 @@ const make = Effect.gen(function* () {
           "permitted";
         let hooksSkipped = false;
         const createOnceApproved = Effect.gen(function* () {
+          // Worktrees of the same project share `project.workspaceRoot`; a single nested repo under
+          // a non-repo workspace folder scopes to its own checkout directory (`cwd`).
+          const rawRepoRoot =
+            cwd === (thread.worktreePath ?? project.workspaceRoot) ? project.workspaceRoot : cwd;
+          const repoRoot = yield* fileSystem
+            .realPath(rawRepoRoot)
+            .pipe(Effect.orElseSucceed(() => path.resolve(rawRepoRoot)));
+          const canRememberApproval = yield* McpClientInput.isHumanConfirmedApproval();
           // A client asked by the last call's answer is back with the reply. It is read before
           // any push: a decline pushes nothing, whatever the hooks are by now.
           const reply = yield* McpClientInput.answered("push-hooks");
@@ -1630,10 +1640,14 @@ const make = Effect.gen(function* () {
             return yield* pushHooksRefused(reply.answer);
           }
           const approved = reply === undefined ? undefined : pushHooksRequestOf(reply.state);
+          if (approved !== undefined && canRememberApproval) {
+            yield* pushHookApprovals.approve({ repoRoot, digest: approved.digest });
+          }
           let approvedDigest: string | null = approved?.digest ?? null;
+          let rememberedRetries = 0;
           // A hook edited while the person reads the question is asked about again; the limit
           // bounds one that keeps changing.
-          for (let requests = approved?.request ?? 0; ; requests++) {
+          for (let requests = approved?.request ?? 0; ;) {
             const outcome:
               | GitManager.GitCreatePullRequestResult
               | GitManager.GitPushHooksUnapprovedError = yield* create({ approvedDigest }).pipe(
@@ -1642,20 +1656,32 @@ const make = Effect.gen(function* () {
               }),
             );
             if (!isPushHooksUnapproved(outcome)) return outcome;
-            if (requests >= PUSH_HOOKS_MAX_REQUESTS) {
+            const remembered =
+              approvedDigest !== outcome.digest &&
+              (yield* pushHookApprovals.isApproved({ repoRoot, digest: outcome.digest }));
+            if ((remembered ? rememberedRetries : requests) >= PUSH_HOOKS_MAX_REQUESTS) {
               return yield* new PullRequestForgeError({
                 local: "push-hooks-changing",
                 detail: PUSH_HOOKS_KEPT_CHANGING,
               });
             }
+            if (remembered) {
+              rememberedRetries += 1;
+              approvedDigest = outcome.digest;
+              continue;
+            }
+            requests += 1;
             const pushHooks = pushHooksNamed(cwd, outcome);
             const answer = yield* McpClientInput.askApproval({
               key: "push-hooks",
-              state: pushHooksRequestState(outcome, requests + 1),
+              state: pushHooksRequestState(outcome, requests),
               message: pushHooksQuestion(pushHooks, outcome),
               pushHooks,
             });
             if (answer === "accepted") {
+              if (canRememberApproval) {
+                yield* pushHookApprovals.approve({ repoRoot, digest: outcome.digest });
+              }
               approvedDigest = outcome.digest;
               continue;
             }
