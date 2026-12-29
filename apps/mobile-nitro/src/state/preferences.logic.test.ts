@@ -56,6 +56,7 @@ describe("decodePreferences", () => {
       baseFontSize: 18,
       codeFontSize: 14,
       codeWordBreak: true,
+      diffLayout: "split",
       terminalFontSize: 12.5,
       followUpBehavior: "queue",
       reviewDefaultSection: "latest-turn",

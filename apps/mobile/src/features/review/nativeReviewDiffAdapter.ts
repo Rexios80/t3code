@@ -1,4 +1,5 @@
 import { wordDiffCannotStayWithinCoverage } from "@t3tools/client-runtime/word-diff-coverage";
+import type { DiffLayout } from "@t3tools/contracts/settings";
 import { cutLineNoteStart } from "@t3tools/shared/diffCutLines";
 import { diffChangeMarker, findDiffExcerptInRows } from "@t3tools/shared/diffExcerpt";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
@@ -114,9 +115,11 @@ export function createNativeReviewDiffStyle(
   codeSurface: ResolvedMobileCodeSurface,
   wordWrap: boolean,
   fonts: { readonly code: string; readonly ui: string; readonly uiBold: string },
+  diffLayout: DiffLayout = "stacked",
 ) {
   return {
     wordWrap,
+    diffLayout,
     codeFontFamily: fonts.code,
     uiFontFamily: fonts.ui,
     uiBoldFontFamily: fonts.uiBold,

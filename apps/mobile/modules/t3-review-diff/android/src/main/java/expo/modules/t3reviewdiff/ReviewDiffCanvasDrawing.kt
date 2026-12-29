@@ -196,6 +196,11 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
 
   var codeLayouts = CodeLayoutCache()
 
+  fun splitMetrics(width: Int, style: DiffStyle, maxLineNumber: Int): SplitMetrics {
+    configureMonospacePaint(theme.mutedText, style.lineNumberFontSizePx, style.lineNumberFontWeight)
+    return computeSplitMetrics(width, style, density, textPaint.measureText("M"), maxLineNumber)
+  }
+
   /** Capture paint on the UI thread; the decode worker owns the new cache until publication. */
   fun prepareRows(
     tokens: Map<String, List<DiffToken>>,
@@ -207,11 +212,18 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     val paint = TextPaint(textPaint)
     val colors = theme
     val cache = codeLayouts.copyForPreparation()
-    val availableWidth = (
-      width - style.changeBarWidthPx - style.gutterWidthPx -
-        style.codePaddingPx * 2f
-      ).toInt()
+    configureMonospacePaint(theme.mutedText, style.lineNumberFontSizePx, style.lineNumberFontWeight)
+    val lineNumberCharWidth = textPaint.measureText("M")
     return { rows ->
+      val availableWidth = if (style.isSplit) {
+        computeSplitMetrics(width, style, density, lineNumberCharWidth, maxLineNumber(rows))
+          .paneCodeWidth.toInt()
+      } else {
+        (
+          width - style.changeBarWidthPx - style.gutterWidthPx -
+            style.codePaddingPx * 2f
+          ).toInt()
+      }
       cache.apply { layout(rows, tokens, paint, style, colors, availableWidth, isCancelled) }
     }
   }
@@ -220,11 +232,15 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     rows: List<DiffRow>,
     tokens: Map<String, List<DiffToken>>,
     style: DiffStyle,
-    width: Int
+    width: Int,
+    maxLineNumber: Int = 0
   ): CodeWrapLayout {
+    val availableWidth = if (style.isSplit) {
+      splitMetrics(width, style, maxLineNumber).paneCodeWidth
+    } else {
+      width - style.changeBarWidthPx - style.gutterWidthPx - style.codePaddingPx * 2f
+    }
     configureCodePaint(theme.text, 0, style)
-    val availableWidth = width - style.changeBarWidthPx - style.gutterWidthPx -
-      style.codePaddingPx * 2f
     return codeLayouts.layout(rows, tokens, textPaint, style, theme, availableWidth.toInt())
   }
 
@@ -235,6 +251,7 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
   private var widthTokens: Map<String, List<DiffToken>>? = null
   private var widthStyle: DiffStyle? = null
   private var measuredContentWidth = 0
+  private var measuredWidestCodeWidth = 0f
   private var asciiCharacterWidth = 0f
   private var asciiFixedPitch = false
   private var wordDiffLefts = FloatArray(0)
@@ -281,6 +298,7 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
       widthRows = null
       widthTokens = null
       widthStyle = null
+      measuredWidestCodeWidth = 0f
       return 0
     }
     // Comment heights and viewport resizing do not change unwrapped text widths.
@@ -314,11 +332,21 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
       widthRows = rows
       widthTokens = tokens
       widthStyle = style
+      measuredWidestCodeWidth = widest
       measuredContentWidth = ceil(
         style.changeBarWidthPx + style.gutterWidthPx + style.codePaddingPx * 2f + widest,
       ).toInt()
     }
     return measuredContentWidth
+  }
+
+  fun widestCodeWidth(
+    rows: List<DiffRow>,
+    tokens: Map<String, List<DiffToken>>,
+    style: DiffStyle
+  ): Float {
+    contentWidth(rows, tokens, style)
+    return measuredWidestCodeWidth
   }
 
   private fun widthEntry(row: DiffRow, tokens: List<DiffToken>?, style: DiffStyle): WidthEntry {
@@ -415,12 +443,13 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     top: Int,
     bottom: Int,
     width: Float,
-    color: Int
+    color: Int,
+    left: Float = 0f
   ) {
     backgroundPaint.color = color
     var y = top.toFloat()
     while (y < bottom) {
-      canvas.drawRect(0f, y, width, min(bottom.toFloat(), y + density), backgroundPaint)
+      canvas.drawRect(left, y, left + width, min(bottom.toFloat(), y + density), backgroundPaint)
       y += 2f * density
     }
   }

@@ -1,3 +1,4 @@
+import type { DiffLayout } from "@t3tools/contracts/settings";
 import { T3ReviewDiffView } from "app-t3reviewdiff";
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { registerView, type SharedViewProps, viewPropsSetters } from "nitro-ui-renderer";
@@ -124,6 +125,7 @@ export function ReviewDiffView(
     /** A source file rather than a diff: no change bar. */
     readonly source?: boolean;
     readonly wordWrap: boolean;
+    readonly diffLayout?: DiffLayout;
     /** Extra clearance below the last row, e.g. for a floating selection bar. */
     readonly extraBottomInset?: number;
     readonly refreshing?: boolean;
@@ -157,12 +159,16 @@ export function ReviewDiffView(
     [theme, dark],
   );
   const styleJson = useMemo(() => {
-    const style = createNativeReviewDiffStyle(props.wordWrap, {
-      codeFontSize: typography.appearance.codeFontSize,
-      codeFontFamily: typography.nativeMonoFont,
-      uiFontFamily: typography.nativeUiFonts.regular,
-      uiBoldFontFamily: typography.nativeUiFonts.bold,
-    });
+    const style = createNativeReviewDiffStyle(
+      props.wordWrap,
+      {
+        codeFontSize: typography.appearance.codeFontSize,
+        codeFontFamily: typography.nativeMonoFont,
+        uiFontFamily: typography.nativeUiFonts.regular,
+        uiBoldFontFamily: typography.nativeUiFonts.bold,
+      },
+      props.source === true ? "stacked" : (props.diffLayout ?? "stacked"),
+    );
     // Monospace digits run about 0.62em; widen the gutter so 5+ digit line numbers aren't clipped.
     const digitsWidth = Math.ceil(lineNumberDigits * style.lineNumberFontSize * 0.62);
     return JSON.stringify({
@@ -170,7 +176,7 @@ export function ReviewDiffView(
       gutterWidth: Math.max(style.gutterWidth, digitsWidth + style.codePadding + 2),
       ...(props.source === true ? { changeBarWidth: 0 } : {}),
     });
-  }, [props.wordWrap, props.source, typography, lineNumberDigits]);
+  }, [props.wordWrap, props.diffLayout, props.source, typography, lineNumberDigits]);
   const refreshable = props.onPullToRefresh !== undefined;
   const scheme = dark ? "dark" : "light";
   const collapsedFileIdsKey = props.collapsedFileIds.join("\n");

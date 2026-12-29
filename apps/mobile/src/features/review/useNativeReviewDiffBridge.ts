@@ -1,3 +1,4 @@
+import type { DiffLayout } from "@t3tools/contracts/settings";
 import { useMemo, useRef, useState } from "react";
 import type { NativeSyntheticEvent } from "react-native";
 
@@ -17,12 +18,14 @@ export function useNativeReviewDiffBridge(input: {
   readonly viewedFileIds: ReadonlyArray<string>;
   readonly selectedRowIds: ReadonlyArray<string>;
   readonly canHighlight: boolean;
+  readonly diffLayout?: DiffLayout;
 }) {
   const {
     canHighlight,
     collapsedFileIds,
     data,
     diff,
+    diffLayout,
     sectionId,
     selectedRowIds,
     threadKey,
@@ -51,7 +54,9 @@ export function useNativeReviewDiffBridge(input: {
     [collapsedCommentIds],
   );
   const themeJson = useMemo(() => JSON.stringify(theme), [theme]);
-  const styleJson = JSON.stringify(nativeReviewDiffStyle);
+  const styleJson = JSON.stringify(
+    diffLayout === undefined ? nativeReviewDiffStyle : { ...nativeReviewDiffStyle, diffLayout },
+  );
   const tokensResetKey = useMemo(
     () =>
       `${buildNativeReviewTokensResetKey({

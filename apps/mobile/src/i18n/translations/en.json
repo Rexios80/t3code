@@ -7894,5 +7894,12 @@
   "8061c7eecb203b1c": "Signed off locally",
   "c71115d766a71e97": "Sign off locally",
   "1208e90b1e9790a1": "Tap to clear",
-  "6ddc4f4aca29e6a2": "Resets on new commits"
+  "6ddc4f4aca29e6a2": "Resets on new commits",
+  "d5d53ce29efb9bbd": "Split diff",
+  "b20f155f055c7bce": "Stacked",
+  "81d62ef87a847a55": "Split",
+  "19951ac86bb7bbd7": "Diff layout",
+  "f9cad7b5da390ede": "diff layout",
+  "c278bb3e5585d1ca": "split diff",
+  "45d87acfebd6d847": "side by side"
 }

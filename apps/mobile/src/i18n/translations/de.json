@@ -8546,5 +8546,12 @@
   "8061c7eecb203b1c": "Lokal freigegeben",
   "c71115d766a71e97": "Lokal freigeben",
   "1208e90b1e9790a1": "Zum Aufheben tippen",
-  "6ddc4f4aca29e6a2": "Wird bei neuen Commits zurückgesetzt"
+  "6ddc4f4aca29e6a2": "Wird bei neuen Commits zurückgesetzt",
+  "d5d53ce29efb9bbd": "Geteilter Diff",
+  "b20f155f055c7bce": "Untereinander",
+  "81d62ef87a847a55": "Nebeneinander",
+  "19951ac86bb7bbd7": "Diff-Layout",
+  "f9cad7b5da390ede": "diff-layout",
+  "c278bb3e5585d1ca": "geteilter diff",
+  "45d87acfebd6d847": "nebeneinander"
 }

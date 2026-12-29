@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ToolCallVisibility } from "@t3tools/contracts/settings";
+import type { DiffLayout, ToolCallVisibility } from "@t3tools/contracts/settings";
 import {
   getMobileThemePreviewColors,
   MOBILE_THEME_OPTIONS,
@@ -98,6 +98,11 @@ const MONO_FONT_CHOICES: ReadonlyArray<FontChoice<MobileMonoFontId>> = [
       context: "font choice detail: the font has terminal prompt icons",
     })`Includes Nerd Font symbols`,
   },
+];
+
+const DIFF_LAYOUT_CHOICES: ReadonlyArray<FontChoice<DiffLayout>> = [
+  { id: "stacked", label: msg({ context: "diff layout" })`Stacked` },
+  { id: "split", label: msg({ context: "diff layout" })`Split` },
 ];
 
 const fontSizeFormats = new Map<string, Intl.NumberFormat>();
@@ -714,6 +719,13 @@ export function AppearanceScreen() {
               title={m(msg("Word break"))}
               value={appearance.codeWordBreak}
               onChange={(codeWordBreak) => void savePreferences({ codeWordBreak })}
+            />
+            <FontMenuRow
+              icon="square.split.2x1"
+              label={m(msg("Diff layout"))}
+              choices={DIFF_LAYOUT_CHOICES}
+              selected={preferences.diffLayout}
+              onSelect={(diffLayout) => void savePreferences({ diffLayout })}
             />
           </GroupedSection>
 

@@ -1,4 +1,5 @@
 import { wordDiffCannotStayWithinCoverage } from "@t3tools/client-runtime/word-diff-coverage";
+import type { DiffLayout } from "@t3tools/contracts/settings";
 import { cutLineNoteStart } from "@t3tools/shared/diffCutLines";
 import { diffChangeMarker, findDiffExcerptInRows } from "@t3tools/shared/diffExcerpt";
 import type {
@@ -82,6 +83,7 @@ export interface NativeReviewDiffTypography {
 export function createNativeReviewDiffStyle(
   wordWrap: boolean,
   typography?: NativeReviewDiffTypography,
+  diffLayout: DiffLayout = "stacked",
 ) {
   const metrics = resolveCodeSurfaceMetrics(typography?.codeFontSize ?? DEFAULT_CODE_FONT_SIZE);
   const codeFontFamily =
@@ -90,6 +92,7 @@ export function createNativeReviewDiffStyle(
       : (typography?.codeFontFamily ?? "Menlo");
   return {
     wordWrap,
+    diffLayout,
     codeFontFamily,
     uiFontFamily: typography?.uiFontFamily ?? "System",
     uiBoldFontFamily: typography?.uiBoldFontFamily ?? "System",

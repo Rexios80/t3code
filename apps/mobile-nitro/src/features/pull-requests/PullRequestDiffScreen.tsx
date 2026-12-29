@@ -24,7 +24,7 @@ import { pullRequests } from "../../state/forge.ts";
 import { usePullRequestReviewDraft } from "../../state/pullRequestReviewDrafts.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
-import { preferencesAtom } from "../../state/preferences.ts";
+import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, chooseOption } from "../../ui/uikit.ts";
 import { ListMessage } from "../forge/ForgeUI.tsx";
@@ -63,6 +63,7 @@ export function PullRequestDiffScreen() {
   const viewed = usePullRequestFilesViewed(params, detail);
   const [hideTests, setHideTests] = useState(false);
   const defaultWordWrap = useAtomValue(preferencesAtom, (p) => p.codeWordBreak);
+  const diffLayout = useAtomValue(preferencesAtom, (p) => p.diffLayout);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
   const setWordWrap = (update: (current: boolean) => boolean) =>
@@ -311,6 +312,12 @@ export function PullRequestDiffScreen() {
               on: hideTests,
             },
             {
+              id: "split-diff",
+              title: m(msg("Split diff")),
+              group: m(msg({ context: "menu section, display options" })`View`),
+              on: diffLayout === "split",
+            },
+            {
               id: "word-wrap",
               title: m(msg("Word wrap")),
               group: m(msg({ context: "menu section, display options" })`View`),
@@ -319,6 +326,8 @@ export function PullRequestDiffScreen() {
           ],
           onSelect: (id) => {
             if (id === "hide-tests") setHideTests((hide) => !hide);
+            else if (id === "split-diff")
+              void savePreferences({ diffLayout: diffLayout === "split" ? "stacked" : "split" });
             else setWordWrap((wrap) => !wrap);
           },
         }}
@@ -335,6 +344,7 @@ export function PullRequestDiffScreen() {
           initialFileId={focusIndex >= 0 ? "" : (target?.id ?? "")}
           initialRowIndex={focusShown ? -1 : focusIndex}
           wordWrap={wordWrap}
+          diffLayout={diffLayout}
           handle={handle}
           onVisibleFileChange={(fileId) => {
             if (fileId !== null) setSelectedFileId(fileId);

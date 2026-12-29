@@ -1490,7 +1490,8 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to pull request file jump requests for the screen's lifetime
   useEffect(() => subscribePullRequestFileJump(routeKey, (path) => jumpToFile(path)), [routeKey]);
   const { nativeReviewDiffStyle } = useAppearanceCodeSurface();
-  const { themeAppearance, appearance, setCodeWordBreak } = useAppearancePreferences();
+  const { themeAppearance, appearance, setCodeWordBreak, setDiffLayout } =
+    useAppearancePreferences();
   const bridge = useNativeReviewDiffBridge({
     threadKey: null,
     sectionId: `pull-request:${route.params.repository}:${route.params.number}:${commit ?? "all"}`,
@@ -1589,6 +1590,13 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
             },
           ]
         : []),
+      {
+        id: "split-diff",
+        title: gt`Split diff`,
+        icon: "square.split.2x1",
+        selected: appearance.diffLayout === "split",
+        onPress: () => setDiffLayout(appearance.diffLayout === "split" ? "stacked" : "split"),
+      },
       {
         id: "word-wrap",
         title: gt`Word wrap`,

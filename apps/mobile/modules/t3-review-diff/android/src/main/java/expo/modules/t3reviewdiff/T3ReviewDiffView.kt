@@ -652,8 +652,140 @@ internal data class DiffTheme(
   }
 }
 
+internal sealed interface DisplayRow {
+  val primarySourceIndex: Int
+
+  data class Full(val sourceIndex: Int) : DisplayRow {
+    override val primarySourceIndex: Int get() = sourceIndex
+  }
+
+  data class Split(val leftSourceIndex: Int?, val rightSourceIndex: Int?) : DisplayRow {
+    override val primarySourceIndex: Int get() = leftSourceIndex ?: rightSourceIndex!!
+  }
+}
+
+internal data class SplitMetrics(
+  val dividerX: Float,
+  val dividerWidth: Float,
+  val leftPaneWidth: Float,
+  val rightPaneX: Float,
+  val rightPaneWidth: Float,
+  val changeBarWidth: Float,
+  val gutterWidth: Float,
+  val codePadding: Float
+) {
+  val paneStickyWidth: Float get() = changeBarWidth + gutterWidth
+  val paneCodeStartX: Float get() = paneStickyWidth + codePadding
+  val minPaneWidth: Float get() = min(leftPaneWidth, rightPaneWidth)
+  val paneCodeWidth: Float get() = max(0f, minPaneWidth - paneCodeStartX - codePadding)
+}
+
+internal fun computeSplitMetrics(
+  width: Int,
+  style: DiffStyle,
+  density: Float,
+  lineNumberCharWidth: Float,
+  maxLineNumber: Int
+): SplitMetrics {
+  val dividerWidth = density
+  val available = max(0f, width - dividerWidth)
+  val leftPaneWidth = kotlin.math.floor(available / 2f)
+  val dividerX = leftPaneWidth
+  val rightPaneX = dividerX + dividerWidth
+  val rightPaneWidth = max(0f, width - rightPaneX)
+  val minPaneWidth = min(leftPaneWidth, rightPaneWidth)
+  val splitCodePadding = min(style.codePaddingPx, 6f * density)
+  val maxDigits = max(2, if (maxLineNumber > 0) maxLineNumber.toString().length else 2)
+  val naturalGutter = max(
+    26f * density,
+    ceil(maxDigits * lineNumberCharWidth) + splitCodePadding + 4f * density,
+  )
+  val gutterWidth = min(naturalGutter, max(24f * density, kotlin.math.floor(minPaneWidth * 0.32f)))
+  return SplitMetrics(
+    dividerX = dividerX,
+    dividerWidth = dividerWidth,
+    leftPaneWidth = leftPaneWidth,
+    rightPaneX = rightPaneX,
+    rightPaneWidth = rightPaneWidth,
+    changeBarWidth = style.changeBarWidthPx,
+    gutterWidth = gutterWidth,
+    codePadding = splitCodePadding,
+  )
+}
+
+internal fun maxLineNumber(rows: List<DiffRow>): Int {
+  var highest = 0
+  for (row in rows) {
+    if (row.kind != "line") continue
+    row.oldLineNumber?.let { if (it > highest) highest = it }
+    row.newLineNumber?.let { if (it > highest) highest = it }
+  }
+  return highest
+}
+
+private fun buildDisplayRows(
+  rows: List<DiffRow>,
+  split: Boolean
+): Pair<List<DisplayRow>, IntArray> {
+  if (!split) {
+    val displayRows = List<DisplayRow>(rows.size) { DisplayRow.Full(it) }
+    val indexBySource = IntArray(rows.size) { it }
+    return displayRows to indexBySource
+  }
+  val displayRows = ArrayList<DisplayRow>(rows.size)
+  val indexBySource = IntArray(rows.size)
+  var i = 0
+  while (i < rows.size) {
+    val row = rows[i]
+    if (row.kind != "line") {
+      indexBySource[i] = displayRows.size
+      displayRows.add(DisplayRow.Full(i))
+      i += 1
+      continue
+    }
+    if (row.change != "delete" && row.change != "add") {
+      indexBySource[i] = displayRows.size
+      displayRows.add(DisplayRow.Split(i, i))
+      i += 1
+      continue
+    }
+    val fileId = row.resolvedFileId
+    val deleteStart = i
+    while (i < rows.size &&
+      rows[i].kind == "line" &&
+      rows[i].change == "delete" &&
+      rows[i].resolvedFileId == fileId
+    ) {
+      i += 1
+    }
+    val deleteCount = i - deleteStart
+
+    val addStart = i
+    while (i < rows.size &&
+      rows[i].kind == "line" &&
+      rows[i].change == "add" &&
+      rows[i].resolvedFileId == fileId
+    ) {
+      i += 1
+    }
+    val addCount = i - addStart
+
+    val pairCount = max(deleteCount, addCount)
+    for (offset in 0 until pairCount) {
+      val displayIndex = displayRows.size
+      val left = if (offset < deleteCount) deleteStart + offset else null
+      val right = if (offset < addCount) addStart + offset else null
+      if (left != null) indexBySource[left] = displayIndex
+      if (right != null) indexBySource[right] = displayIndex
+      displayRows.add(DisplayRow.Split(left, right))
+    }
+  }
+  return displayRows to indexBySource
+}
+
 internal data class DiffStyle(
   val wordWrap: Boolean,
+  val diffLayout: String = "stacked",
   val rowHeightPx: Float,
   val gutterWidthPx: Float,
   val codePaddingPx: Float,
@@ -676,9 +808,12 @@ internal data class DiffStyle(
   val uiFontFamily: String,
   val uiBoldFontFamily: String
 ) {
+  val isSplit: Boolean get() = diffLayout == "split"
+
   companion object {
     fun defaults(density: Float): DiffStyle = DiffStyle(
       wordWrap = false,
+      diffLayout = "stacked",
       rowHeightPx = 20f * density,
       gutterWidthPx = 72f * density,
       codePaddingPx = 10f * density,
@@ -706,6 +841,11 @@ internal data class DiffStyle(
       val json = JSONObject(value)
       DiffStyle(
         wordWrap = json.optBoolean("wordWrap", fallback.wordWrap),
+        diffLayout = if (json.optString("diffLayout", fallback.diffLayout) == "split") {
+          "split"
+        } else {
+          "stacked"
+        },
         rowHeightPx = json.floatDp("rowHeight", fallback.rowHeightPx, density),
         gutterWidthPx = json.floatDp("gutterWidth", fallback.gutterWidthPx, density),
         codePaddingPx = json.floatDp("codePadding", fallback.codePaddingPx, density),
@@ -779,7 +919,7 @@ private class DiffCanvasView(context: Context) : View(context) {
       override fun onDown(event: MotionEvent): Boolean = true
 
       override fun onSingleTapUp(event: MotionEvent): Boolean {
-        rowHitAt(event.y)?.let { hit ->
+        rowHitAt(event.x, event.y)?.let { hit ->
           val target = if (
             hit.row.kind == "file" &&
             drawing.fileHeaderCheckboxHitRect(
@@ -799,12 +939,15 @@ private class DiffCanvasView(context: Context) : View(context) {
       }
 
       override fun onLongPress(event: MotionEvent) {
-        rowHitAt(event.y)?.row
+        rowHitAt(event.x, event.y)?.row
           ?.takeIf { it.kind == "line" }
           ?.let { onRowTap?.invoke(it, "longPress", RowTapTarget.ROW) }
       }
     },
   )
+  private var displayRows: List<DisplayRow> = emptyList()
+  private var displayIndexBySourceIndex = IntArray(0)
+  private var maxLine = 0
   private var rowOffsets = intArrayOf(0)
   private var fileHeaderIndices = intArrayOf()
 
@@ -813,6 +956,7 @@ private class DiffCanvasView(context: Context) : View(context) {
   private var horizontalOffset = 0
 
   private var contentWidthPx = 0
+  private var widestCodeWidthPx = 0f
   private val headerPathOffsetsByFileId = mutableMapOf<String, Int>()
   private val headerCounts = FileHeaderCountCache(FILE_HEADER_COUNT_GAP_DP * density)
   private var lastVisibleRange: Pair<Int, Int>? = null
@@ -821,11 +965,10 @@ private class DiffCanvasView(context: Context) : View(context) {
     set(value) {
       field = value
       headerCounts.clear()
-      fileHeaderIndices = indexFileHeaders(value)
-      headerPathOffsetsByFileId.keys.retainAll(
-        fileHeaderIndices.map { value[it].resolvedFileId }.toSet(),
-      )
       rebuildOffsets(preserveAnchor = false)
+      headerPathOffsetsByFileId.keys.retainAll(
+        fileHeaderIndices.map { value[displayRows[it].primarySourceIndex].resolvedFileId }.toSet(),
+      )
     }
   var tokensByRowId: Map<String, List<DiffToken>> = emptyMap()
     set(value) {
@@ -838,6 +981,7 @@ private class DiffCanvasView(context: Context) : View(context) {
         }
       } else if (drawing.tokensChangeWidth(previous, value, style)) {
         contentWidthPx = drawing.contentWidth(rows, value, style)
+        widestCodeWidthPx = drawing.widestCodeWidth(rows, value, style)
         setHorizontalOffset(horizontalOffset)
       }
       invalidate()
@@ -898,7 +1042,7 @@ private class DiffCanvasView(context: Context) : View(context) {
 
   override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
     super.onSizeChanged(width, height, oldWidth, oldHeight)
-    if (style.wordWrap && width != oldWidth) layoutRows()
+    if ((style.wordWrap || style.isSplit) && width != oldWidth) layoutRows()
     onViewportSizeChanged?.invoke()
     setVerticalOffset(verticalOffset)
     setHorizontalOffset(horizontalOffset)
@@ -908,15 +1052,15 @@ private class DiffCanvasView(context: Context) : View(context) {
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
     canvas.drawColor(theme.background)
-    if (rows.isEmpty()) return
+    if (displayRows.isEmpty()) return
     val first = rowIndexAt(max(0, verticalOffset + canvas.clipBounds.top))
     val last = rowIndexAt(
       min(max(0, rowOffsets.last() - 1), verticalOffset + canvas.clipBounds.bottom),
     ).coerceAtLeast(first)
-    for (index in first..last.coerceAtMost(rows.lastIndex)) {
-      drawRow(
+    for (index in first..last.coerceAtMost(displayRows.lastIndex)) {
+      drawDisplayRow(
         canvas,
-        rows[index],
+        displayRows[index],
         rowOffsets[index] - verticalOffset,
         rowOffsets[index + 1] - verticalOffset,
       )
@@ -928,7 +1072,11 @@ private class DiffCanvasView(context: Context) : View(context) {
 
   override fun onTouchEvent(event: MotionEvent): Boolean = gestureDetector.onTouchEvent(event)
 
-  fun rowTop(index: Int): Int = rowOffsets[index.coerceIn(0, max(0, rowOffsets.size - 2))]
+  fun rowTop(index: Int): Int {
+    if (displayIndexBySourceIndex.isEmpty()) return 0
+    val displayIndex = displayIndexBySourceIndex[index.coerceIn(0, displayIndexBySourceIndex.lastIndex)]
+    return rowOffsets[displayIndex.coerceIn(0, max(0, rowOffsets.size - 2))]
+  }
 
   fun setVerticalOffset(value: Int) {
     val maxOffset = maxVerticalOffset()
@@ -968,8 +1116,15 @@ private class DiffCanvasView(context: Context) : View(context) {
 
   fun horizontalOffset(): Int = horizontalOffset
 
-  fun maxHorizontalOffset(): Int =
-    if (codeWrap.enabled) 0 else max(0, contentWidthPx - width)
+  fun maxHorizontalOffset(): Int {
+    if (codeWrap.enabled) return 0
+    if (style.isSplit) {
+      val metrics = drawing.splitMetrics(width, style, maxLine)
+      val paneVisibleCodeWidth = max(0f, metrics.minPaneWidth - metrics.paneCodeStartX)
+      return max(0, ceil(widestCodeWidthPx + metrics.codePadding * 2f - paneVisibleCodeWidth).toInt())
+    }
+    return max(0, contentWidthPx - width)
+  }
 
   fun maxHorizontalOffset(target: HorizontalPanTarget): Int =
     if (target.kind == HorizontalPanKind.FILE_HEADER_PATH) {
@@ -979,7 +1134,7 @@ private class DiffCanvasView(context: Context) : View(context) {
     }
 
   fun horizontalPanTarget(y: Float): HorizontalPanTarget? {
-    val row = rowHitAt(y)?.row ?: return null
+    val row = rowHitAt(0f, y, fallbackToPrimary = true)?.row ?: return null
     return HorizontalPanTarget(
       fileId = row.resolvedFileId,
       kind = if (row.kind == "file") HorizontalPanKind.FILE_HEADER_PATH else HorizontalPanKind.CODE,
@@ -1002,15 +1157,29 @@ private class DiffCanvasView(context: Context) : View(context) {
 
   private fun layoutRows(preserveAnchor: Boolean = true) {
     // Rows are unchanged here; their old offsets still identify the viewport's code row.
-    val anchorIndex = if (preserveAnchor && rows.isNotEmpty()) rowIndexAt(verticalOffset) else null
-    val intraRowOffset = anchorIndex?.let { verticalOffset - rowOffsets[it] } ?: 0
+    val anchorDisplayIndex = if (preserveAnchor && displayRows.isNotEmpty()) rowIndexAt(verticalOffset) else null
+    val anchorSourceIndex = anchorDisplayIndex
+      ?.takeIf { it in displayRows.indices }
+      ?.let { displayRows[it].primarySourceIndex }
+    val intraRowOffset = anchorDisplayIndex
+      ?.takeIf { it in displayRows.indices }
+      ?.let { verticalOffset - rowOffsets[it] } ?: 0
+    val (nextDisplayRows, nextDisplayIndexBySource) = buildDisplayRows(rows, style.isSplit)
+    displayRows = nextDisplayRows
+    displayIndexBySourceIndex = nextDisplayIndexBySource
+    fileHeaderIndices = indexDisplayFileHeaders(rows, nextDisplayRows)
+    maxLine = if (style.isSplit) maxLineNumber(rows) else 0
     contentWidthPx = drawing.contentWidth(rows, tokensByRowId, style)
-    codeWrap = drawing.codeWrapLayout(rows, tokensByRowId, style, width)
-    rowOffsets = IntArray(rows.size + 1)
-    rows.forEachIndexed { index, row ->
-      rowOffsets[index + 1] = rowOffsets[index] + rowHeight(row)
+    widestCodeWidthPx = drawing.widestCodeWidth(rows, tokensByRowId, style)
+    codeWrap = drawing.codeWrapLayout(rows, tokensByRowId, style, width, maxLine)
+    rowOffsets = IntArray(displayRows.size + 1)
+    displayRows.forEachIndexed { index, displayRow ->
+      rowOffsets[index + 1] = rowOffsets[index] + displayRowHeight(displayRow)
     }
-    val targetOffset = anchorIndex?.let {
+    val nextAnchorDisplayIndex = anchorSourceIndex
+      ?.takeIf { it in displayIndexBySourceIndex.indices }
+      ?.let { displayIndexBySourceIndex[it] }
+    val targetOffset = nextAnchorDisplayIndex?.let {
       rowOffsets[it] + intraRowOffset.coerceIn(0, max(0, rowOffsets[it + 1] - rowOffsets[it] - 1))
     } ?: verticalOffset
     if (targetOffset != verticalOffset) onVerticalAnchorRestored?.invoke()
@@ -1018,6 +1187,21 @@ private class DiffCanvasView(context: Context) : View(context) {
     setHorizontalOffset(horizontalOffset)
     clampHeaderPathOffsets()
     onContentHeightChanged?.invoke(rowOffsets.last())
+  }
+
+  private fun displayRowHeight(displayRow: DisplayRow): Int = when (displayRow) {
+    is DisplayRow.Full -> rowHeight(rows[displayRow.sourceIndex])
+    is DisplayRow.Split -> {
+      val left = displayRow.leftSourceIndex
+      val right = displayRow.rightSourceIndex
+      when {
+        left != null && right != null && left == right -> rowHeight(rows[left])
+        left != null && right != null -> max(rowHeight(rows[left]), rowHeight(rows[right]))
+        left != null -> rowHeight(rows[left])
+        right != null -> rowHeight(rows[right])
+        else -> style.rowHeightPx.toInt().coerceAtLeast(1)
+      }
+    }
   }
 
   private fun rowHeight(row: DiffRow): Int = when (row.kind) {
@@ -1032,22 +1216,34 @@ private class DiffCanvasView(context: Context) : View(context) {
     else -> style.rowHeightPx.toInt()
   }.coerceAtLeast(1)
 
-  private fun rowIndexAt(y: Int): Int = rowIndexAtOffset(y, rowOffsets, rows.size)
+  private fun rowIndexAt(y: Int): Int = rowIndexAtOffset(y, rowOffsets, displayRows.size)
 
-  private fun rowHitAt(y: Float): RowHit? {
+  private fun rowHitAt(x: Float, y: Float, fallbackToPrimary: Boolean = false): RowHit? {
     stickyFileHeader(firstVisibleRow())?.let { sticky ->
       if (y >= max(0, sticky.top).toFloat() && y < sticky.bottom.toFloat()) {
-        return rows.getOrNull(sticky.index)?.let { RowHit(it, sticky.top, sticky.bottom) }
+        return displayRows.getOrNull(sticky.index)?.let {
+          RowHit(rows[it.primarySourceIndex], sticky.top, sticky.bottom)
+        }
       }
     }
     val contentY = verticalOffset + y.toInt()
     val index = rowIndexAt(contentY)
-    return rows.getOrNull(index)?.takeIf { contentY in 0 until rowOffsets.last() }?.let {
-      RowHit(
-        row = it,
-        top = rowOffsets[index] - verticalOffset,
-        bottom = rowOffsets[index + 1] - verticalOffset,
-      )
+    val displayRow = displayRows.getOrNull(index)
+      ?.takeIf { contentY in 0 until rowOffsets.last() }
+      ?: return null
+    val top = rowOffsets[index] - verticalOffset
+    val bottom = rowOffsets[index + 1] - verticalOffset
+    return when (displayRow) {
+      is DisplayRow.Full -> RowHit(rows[displayRow.sourceIndex], top, bottom)
+      is DisplayRow.Split -> {
+        val targetIndex = if (fallbackToPrimary) {
+          displayRow.primarySourceIndex
+        } else {
+          val metrics = drawing.splitMetrics(width, style, maxLine)
+          if (x < metrics.dividerX) displayRow.leftSourceIndex else displayRow.rightSourceIndex
+        }
+        targetIndex?.let { RowHit(rows[it], top, bottom) }
+      }
     }
   }
 
@@ -1059,14 +1255,48 @@ private class DiffCanvasView(context: Context) : View(context) {
   }
 
   private fun emitVisibleRange() {
-    if (viewportEventsPaused || rows.isEmpty()) return
+    if (viewportEventsPaused || displayRows.isEmpty()) return
     if (width <= 0 || height <= 0) return
-    val first = rowIndexAt(verticalOffset)
-    val last = rowIndexAt(verticalOffset + max(1, height))
-    val range = first to last
+    val firstDisplay = rowIndexAt(verticalOffset)
+    val lastDisplay = rowIndexAt(verticalOffset + max(1, height))
+    var minSource = Int.MAX_VALUE
+    var maxSource = Int.MIN_VALUE
+    for (i in firstDisplay..lastDisplay.coerceAtMost(displayRows.lastIndex)) {
+      when (val displayRow = displayRows[i]) {
+        is DisplayRow.Full -> {
+          if (displayRow.sourceIndex < minSource) minSource = displayRow.sourceIndex
+          if (displayRow.sourceIndex > maxSource) maxSource = displayRow.sourceIndex
+        }
+        is DisplayRow.Split -> {
+          displayRow.leftSourceIndex?.let {
+            if (it < minSource) minSource = it
+            if (it > maxSource) maxSource = it
+          }
+          displayRow.rightSourceIndex?.let {
+            if (it < minSource) minSource = it
+            if (it > maxSource) maxSource = it
+          }
+        }
+      }
+    }
+    if (minSource > maxSource) return
+    val range = minSource to maxSource
     if (range != lastVisibleRange) {
       lastVisibleRange = range
-      onVisibleRowsChanged?.invoke(first, last)
+      onVisibleRowsChanged?.invoke(minSource, maxSource)
+    }
+  }
+
+  private fun drawDisplayRow(canvas: Canvas, displayRow: DisplayRow, top: Int, bottom: Int) {
+    when (displayRow) {
+      is DisplayRow.Full -> drawRow(canvas, rows[displayRow.sourceIndex], top, bottom)
+      is DisplayRow.Split -> drawSplitLineRow(
+        canvas,
+        displayRow.leftSourceIndex?.let { rows[it] },
+        displayRow.rightSourceIndex?.let { rows[it] },
+        top,
+        bottom,
+      )
     }
   }
 
@@ -1165,8 +1395,10 @@ private class DiffCanvasView(context: Context) : View(context) {
   }
 
   private fun maxHeaderPathOffset(fileId: String): Int {
-    val rowIndex = fileHeaderIndices.firstOrNull { rows[it].resolvedFileId == fileId } ?: return 0
-    val row = rows[rowIndex]
+    val displayIndex = fileHeaderIndices.firstOrNull {
+      rows[displayRows[it].primarySourceIndex].resolvedFileId == fileId
+    } ?: return 0
+    val row = rows[displayRows[displayIndex].primarySourceIndex]
     val top = 0
     val bottom = rowHeight(row)
     val iconRect = drawing.fileHeaderIconRect(top, bottom, style)
@@ -1217,14 +1449,25 @@ private class DiffCanvasView(context: Context) : View(context) {
       size = style.hunkFontSizePx,
       weight = style.hunkFontWeight,
     )
-    drawScrollableCode(canvas, top, bottom) { codeX ->
-      canvas.drawText(
-        row.text.ifEmpty { row.content },
-        codeX,
-        centeredBaseline(top, bottom, textPaint),
-        textPaint,
-      )
+    val stickyEnd: Float
+    val codeStart: Float
+    if (style.isSplit) {
+      val metrics = drawing.splitMetrics(width, style, maxLine)
+      stickyEnd = metrics.paneStickyWidth
+      codeStart = metrics.paneCodeStartX
+    } else {
+      stickyEnd = style.changeBarWidthPx + style.gutterWidthPx
+      codeStart = stickyEnd + style.codePaddingPx
     }
+    canvas.save()
+    canvas.clipRect(stickyEnd, top.toFloat(), width.toFloat(), bottom.toFloat())
+    canvas.drawText(
+      row.text.ifEmpty { row.content },
+      codeStart - horizontalOffset,
+      centeredBaseline(top, bottom, textPaint),
+      textPaint,
+    )
+    canvas.restore()
   }
 
   private fun drawNoticeRow(canvas: Canvas, row: DiffRow, top: Int, bottom: Int) {
@@ -1306,106 +1549,173 @@ private class DiffCanvasView(context: Context) : View(context) {
     }
   }
 
-  @Suppress("CyclomaticComplexMethod")
   private fun drawLineRow(canvas: Canvas, row: DiffRow, top: Int, bottom: Int) {
+    drawCodePane(
+      canvas = canvas,
+      row = row,
+      lineNumber = row.newLineNumber ?: row.oldLineNumber,
+      paneLeft = 0f,
+      paneRight = width.toFloat(),
+      top = top,
+      bottom = bottom,
+      changeBarWidth = style.changeBarWidthPx,
+      gutterWidth = style.gutterWidthPx,
+      codePadding = style.codePaddingPx,
+      rightClipInset = 0f,
+    )
+  }
+
+  private fun drawSplitLineRow(
+    canvas: Canvas,
+    leftRow: DiffRow?,
+    rightRow: DiffRow?,
+    top: Int,
+    bottom: Int
+  ) {
+    val metrics = drawing.splitMetrics(width, style, maxLine)
+    drawCodePane(
+      canvas = canvas,
+      row = leftRow,
+      lineNumber = leftRow?.oldLineNumber,
+      paneLeft = 0f,
+      paneRight = metrics.leftPaneWidth,
+      top = top,
+      bottom = bottom,
+      changeBarWidth = metrics.changeBarWidth,
+      gutterWidth = metrics.gutterWidth,
+      codePadding = metrics.codePadding,
+      rightClipInset = 2f * density,
+    )
+    fill(
+      canvas,
+      theme.border,
+      metrics.dividerX,
+      top.toFloat(),
+      metrics.dividerX + metrics.dividerWidth,
+      bottom.toFloat(),
+    )
+    drawCodePane(
+      canvas = canvas,
+      row = rightRow,
+      lineNumber = rightRow?.newLineNumber,
+      paneLeft = metrics.rightPaneX,
+      paneRight = width.toFloat(),
+      top = top,
+      bottom = bottom,
+      changeBarWidth = metrics.changeBarWidth,
+      gutterWidth = metrics.gutterWidth,
+      codePadding = metrics.codePadding,
+      rightClipInset = 2f * density,
+    )
+  }
+
+  @Suppress("LongParameterList", "CyclomaticComplexMethod")
+  private fun drawCodePane(
+    canvas: Canvas,
+    row: DiffRow?,
+    lineNumber: Int?,
+    paneLeft: Float,
+    paneRight: Float,
+    top: Int,
+    bottom: Int,
+    changeBarWidth: Float,
+    gutterWidth: Float,
+    codePadding: Float,
+    rightClipInset: Float
+  ) {
+    if (row == null) {
+      fill(canvas, theme.background, paneLeft, top.toFloat(), paneRight, bottom.toFloat())
+      fill(canvas, withAlpha(theme.border, 56), paneLeft, top.toFloat(), paneRight, bottom.toFloat())
+      return
+    }
     val background = when (row.change) {
       "add" -> theme.addBackground
       "delete" -> theme.deleteBackground
       else -> theme.background
     }
-    fill(canvas, background, 0f, top.toFloat(), width.toFloat(), bottom.toFloat())
-    if (style.changeBarWidthPx > 0) {
+    fill(canvas, background, paneLeft, top.toFloat(), paneRight, bottom.toFloat())
+    if (changeBarWidth > 0f) {
       when (row.change) {
         "add" -> fill(
           canvas,
           theme.addBar,
-          0f,
+          paneLeft,
           top.toFloat(),
-          style.changeBarWidthPx,
-          bottom.toFloat()
+          paneLeft + changeBarWidth,
+          bottom.toFloat(),
         )
         "delete" -> drawing.drawDeleteStripes(
           canvas,
           top,
           bottom,
-          style.changeBarWidthPx,
+          changeBarWidth,
           theme.deleteBar,
+          left = paneLeft,
         )
       }
     }
-    val selected = selectedRowIds.contains(row.id)
-    if (selected) {
+    if (selectedRowIds.contains(row.id)) {
       // Source files hide the change bar (width 0); the selection marker still needs to show.
       fill(
         canvas,
         withAlpha(theme.hunkText, 242),
-        0f,
+        paneLeft,
         top.toFloat(),
-        maxOf(style.changeBarWidthPx, 4f * density),
-        bottom.toFloat()
+        paneLeft + maxOf(changeBarWidth, 4f * density),
+        bottom.toFloat(),
       )
     }
 
     // Wrapped rows keep the line number and first code line in the first row-height band.
     val lines = codeWrap.lines(row)
     val firstLineBottom = top + lines.firstHeight(style.rowHeightPx.toInt())
-    drawScrollableCode(canvas, top, bottom) { codeX ->
+    val clipLeft = paneLeft + changeBarWidth + gutterWidth
+    val clipRight = paneRight - rightClipInset
+    if (clipRight > clipLeft) {
+      canvas.save()
+      canvas.clipRect(clipLeft, top.toFloat(), clipRight, bottom.toFloat())
       drawing.configureCodePaint(theme.text, 0, style)
       val baseline = lines.baseline(top, firstLineBottom, textPaint)
+      val codeX = clipLeft + codePadding - horizontalOffset
       val tokens = tokensByRowId[row.id]
       drawing.drawWordDiffRanges(canvas, row, tokens, codeX, top, firstLineBottom, lines, style)
       drawing.drawCode(canvas, row, tokens, codeX, baseline, style, lines)
+      canvas.restore()
     }
 
-    drawLineNumber(canvas, row, top, firstLineBottom)
-  }
-
-  private fun drawLineNumber(canvas: Canvas, row: DiffRow, top: Int, bottom: Int) {
-    val lineNumber = row.newLineNumber ?: row.oldLineNumber ?: return
-    drawing.configureMonospacePaint(
-      color = drawing.lineNumberColor(row.change),
-      size = style.lineNumberFontSizePx,
-      weight = style.lineNumberFontWeight,
-    )
-    textPaint.textAlign = Paint.Align.RIGHT
-    canvas.drawText(
-      lineNumber.toString(),
-      style.changeBarWidthPx + style.gutterWidthPx - style.codePaddingPx,
-      centeredBaseline(top, bottom, textPaint),
-      textPaint,
-    )
-    textPaint.textAlign = Paint.Align.LEFT
-  }
-
-  private fun drawScrollableCode(
-    canvas: Canvas,
-    top: Int,
-    bottom: Int,
-    draw: (Float) -> Unit
-  ) {
-    val gutterEnd = style.changeBarWidthPx + style.gutterWidthPx
-    canvas.save()
-    canvas.clipRect(gutterEnd, top.toFloat(), width.toFloat(), bottom.toFloat())
-    draw(gutterEnd + style.codePaddingPx - horizontalOffset)
-    canvas.restore()
+    if (lineNumber != null) {
+      drawing.configureMonospacePaint(
+        color = drawing.lineNumberColor(row.change),
+        size = style.lineNumberFontSizePx,
+        weight = style.lineNumberFontWeight,
+      )
+      textPaint.textAlign = Paint.Align.RIGHT
+      canvas.drawText(
+        lineNumber.toString(),
+        paneLeft + changeBarWidth + gutterWidth - codePadding,
+        centeredBaseline(top, firstLineBottom, textPaint),
+        textPaint,
+      )
+      textPaint.textAlign = Paint.Align.LEFT
+    }
   }
 
   private fun drawStickyFileHeader(canvas: Canvas, firstVisibleIndex: Int) {
     val sticky = stickyFileHeader(firstVisibleIndex) ?: return
     val naturalTop = rowOffsets[sticky.index] - verticalOffset
     if (naturalTop == sticky.top) return
-    drawFileRow(canvas, rows[sticky.index], sticky.top, sticky.bottom)
+    drawFileRow(canvas, rows[displayRows[sticky.index].primarySourceIndex], sticky.top, sticky.bottom)
   }
 
   @Suppress("ReturnCount")
   private fun stickyFileHeader(firstVisibleIndex: Int): StickyFileHeader? {
-    if (rows.isEmpty()) return null
-    val rowIndex = firstVisibleIndex.coerceIn(0, rows.lastIndex)
+    if (displayRows.isEmpty()) return null
+    val rowIndex = firstVisibleIndex.coerceIn(0, displayRows.lastIndex)
     val found = fileHeaderIndices.binarySearch(rowIndex)
     val slot = if (found >= 0) found else -found - 2
     if (slot < 0) return null
     val fileIndex = fileHeaderIndices[slot]
-    val headerHeight = rowHeight(rows[fileIndex])
+    val headerHeight = displayRowHeight(displayRows[fileIndex])
     val nextFileIndex = fileHeaderIndices.getOrNull(slot + 1)
     val top = nextFileIndex
       ?.let { min(0, rowOffsets[it] - verticalOffset - headerHeight) }
@@ -1417,7 +1727,8 @@ private class DiffCanvasView(context: Context) : View(context) {
     val maxOffset = maxHorizontalOffset()
     if (maxOffset <= 0 || width <= 0) return
     val trackWidth = width.toFloat()
-    val thumbWidth = max(24f * density, trackWidth * trackWidth / contentWidthPx)
+    val totalWidth = trackWidth + maxOffset
+    val thumbWidth = max(24f * density, trackWidth * trackWidth / totalWidth)
     val thumbTravel = trackWidth - thumbWidth
     val left = thumbTravel * horizontalOffset / maxOffset
     fill(
@@ -1493,10 +1804,12 @@ private fun surrogateSafeEnd(value: String, end: Int): Int {
   return if (splitsPair) end - 1 else end
 }
 
-private fun indexFileHeaders(rows: List<DiffRow>): IntArray {
+private fun indexDisplayFileHeaders(rows: List<DiffRow>, displayRows: List<DisplayRow>): IntArray {
   val headers = ArrayList<Int>()
-  rows.forEachIndexed { index, row ->
-    if (row.kind == "file") headers.add(index)
+  displayRows.forEachIndexed { index, displayRow ->
+    if (displayRow is DisplayRow.Full && rows[displayRow.sourceIndex].kind == "file") {
+      headers.add(index)
+    }
   }
   return headers.toIntArray()
 }

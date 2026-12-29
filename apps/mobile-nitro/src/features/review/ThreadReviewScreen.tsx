@@ -247,6 +247,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
   );
 
   const defaultWordWrap = useAtomValue(preferencesAtom, (p) => p.codeWordBreak);
+  const diffLayout = useAtomValue(preferencesAtom, (p) => p.diffLayout);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
   const setWordWrap = (update: (current: boolean) => boolean) =>
@@ -491,6 +492,12 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
               on: option.id === selectedId,
             })),
             {
+              id: "split-diff",
+              title: m(msg("Split diff")),
+              group: m(msg({ context: "menu section, display options" })`View`),
+              on: diffLayout === "split",
+            },
+            {
               id: "word-wrap",
               title: m(msg("Word wrap")),
               group: m(msg({ context: "menu section, display options" })`View`),
@@ -498,6 +505,10 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
             },
           ],
           onSelect: (id) => {
+            if (id === "split-diff") {
+              void savePreferences({ diffLayout: diffLayout === "split" ? "stacked" : "split" });
+              return;
+            }
             if (id === "word-wrap") return setWordWrap((wrap) => !wrap);
             if (baseSections.some((option) => option.id === id)) {
               clearSelection();
@@ -532,6 +543,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
           selectedRowIds={selectedRowIds}
           collapsedCommentIds={[...collapsedComments]}
           wordWrap={wordWrap}
+          diffLayout={diffLayout}
           extraBottomInset={selectionTitle !== null ? 80 : 0}
           handle={handle}
           refreshing={loading}

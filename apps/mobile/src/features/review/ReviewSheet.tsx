@@ -86,6 +86,7 @@ function ReviewHeader(
 ) {
   const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
+  const { appearance, setDiffLayout } = useAppearancePreferences();
   const presentation = useReviewHeaderPresentation(props);
   const gt = useGT();
   const sectionAction = (section: ReviewSectionItem | null, title: string): AppBarMenuItem => ({
@@ -145,6 +146,14 @@ function ReviewHeader(
                     id: "files",
                     inline: true,
                     items: [
+                      {
+                        id: "split-diff",
+                        title: gt`Split diff`,
+                        icon: "square.split.2x1",
+                        selected: appearance.diffLayout === "split",
+                        onPress: () =>
+                          setDiffLayout(appearance.diffLayout === "split" ? "stacked" : "split"),
+                      },
                       {
                         id: "hide-tests",
                         title: gt`Hide test files`,

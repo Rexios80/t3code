@@ -53,6 +53,7 @@ export function ReviewGuideExcerpt({
     viewedFileIds: EMPTY_IDS,
     selectedRowIds: EMPTY_IDS,
     canHighlight: true,
+    diffLayout: "stacked",
   });
   const [measuredHeight, setMeasuredHeight] = useState<{ key: string; height: number } | null>(
     null,
