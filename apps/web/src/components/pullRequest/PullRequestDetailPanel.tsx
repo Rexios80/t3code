@@ -4,6 +4,7 @@ import {
   resolvePullRequestReviewAnchor,
   type PullRequestAnchor,
 } from "@t3tools/shared/pullRequestAnchor";
+import { adjacentPullRequestStackLayer } from "@t3tools/client-runtime/pull-request-stack";
 import { PULL_REQUEST_ACTIVITY_STALE_TIME_MS } from "@t3tools/client-runtime/state/pull-requests";
 import { normalizeThreadPullRequestKey } from "@t3tools/client-runtime/thread-pull-requests";
 import { useAtomValue } from "@effect/atom-react";
@@ -64,7 +65,11 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
-import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
+import {
+  resolveShortcutCommand,
+  shortcutLabelForCommand,
+  type ShortcutMatchContext,
+} from "~/keybindings";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
   prepareDraftCheckout,
@@ -74,7 +79,7 @@ import {
 import { offHeadPullRequestCheckoutToast } from "./pullRequestCheckoutToast";
 import { usePreparePullRequestThreadAction } from "~/state/sourceControlActions";
 import { cn } from "~/lib/utils";
-import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { readLocalApi } from "~/localApi";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { useProjects, useServerConfigs } from "~/state/entities";
@@ -411,6 +416,10 @@ function linkedTab(anchor: PullRequestAnchor | null): PullRequestDetailTab | nul
 // restored position and its scroll compensation would move the view.
 const condensedByScopeKey = new Map<string, Partial<Record<PullRequestDetailTab, boolean>>>();
 
+// Excludes closed or non-modal popups such as the keep-mounted PR comment composer popover.
+const STACK_SHORTCUT_BLOCKING_DIALOG_SELECTOR =
+  '[role="dialog"]:not([aria-modal="false"]):not([data-closed]):not([data-slot="popover-popup"]), [role="alertdialog"]:not([aria-modal="false"]):not([data-closed]), [aria-modal="true"]:not([data-closed]), dialog[open]';
+
 export function PullRequestDetailPanel({
   environmentId,
   shortcutsEnabled,
@@ -734,43 +743,6 @@ export function PullRequestDetailPanel({
         description: thrownErrorMessage(error, resolve),
       }),
   });
-  const copyFromShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (
-      !shortcutsEnabled ||
-      backgroundThread ||
-      event.defaultPrevented ||
-      isCommandPaletteOpen(view) ||
-      (event.target instanceof Element && event.target.closest("[data-keybinding-capture]"))
-    )
-      return;
-    const command = resolveShortcutCommand(event, keybindings, {
-      context: getShortcutContext(),
-    });
-    if (command !== "pullRequest.copyNumber") return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (!event.repeat)
-      copyReference(
-        `#${reference.number}`,
-        resolve(
-          msg`Failed to copy ${select(
-            { term: changeRequestTermKind(terminology) },
-            {
-              mr: "MR",
-              cr: "change request",
-              other: "PR",
-            },
-          )} number`,
-        ),
-      );
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown capture listener for the copy-number shortcut
-  useEffect(() => {
-    if (!shortcutsEnabled || backgroundThread) return;
-    const onKeyDown = (event: KeyboardEvent) => copyFromShortcut(event);
-    view.addEventListener("keydown", onKeyDown, true);
-    return () => view.removeEventListener("keydown", onKeyDown, true);
-  }, [backgroundThread, shortcutsEnabled, view]);
   const autoMergeKey = `${pullRequestKey}:${detail?.autoMergeMethod ?? ""}`;
   const [seenAutoMergeKey, setSeenAutoMergeKey] = useState<string | null>(null);
   if (seenAutoMergeKey !== autoMergeKey) {
@@ -820,6 +792,76 @@ export function PullRequestDetailPanel({
   const stackReference = pullRequestStackReference(detail, reference, supportsThreadPullRequests);
   const nativeStackQuery = usePullRequestStack(environmentId, stackReference);
   const nativeStack = nativeStackQuery.data;
+  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      !shortcutsEnabled ||
+      backgroundThread ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      isCommandPaletteOpen(view) ||
+      (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]"))
+    )
+      return;
+    const command = resolveShortcutCommand(event, keybindings, {
+      context: getShortcutContext(),
+    });
+    if (command === "pullRequest.copyNumber") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat)
+        copyReference(
+          `#${reference.number}`,
+          resolve(
+            msg`Failed to copy ${select(
+              { term: changeRequestTermKind(terminology) },
+              {
+                mr: "MR",
+                cr: "change request",
+                other: "PR",
+              },
+            )} number`,
+          ),
+        );
+      return;
+    }
+    if (
+      (command === "pullRequest.previousStackLayer" || command === "pullRequest.nextStackLayer") &&
+      nativeStack !== null &&
+      nativeStack.layers.length > 1 &&
+      onSelectPullRequest !== undefined
+    ) {
+      if (view.document.querySelector(STACK_SHORTCUT_BLOCKING_DIALOG_SELECTOR) !== null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      const target = adjacentPullRequestStackLayer(
+        nativeStack,
+        reference.number,
+        command === "pullRequest.previousStackLayer" ? -1 : 1,
+      );
+      if (target !== null) {
+        onSelectPullRequest({ ...reference, number: target.number });
+      }
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keydown capture listener for PR detail and stack navigation shortcuts
+  useEffect(() => {
+    if (!shortcutsEnabled || backgroundThread) return;
+    const onKeyDown = (event: KeyboardEvent) => handleShortcut(event);
+    view.addEventListener("keydown", onKeyDown, true);
+    return () => view.removeEventListener("keydown", onKeyDown, true);
+  }, [backgroundThread, shortcutsEnabled, view]);
+  const previousStackShortcutLabel = shortcutLabelForCommand(
+    keybindings,
+    "pullRequest.previousStackLayer",
+    { context: { terminalFocus: false } },
+  );
+  const nextStackShortcutLabel = shortcutLabelForCommand(
+    keybindings,
+    "pullRequest.nextStackLayer",
+    { context: { terminalFocus: false } },
+  );
   const supportsStackActions =
     supportsThreadPullRequests &&
     detail?.capabilities.stacks === true &&
@@ -1855,6 +1897,8 @@ export function PullRequestDetailPanel({
                   environmentId={environmentId}
                   shownHeadSha={shownHeadSha}
                   onSelect={onSelectPullRequest}
+                  previousShortcutLabel={previousStackShortcutLabel}
+                  nextShortcutLabel={nextStackShortcutLabel}
                   mergeMethod={selectedMergeMethod}
                   stale={!nativeStackQuery.isFresh}
                   canMerge={!queue && supportsStackActions && can("merge")}

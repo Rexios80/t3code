@@ -13300,5 +13300,16 @@
   "237354e84533a897": "Les préférences des fils, des modèles, de la voix et de Git seront remplacées sur la machine de destination. Chaque machine conserve ses identifiants, autorisations, variables d’environnement, commandes et chemins.",
   "180a160f89d51b43": "Source",
   "7766818684995304": "Inclure les configurations des fournisseurs",
-  "9f518425bedde3f1": "Connectez deux environnements pour copier les réglages."
+  "9f518425bedde3f1": "Connectez deux environnements pour copier les réglages.",
+  "7756570166295142": ["Couche précédente de la pile : #", ["number"], " ", ["title"], " (", ["shortcut"], ")"],
+  "f34d16294b62c474": ["Couche précédente de la pile : #", ["number"], " ", ["title"]],
+  "a263ba529a2d8386": "Couche précédente de la pile",
+  "cd2b26af68e4f084": ["Couche suivante de la pile : #", ["number"], " ", ["title"], " (", ["shortcut"], ")"],
+  "bd6ad3acf8af6a19": ["Couche suivante de la pile : #", ["number"], " ", ["title"]],
+  "357344ad7bc7717d": "Couche suivante de la pile",
+  "fbaeb6336e63a818": "Navigation dans la pile",
+  "7bf8fec3e3532a9d": ["Couche précédente de la pile, #", ["number"]],
+  "3e237a13b8305c37": ["Couche suivante de la pile, #", ["number"]],
+  "f3dff5fbac2c6437": "Pull request : couche précédente de la pile",
+  "00c15ca309181d30": "Pull request : couche suivante de la pile"
 }

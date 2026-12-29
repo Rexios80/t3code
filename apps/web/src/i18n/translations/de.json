@@ -13495,5 +13495,16 @@
   "237354e84533a897": "Dies ersetzt die Einstellungen für Threads, Modelle, Sprache und Git auf dem Zielgerät. Zugangsdaten, Berechtigungen, Umgebungsvariablen, Befehle und Pfade bleiben auf dem jeweiligen Gerät.",
   "180a160f89d51b43": "Quelle",
   "7766818684995304": "Anbieterkonfigurationen einbeziehen",
-  "9f518425bedde3f1": "Verbinde zwei Umgebungen, um Einstellungen zu kopieren."
+  "9f518425bedde3f1": "Verbinde zwei Umgebungen, um Einstellungen zu kopieren.",
+  "7756570166295142": ["Vorherige Stack-Ebene: #", ["number"], " ", ["title"], " (", ["shortcut"], ")"],
+  "f34d16294b62c474": ["Vorherige Stack-Ebene: #", ["number"], " ", ["title"]],
+  "a263ba529a2d8386": "Vorherige Stack-Ebene",
+  "cd2b26af68e4f084": ["Nächste Stack-Ebene: #", ["number"], " ", ["title"], " (", ["shortcut"], ")"],
+  "bd6ad3acf8af6a19": ["Nächste Stack-Ebene: #", ["number"], " ", ["title"]],
+  "357344ad7bc7717d": "Nächste Stack-Ebene",
+  "fbaeb6336e63a818": "Stack-Navigation",
+  "7bf8fec3e3532a9d": ["Vorherige Stack-Ebene, #", ["number"]],
+  "3e237a13b8305c37": ["Nächste Stack-Ebene, #", ["number"]],
+  "f3dff5fbac2c6437": "Pull Request: Vorherige Stack-Ebene",
+  "00c15ca309181d30": "Pull Request: Nächste Stack-Ebene"
 }

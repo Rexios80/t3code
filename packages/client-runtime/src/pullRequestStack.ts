@@ -32,6 +32,17 @@ export function pullRequestStackMergeScope(stack: PullRequestStack, number: numb
   return { position: position + 1, layers, heads, blocker };
 }
 
+/** The adjacent layer in `stack` relative to `number` (-1 toward base, +1 toward top). */
+export function adjacentPullRequestStackLayer(
+  stack: PullRequestStack,
+  number: number,
+  delta: -1 | 1,
+): PullRequestStack["layers"][number] | null {
+  const index = stack.layers.findIndex((layer) => layer.number === number);
+  if (index < 0) return null;
+  return stack.layers[index + delta] ?? null;
+}
+
 /** Saved membership supplies navigation while offline, never revisions for a merge. */
 export function savedPullRequestStack(
   links: readonly ThreadPullRequestLink[],

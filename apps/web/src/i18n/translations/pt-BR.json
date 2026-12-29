@@ -13201,5 +13201,16 @@
   "237354e84533a897": "Isso substitui as preferências de conversas, modelos, voz e Git no destino. Cada máquina mantém suas credenciais, permissões, variáveis de ambiente, comandos e caminhos.",
   "180a160f89d51b43": "Origem",
   "7766818684995304": "Incluir configurações de provedores",
-  "9f518425bedde3f1": "Conecte dois ambientes para copiar as configurações."
+  "9f518425bedde3f1": "Conecte dois ambientes para copiar as configurações.",
+  "7756570166295142": ["Camada anterior da pilha: #", ["number"], " ", ["title"], " (", ["shortcut"], ")"],
+  "f34d16294b62c474": ["Camada anterior da pilha: #", ["number"], " ", ["title"]],
+  "a263ba529a2d8386": "Camada anterior da pilha",
+  "cd2b26af68e4f084": ["Próxima camada da pilha: #", ["number"], " ", ["title"], " (", ["shortcut"], ")"],
+  "bd6ad3acf8af6a19": ["Próxima camada da pilha: #", ["number"], " ", ["title"]],
+  "357344ad7bc7717d": "Próxima camada da pilha",
+  "fbaeb6336e63a818": "Navegação da pilha",
+  "7bf8fec3e3532a9d": ["Camada anterior da pilha, #", ["number"]],
+  "3e237a13b8305c37": ["Próxima camada da pilha, #", ["number"]],
+  "f3dff5fbac2c6437": "Pull request: camada anterior da pilha",
+  "00c15ca309181d30": "Pull request: próxima camada da pilha"
 }

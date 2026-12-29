@@ -12707,5 +12707,16 @@
   "237354e84533a897": "This replaces thread, model, voice and Git preferences on the destination. Credentials, permissions, environment variables, commands and paths stay on each machine.",
   "180a160f89d51b43": "Source",
   "7766818684995304": "Include provider configurations",
-  "9f518425bedde3f1": "Connect two environments to copy settings."
+  "9f518425bedde3f1": "Connect two environments to copy settings.",
+  "7756570166295142": ["Previous stack layer: #", ["number"], " ", ["title"], " (", ["shortcut"], ")"],
+  "f34d16294b62c474": ["Previous stack layer: #", ["number"], " ", ["title"]],
+  "a263ba529a2d8386": "Previous stack layer",
+  "cd2b26af68e4f084": ["Next stack layer: #", ["number"], " ", ["title"], " (", ["shortcut"], ")"],
+  "bd6ad3acf8af6a19": ["Next stack layer: #", ["number"], " ", ["title"]],
+  "357344ad7bc7717d": "Next stack layer",
+  "fbaeb6336e63a818": "Stack navigation",
+  "7bf8fec3e3532a9d": ["Previous stack layer, #", ["number"]],
+  "3e237a13b8305c37": ["Next stack layer, #", ["number"]],
+  "f3dff5fbac2c6437": "Pull Request: Previous Stack Layer",
+  "00c15ca309181d30": "Pull Request: Next Stack Layer"
 }

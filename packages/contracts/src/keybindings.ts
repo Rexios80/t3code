@@ -81,6 +81,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "rightPanel.close",
   "view.reopenClosed",
   "pullRequest.copyNumber",
+  "pullRequest.previousStackLayer",
+  "pullRequest.nextStackLayer",
   "diff.toggle",
   "preview.toggle",
   "preview.refresh",
