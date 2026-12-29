@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { eq } from "drizzle-orm";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -163,11 +163,10 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
           expect(state.ctx.queues.fcmJobs).toEqual([]);
         }),
 
-        // Draining delivers production Live Activity update; quiet device gets nothing; redelivery is deduplicated.
+        // Draining delivers production Live Activity update; quiet device gets nothing.
         Story.drainApns(),
-        Story.expect("prod LA update delivered, quiet skipped, duplicate batch ignored", (state) =>
+        Story.expect("prod LA update delivered without an attempt row, quiet skipped", (state) =>
           Effect.gen(function* () {
-            expect(state.lastApnsBatch.length).toBeGreaterThan(0);
             const prodUpdate = state.ctx.http.apnsRequests.find((req) =>
               req.url.includes("api.push.apple.com/3/device/la-prod-token-1"),
             );
@@ -177,16 +176,11 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
             expect(
               state.ctx.http.apnsRequests.filter((req) => req.url.includes("push-quiet-1")),
             ).toHaveLength(0);
-
-            const beforeDup = state.ctx.http.apnsRequests.length;
-            yield* state.ctx.run(
-              Effect.flatMap(ApnsDeliveries.ApnsDeliveries, (deliveries) =>
-                deliveries.processBatch(
-                  Stream.fromIterable(state.lastApnsBatch.map((body) => ({ body }))),
-                ),
+            expect(
+              yield* Effect.promise(() =>
+                state.ctx.db.select().from(RelaySchema.relayDeliveryAttempts),
               ),
-            );
-            expect(state.ctx.http.apnsRequests.length).toBe(beforeDup);
+            ).toEqual([]);
           }),
         ),
 
@@ -201,6 +195,44 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
             req.url.includes("api.sandbox.push.apple.com/3/device/push-only-1"),
           );
           expect(alert?.headers["apns-push-type"]).toBe("alert");
+          expect(
+            ctx.http.apnsRequests.filter((req) => req.url.includes("push-quiet-1")),
+          ).toHaveLength(0);
+        }),
+        Story.expect("redelivered jobs that alert do not ring twice", (state) =>
+          Effect.gen(function* () {
+            const sent = state.ctx.http.apnsRequests.map((req) => req.url);
+            expect(sent.some((url) => url.includes("la-prod-token-1"))).toBe(true);
+            yield* state.ctx.run(
+              Effect.flatMap(ApnsDeliveries.ApnsDeliveries, (deliveries) =>
+                deliveries.processBatch(
+                  Stream.fromIterable(state.lastApnsBatch.map((body) => ({ body }))),
+                ),
+              ),
+            );
+            expect(state.ctx.http.apnsRequests).toHaveLength(sent.length);
+          }),
+        ),
+
+        // Clearing the completed thread sends a silent background dismiss push and still skips quiet device.
+        Story.External.clearRecorded("apns"),
+        Story.advance("5 seconds"),
+        Story.Host.publishActivity(box, "thread-1", { removed: true }),
+        Story.ok(),
+        Story.drainApns(),
+        Story.expect("clearing completed thread sends silent APNs dismiss push", ({ ctx }) => {
+          const dismiss = ctx.http.apnsRequests.find((req) =>
+            req.url.includes("api.sandbox.push.apple.com/3/device/push-only-1"),
+          );
+          expect(dismiss?.headers["apns-push-type"]).toBe("background");
+          expect(dismiss?.headers["apns-priority"]).toBe("5");
+          expect(decodeJson(dismiss?.bodyText ?? "{}")).toEqual({
+            aps: { "content-available": 1 },
+            t3_action: "dismiss_notifications",
+            environmentId: box.id,
+            threadId: "thread-1",
+            threadIdentifier: `${box.id}/thread-1`,
+          });
           expect(
             ctx.http.apnsRequests.filter((req) => req.url.includes("push-quiet-1")),
           ).toHaveLength(0);
@@ -285,6 +317,168 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
     },
   );
 
+  it.effect("alerts once for a result that is a Live Activity's first content", () => {
+    const alice = Story.User.ref("user_first_result");
+    const box = Story.Host.ref("env-first-result");
+    const phone = Story.Device.ios("ios-first-result", {
+      label: "iPhone",
+      pushToken: "push-first-result",
+    });
+    const expectAlerts = (label: string, expected: ReadonlyArray<string>) =>
+      Story.expect(label, ({ ctx }) => {
+        expect(ctx.http.apnsRequests.length).toBeGreaterThan(0);
+        expect(
+          ctx.http.apnsRequests.flatMap((request) => {
+            const { alert } = decodeJson(request.bodyText).aps as {
+              readonly alert?: { readonly title: string };
+            };
+            return alert === undefined ? [] : [alert.title];
+          }),
+        ).toEqual(expected);
+      });
+    const finishedAt = DateTime.formatIso(DateTime.makeUnsafe(Story.DEFAULT_START_TIME));
+
+    return story(
+      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
+      Story.User.registerDevice(alice, phone),
+      Story.ok(),
+      Story.User.registerLiveActivity(alice, phone, "la-first-result"),
+      Story.ok(),
+      Story.drainApns(),
+      Story.External.clearRecorded("apns"),
+
+      // A side chat publishes only its result, so no running state set a baseline.
+      Story.Host.publishActivity(box, "side-chat", {
+        phase: "completed",
+        threadTitle: "Side question",
+        updatedAt: finishedAt,
+      }),
+      Story.ok(),
+      Story.drainApns(),
+      expectAlerts("the first delivery alerts", ["Side question"]),
+
+      // Registering again clears the baseline; repainting the finished card stays silent.
+      Story.External.clearRecorded("apns"),
+      Story.User.registerLiveActivity(alice, phone, "la-first-result"),
+      Story.ok(),
+      Story.drainApns(),
+      expectAlerts("the registration replay is silent", []),
+    );
+  });
+
+  it.effect(
+    "applies each publish proof once whatever the host clock does, still delivers retried states, and keeps guarding through window changes, removal, and pruning",
+    () => {
+      const alice = Story.User.ref("user_replay");
+      const box = Story.Host.ref("env-replay-1");
+      const pad = Story.Device.ios("ios-replay", {
+        label: "Push-only iPad",
+        pushToken: "push-replay-1",
+        preferences: { liveActivitiesEnabled: false },
+      });
+      const updatedAt = DateTime.formatIso(DateTime.makeUnsafe(Story.DEFAULT_START_TIME + 605_000));
+      const completed = { phase: "completed", headline: "All green", updatedAt } as const;
+      const expectRows = (label: string, expected: ReadonlyArray<string>) =>
+        Story.expect(label, ({ ctx }) =>
+          Effect.promise(() => ctx.db.select().from(RelaySchema.relayAgentActivityRows)).pipe(
+            Effect.map((rows) => {
+              expect(
+                rows
+                  .map((row) => `${row.threadId}:${row.stateJson?.phase ?? "removed"}`)
+                  .toSorted(),
+              ).toEqual(expected);
+            }),
+          ),
+        );
+
+      return story(
+        Story.User.link(alice, box, { managedTunnelsEnabled: false }),
+        Story.User.registerDevice(alice, pad),
+        Story.ok(),
+        Story.drainApns(),
+
+        // A proof stays remembered after the row moves on to a new window.
+        Story.Host.publishActivity(box, "windowed"),
+        Story.ok(),
+        Story.advance("590 seconds"),
+        Story.Host.publishActivity(box, "windowed", { captureAs: "end of window" }),
+        Story.ok(),
+        Story.advance("15 seconds"),
+        Story.Host.publishActivity(box, "windowed", { removed: true }),
+        Story.ok(),
+        Story.Host.replayActivity("end of window"),
+        Story.status(401, { reason: "replayed_nonce" }),
+
+        // Two states signed in the same second both apply; replays apply neither again.
+        Story.Host.publishActivity(box, "t", { captureAs: "first" }),
+        Story.ok(),
+        Story.Host.publishActivity(box, "t", {
+          phase: "waiting_for_approval",
+          captureAs: "second",
+        }),
+        Story.ok(),
+        Story.Host.replayActivity("first"),
+        Story.status(401, { reason: "replayed_nonce" }),
+        Story.Host.replayActivity("second"),
+        Story.status(401, { reason: "replayed_nonce" }),
+        expectRows("the later state stands", ["t:waiting_for_approval", "windowed:removed"]),
+
+        // A host clock that steps back 45 seconds loses nothing: the completion still alerts.
+        Story.Host.publishActivity(box, "clock", { clockOffsetSeconds: 45 }),
+        Story.ok(),
+        Story.do("forget queued pushes", (state) => {
+          state.ctx.queues.apnsJobs.length = 0;
+        }),
+        Story.Host.publishActivity(box, "clock", { phase: "completed", headline: "Done" }),
+        Story.ok(),
+        Story.expect("the completion push is queued", ({ ctx }) => {
+          expect(ctx.queues.apnsJobs.length).toBeGreaterThan(0);
+        }),
+
+        // A host retries an unchanged state after a failed delivery, so a fresh proof delivers again.
+        Story.advance("1 second"),
+        Story.Host.publishActivity(box, "t", { ...completed, captureAs: "completed" }),
+        Story.ok(),
+        Story.do("drop the first delivery", (state) => {
+          expect(state.ctx.queues.apnsJobs.length).toBeGreaterThan(0);
+          state.ctx.queues.apnsJobs.length = 0;
+        }),
+        Story.advance("1 second"),
+        Story.Host.publishActivity(box, "t", completed),
+        Story.ok(),
+        Story.expect("the retry queues the push again", ({ ctx }) => {
+          expect(ctx.queues.apnsJobs.length).toBeGreaterThan(0);
+        }),
+
+        // A removal and an already-old state both survive pruning while their proofs are valid.
+        Story.advance("1 second"),
+        Story.Host.publishActivity(box, "t", { removed: true }),
+        Story.ok(),
+        Story.Host.publishActivity(box, "old", {
+          phase: "completed",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+          captureAs: "old",
+        }),
+        Story.ok(),
+        Story.cron(),
+        Story.Host.replayActivity("completed"),
+        Story.status(401, { reason: "replayed_nonce" }),
+        Story.Host.replayActivity("old"),
+        Story.status(401, { reason: "replayed_nonce" }),
+        expectRows("the replays changed nothing", [
+          "clock:completed",
+          "old:completed",
+          "t:removed",
+          "windowed:removed",
+        ]),
+
+        Story.advance("31 minutes"),
+        Story.cron(),
+        expectRows("expired guards are pruned", []),
+      );
+    },
+  );
+
   it.effect(
     "routes Android activity through FCM with user_hash, silent registration replays, batch coalescing, and rotated-token drops",
     () => {
@@ -364,6 +558,37 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
           expect(messages.filter((m) => m.token === "fcm-off-v1")).toHaveLength(0);
         }),
 
+        // Resuming the completed thread on another device dismisses the thread's alert on Android.
+        Story.External.clearRecorded("fcm"),
+        Story.advance("5 seconds"),
+        Story.Host.publishActivity(box, "thread-a", { phase: "running", headline: "Follow-up" }),
+        Story.ok(),
+        Story.drainFcm(),
+        Story.expect(
+          "resuming completed thread sends dismiss_alert_group without collapse_key",
+          ({ ctx }) => {
+            const modernReq = ctx.http.fcmRequests
+              .map(
+                (req) =>
+                  (
+                    decodeJson(req.bodyText) as {
+                      readonly message: {
+                        readonly token: string;
+                        readonly data: Record<string, string>;
+                        readonly android?: { readonly collapse_key?: string };
+                      };
+                    }
+                  ).message,
+              )
+              .find((m) => m.token === "fcm-modern-v1");
+            expect(modernReq?.data.dismiss_alert_group).toBe(JSON.stringify([box.id, "thread-a"]));
+            expect(modernReq?.android?.collapse_key).toBeUndefined();
+            expect(
+              parseFcmMessages(ctx.http.fcmRequests).filter((m) => m.token === "fcm-off-v1"),
+            ).toHaveLength(0);
+          },
+        ),
+
         // Rotating push token before queue drain drops stale queued job.
         Story.External.clearRecorded("fcm"),
         Story.advance("5 seconds"),
@@ -390,6 +615,41 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
       );
     },
   );
+
+  it.effect("drops a first Android alert when the machine is relinked while the job reads", () => {
+    const alice = Story.User.ref("user_relinked");
+    const box = Story.Host.ref("env-relinked");
+    const phone = Story.Device.android("android-relinked", { pushToken: "fcm-relinked" });
+    return story(
+      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
+      Story.User.registerDevice(alice, phone),
+      Story.ok(),
+      Story.drainFcm(),
+      Story.do("forget the registration's delivery, as before a first one", ({ ctx }) =>
+        Effect.promise(() => ctx.db.delete(RelaySchema.relayLiveActivities)),
+      ),
+      Story.External.clearRecorded("fcm"),
+      Story.Host.publishActivity(box, "thread-a", { phase: "completed" }),
+      Story.ok(),
+      Story.do("give the link a new key after the job lists activity", ({ ctx }) =>
+        Effect.sync(() => {
+          const query = ctx.pg.query.bind(ctx.pg);
+          ctx.pg.query = async (text, ...rest) => {
+            const result = await query<never>(text, ...rest);
+            if (text.includes("relay_agent_activity_rows") && text.startsWith("select")) {
+              ctx.pg.query = query;
+              await query("update relay_environment_links set environment_public_key = 'new key'");
+            }
+            return result;
+          };
+        }),
+      ),
+      Story.drainFcm({ processed: 1, acked: 1, retried: 0 }),
+      Story.expect("no alert for the old key's thread", ({ ctx }) => {
+        expect(ctx.http.fcmRequests).toEqual([]);
+      }),
+    );
+  });
 
   it.effect(
     "prunes expired activity rows, abandoned Live Activities, 30-day tokenless devices, and 30-day revoked links on cron",

@@ -1,20 +1,29 @@
 import {
   DeviceBootError,
-  type DeviceHostId,
   DeviceOperationError,
+  type DeviceHostId,
   type DevicePlatform,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import type { DeviceHostReady, DeviceOperations, HostDevice } from "./DeviceHost.ts";
 
 const BOOT_TIMEOUT = Duration.minutes(3);
+// expo-device-hub 0.26.1 spawns the emulator before its own 180 s adb wait; outlast it so its
+// failure response, which carries the serial needed to stop that emulator, arrives.
+const HUB_BOOT_REQUEST_TIMEOUT = Duration.minutes(4);
+// expo-device-hub 0.26.1 waits 120 s on `xcrun simctl boot`; outlast it briefly so its error
+// arrives first, while staying inside the 3-minute MCP client timeout.
+const IOS_HUB_BOOT_REQUEST_TIMEOUT = Duration.seconds(130);
 const ANDROID_BOOT_COMPLETED_TIMEOUT = Duration.minutes(2);
 // Poll every 1.5 s once adb is online so boot completion is noticed quickly without hammering SSH hosts.
 const ANDROID_BOOT_POLL_INTERVAL = Duration.millis(1_500);
@@ -37,6 +46,7 @@ const ADB_DEVICES_TIMEOUT = Duration.seconds(10);
 const ANDROID_SPAWN_REGISTER_TIMEOUT = Duration.seconds(30);
 // Let the hub's 30 s simctl timeout report its cause first.
 const LIST_TIMEOUT_SECONDS = 40;
+const SIMCTL_LIST_TIMEOUT_MS = 30_000;
 // expo-device-hub 0.19.1 reports a failed simulator listing only as text; its error ids are hashes.
 const SIMULATOR_LIST_FAILED =
   /^\[apple-utils\] (?:Failed to (?:run `xcrun simctl list devices|parse JSON output:|list devices:)|`xcrun simctl list devices --json` did not respond within )/;
@@ -46,10 +56,30 @@ const AVDMANAGER_LIST_FAILED = "[android-utils] Failed to run `avdmanager list a
 // expo-device-hub 0.26.1 starts its boot error with this when the emulator process already ended.
 const HUB_EMULATOR_PROCESS_ENDED = "The emulator process for ";
 const GETPROP_LINE = /^\[([^\]]+)\]: \[(.*)\]$/;
+const IOS_SIMULATOR_RUNTIME_PREFIX = "com.apple.CoreSimulator.SimRuntime.iOS-";
 const runsOnXcode26Runtime = (version: string) => Number(/^iOS (\d+)/.exec(version)?.[1]) <= 26;
 const DEFAULT_DISPLAY_SCREENSHOT = `f=$(mktemp -t t3-screenshot) || exit 1
 trap 'rm -f "$f"' 0
 xcrun simctl io "$1" screenshot --type=png "$f" >/dev/null && base64 -i "$f"`;
+
+const SimctlDevice = Schema.Struct({
+  udid: Schema.String,
+  name: Schema.optional(Schema.String),
+  state: Schema.optional(Schema.String),
+  isAvailable: Schema.optional(Schema.Boolean),
+});
+const SimctlDeviceList = Schema.Struct({
+  devices: Schema.Record(Schema.String, Schema.Array(SimctlDevice)),
+});
+const decodeSimctlDeviceList = Schema.decodeUnknownOption(Schema.fromJsonString(SimctlDeviceList));
+
+const iosSimulatorVersion = (runtimeIdentifier: string): string | null => {
+  if (!runtimeIdentifier.startsWith(IOS_SIMULATOR_RUNTIME_PREFIX)) return null;
+  const osVersion = runtimeIdentifier
+    .slice(IOS_SIMULATOR_RUNTIME_PREFIX.length)
+    .replaceAll("-", ".");
+  return osVersion ? `iOS ${osVersion}` : "iOS";
+};
 
 const HubDevice = Schema.Struct({
   id: Schema.String,
@@ -204,6 +234,35 @@ export const makeDeviceHubOperations = (options: {
     );
   });
 
+  // expo-device-hub omits iOS simulators without a CoreSimulator lastUsedAt/lastBootedAt
+  // timestamp (such as never-booted iPads), so supplement from simctl.
+  const listIosSimulators = Effect.gen(function* () {
+    const listed = yield* run("xcrun", ["simctl", "list", "devices", "available", "--json"], {
+      timeoutMs: SIMCTL_LIST_TIMEOUT_MS,
+    });
+    if (listed.code !== 0) return undefined;
+    const parsed = decodeSimctlDeviceList(listed.stdout);
+    if (Option.isNone(parsed)) return undefined;
+    const simulators: Array<HostDevice> = [];
+    for (const [runtimeIdentifier, runtimeDevices] of Object.entries(parsed.value.devices)) {
+      const version = iosSimulatorVersion(runtimeIdentifier);
+      if (version === null) continue;
+      for (const device of runtimeDevices) {
+        const id = device.udid.trim();
+        if (!id || device.isAvailable !== true) continue;
+        simulators.push({
+          id,
+          name: device.name?.trim() || "Simulator",
+          platform: "ios",
+          version,
+          booted: (device.state ?? "").toLowerCase() === "booted",
+          physical: false,
+        });
+      }
+    }
+    return simulators;
+  });
+
   const list: DeviceOperations["list"] = Effect.gen(function* () {
     const listed = yield* fetchJson(
       HttpClientRequest.get(`${origin}/api/devices`),
@@ -286,11 +345,33 @@ export const makeDeviceHubOperations = (options: {
     const simulatorsUnlisted =
       hubList.simulators.length === 0 &&
       (hubList.errors ?? []).some((error) => SIMULATOR_LIST_FAILED.test(error.message));
+    let simulatorsPartial = false;
+    if (!simulatorsUnlisted && (yield* options.platformAvailable("ios"))) {
+      const simctlSimulators = yield* listIosSimulators;
+      if (simctlSimulators === undefined) {
+        simulatorsPartial = true;
+        details.push("Could not list iOS simulators (xcrun simctl list devices available --json).");
+      } else {
+        const seenIosIds = new Set(
+          devices
+            .filter((device) => device.platform === "ios")
+            .map((device) => device.id.toUpperCase()),
+        );
+        for (const simulator of simctlSimulators) {
+          const key = simulator.id.toUpperCase();
+          if (!seenIosIds.has(key)) {
+            seenIosIds.add(key);
+            devices.push(simulator);
+          }
+        }
+      }
+    }
     return {
       devices,
       detail: details.join("\n") || undefined,
       androidDiscoveryIncomplete,
       ...(simulatorsUnlisted ? { incompletePlatforms: ["ios"] as const } : {}),
+      ...(simulatorsPartial ? { partialPlatforms: ["ios"] as const } : {}),
     };
   }).pipe(Effect.withSpan("DeviceHubOperations.list"));
 
@@ -495,11 +576,34 @@ export const makeDeviceHubOperations = (options: {
   });
 
   const boot: DeviceOperations["boot"] = Effect.fn("DeviceHubOperations.boot")(function* (device) {
+    const isIos = device.platform === "ios";
     const result = yield* postJson(
       "/api/devices/boot",
       { platform: device.platform, id: device.id, name: device.name },
       "boot",
-    ).pipe(Effect.flatMap((request) => hubJson(request, HubActionResult, "boot", BOOT_TIMEOUT)));
+    ).pipe(
+      Effect.flatMap((request) =>
+        hubJson(
+          request,
+          HubActionResult,
+          "boot",
+          isIos ? IOS_HUB_BOOT_REQUEST_TIMEOUT : HUB_BOOT_REQUEST_TIMEOUT,
+        ),
+      ),
+      Effect.catchIf(
+        (error) => isIos && error.operation === "boot" && Cause.isTimeoutError(error.cause),
+        (error) =>
+          Effect.fail(
+            new DeviceBootError({
+              hostId,
+              deviceId: device.id,
+              reason: "timeout",
+              diagnostics: `The device hub did not respond within ${Duration.toSeconds(IOS_HUB_BOOT_REQUEST_TIMEOUT)} seconds while booting the iOS simulator. CoreSimulatorService may need restarting.`,
+              cause: error.cause,
+            }),
+          ),
+      ),
+    );
     if (!result.ok) {
       // Keep the hub's launch command and nested failure available to agents for recovery.
       const diagnostics = [
@@ -542,7 +646,7 @@ export const makeDeviceHubOperations = (options: {
           diagnostics,
         )
           ? "disk_space"
-          : /timed? out|timeout/i.test(diagnostics)
+          : /timed? out|timeout|did not respond within/i.test(diagnostics)
             ? "timeout"
             : "launch_failed",
         ...(diagnostics ? { diagnostics: boundDiagnostics(diagnostics) } : {}),
@@ -679,5 +783,6 @@ export const makeDeviceHubOperations = (options: {
         Effect.withSpan("DeviceHubOperations.screenshot"),
       );
 
-  return { list, boot, attach, shutdown, screenshot };
+  // serve-sim's start boots a simulator that is off and waits for its boot to finish.
+  return { list, boot, attach, shutdown, screenshot, fixedIdPlatforms: ["ios"] };
 };

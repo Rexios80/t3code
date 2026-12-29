@@ -7,16 +7,18 @@ import {
   NonNegativeInt,
   PositiveInt,
   TrimmedNonEmptyString,
-  type PullRequestActor,
-  type PullRequestCheck,
-  type PullRequestChecksState,
-  type PullRequestComment,
-  type PullRequestReaction,
-  type PullRequestReactionContent,
-  type PullRequestReviewerCandidate,
-  type PullRequestReviewThread,
-  type PullRequestViewerPermissions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  PullRequestActor,
+  PullRequestCheck,
+  PullRequestChecksState,
+  PullRequestComment,
+  PullRequestReaction,
+  PullRequestReactionContent,
+  PullRequestReviewerCandidate,
+  PullRequestReviewThread,
+  PullRequestViewerPermissions,
+} from "@t3tools/contracts/pullRequest";
 import type {
   ProviderChangeRequest,
   ProviderChangeRequestActivity,
@@ -367,6 +369,7 @@ export function toChangeRequest(
     url: `https://${target.host}/${target.repository}/pulls/${pull.number}`,
     author: toActor(pull.author, target.host),
     headBranch: pull.sourceBranch,
+    ...(pull.headOid ? { headSha: pull.headOid } : {}),
     baseBranch: pull.targetBranch,
     state: pull.state,
     isDraft: pull.draft,

@@ -7,8 +7,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { listPushBrokerSubscriptions } from "../relay/PushBrokerSubscriptions.ts";
 
 export const CLOUD_MINT_PUBLIC_KEY = "cloud-mint-ed25519-public-key";
+/** The newest relay mint key manifest this environment followed; see CloudMintKeys.ts. */
+export const CLOUD_MINT_KEY_MANIFEST = "cloud-mint-key-manifest";
 export const CLOUD_ENDPOINT_RUNTIME_CONFIG = "cloud-endpoint-runtime-config";
 export const CLOUD_ENDPOINT_CONFIRMED_ORIGIN = "cloud-endpoint-confirmed-origin";
 export const CLOUD_LINKED_USER_ID = "cloud-linked-user-id";
@@ -62,18 +65,20 @@ export const readAgentActivityPublishingActive: (
             Option.isSome(bytes) ? new TextDecoder().decode(bytes.value) : null,
           ),
         );
-    const [enabled, url, environmentCredential] = yield* Effect.all([
+    const [enabled, url, environmentCredential, pushSubscriptions] = yield* Effect.all([
       readSecretString(PUBLISH_AGENT_ACTIVITY_SECRET),
       readSecretString(RELAY_URL_SECRET),
       readSecretString(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
+      listPushBrokerSubscriptions(secrets),
     ]);
     // Match the publisher, which treats empty strings as unconfigured.
     return (
-      isAgentActivityPublishingEnabledValue(enabled) &&
-      url !== null &&
-      url !== "" &&
-      environmentCredential !== null &&
-      environmentCredential !== ""
+      pushSubscriptions.length > 0 ||
+      (isAgentActivityPublishingEnabledValue(enabled) &&
+        url !== null &&
+        url !== "" &&
+        environmentCredential !== null &&
+        environmentCredential !== "")
     );
   },
   Effect.orElseSucceed(() => false),

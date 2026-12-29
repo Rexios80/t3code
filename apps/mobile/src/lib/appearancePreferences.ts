@@ -1,3 +1,4 @@
+import type { DiffLayout } from "@t3tools/contracts/settings";
 import { MOBILE_CODE_SURFACE, MOBILE_TYPOGRAPHY } from "./typography";
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -22,6 +23,7 @@ export interface AppearancePreferences {
   readonly terminalFontSize: number | null;
   readonly codeFontSize: number | null;
   readonly codeWordBreak: boolean;
+  readonly diffLayout: DiffLayout;
 }
 
 export interface ResolvedAppearance {
@@ -29,6 +31,7 @@ export interface ResolvedAppearance {
   readonly terminalFontSize: number;
   readonly codeFontSize: number;
   readonly codeWordBreak: boolean;
+  readonly diffLayout: DiffLayout;
   readonly isTerminalFontSizeCustom: boolean;
   readonly isCodeFontSizeCustom: boolean;
 }
@@ -82,6 +85,10 @@ function normalizeCodeWordBreak(value: boolean | null | undefined): boolean {
   return value === true;
 }
 
+function normalizeDiffLayout(value: DiffLayout | null | undefined): DiffLayout {
+  return value === "split" ? "split" : "stacked";
+}
+
 function deriveTerminalFontSize(baseFontSize: number): number {
   const scale = normalizeBaseFontSize(baseFontSize) / DEFAULT_BASE_FONT_SIZE;
   return normalizeTerminalFontSize(Math.round(DEFAULT_TERMINAL_FONT_SIZE * scale * 2) / 2);
@@ -98,6 +105,7 @@ interface StoredAppearancePreferences {
   readonly terminalFontSize?: number | null | undefined;
   readonly codeFontSize?: number | null | undefined;
   readonly codeWordBreak?: boolean | null | undefined;
+  readonly diffLayout?: DiffLayout | null | undefined;
 }
 
 export function resolveAppearancePreferences(
@@ -114,6 +122,7 @@ export function resolveAppearancePreferences(
         ? normalizeCodeFontSize(stored.codeFontSize)
         : null,
     codeWordBreak: normalizeCodeWordBreak(stored?.codeWordBreak),
+    diffLayout: normalizeDiffLayout(stored?.diffLayout),
   };
 }
 
@@ -124,6 +133,7 @@ export function resolveAppearance(preferences: AppearancePreferences): ResolvedA
       preferences.terminalFontSize ?? deriveTerminalFontSize(preferences.baseFontSize),
     codeFontSize: preferences.codeFontSize ?? deriveCodeFontSize(preferences.baseFontSize),
     codeWordBreak: preferences.codeWordBreak,
+    diffLayout: preferences.diffLayout,
     isTerminalFontSizeCustom: preferences.terminalFontSize !== null,
     isCodeFontSizeCustom: preferences.codeFontSize !== null,
   };

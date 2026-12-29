@@ -11,6 +11,12 @@ import glyph_tabler_git_pull_request_closed from "./tabler-git-pull-request-clos
 import glyph_tabler_git_pull_request_draft from "./tabler-git-pull-request-draft.svg";
 import glyph_tabler_robot from "./tabler-robot.svg";
 import glyph_tabler_user_exclamation from "./tabler-user-exclamation.svg";
+import glyph_tabler_battery from "./tabler-battery.svg";
+import glyph_tabler_battery_1 from "./tabler-battery-1.svg";
+import glyph_tabler_battery_2 from "./tabler-battery-2.svg";
+import glyph_tabler_battery_3 from "./tabler-battery-3.svg";
+import glyph_tabler_battery_4 from "./tabler-battery-4.svg";
+import glyph_tabler_battery_charging from "./tabler-battery-charging.svg";
 import glyph_browser_app from "./browser-app.svg";
 import file_agents from "./files/agents.svg";
 import file_astro from "./files/astro.svg";
@@ -91,6 +97,16 @@ export const glyphIcons: Record<string, ImageLoader> = {
   robot: glyph_tabler_robot,
   "user.exclamation": glyph_tabler_user_exclamation,
   "browser.app": glyph_browser_app,
+};
+
+/** Android-only Tabler fallbacks for SF Symbols that iOS renders natively. */
+export const androidGlyphIcons: Record<string, ImageLoader> = {
+  "battery.0percent": glyph_tabler_battery,
+  "battery.25percent": glyph_tabler_battery_1,
+  "battery.50percent": glyph_tabler_battery_2,
+  "battery.75percent": glyph_tabler_battery_3,
+  "battery.100percent": glyph_tabler_battery_4,
+  "battery.100percent.bolt": glyph_tabler_battery_charging,
 };
 
 /** Pierre file icons in their own colors, by `resolveMarkdownFileIcon` token. */

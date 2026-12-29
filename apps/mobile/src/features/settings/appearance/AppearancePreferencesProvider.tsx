@@ -1,3 +1,4 @@
+import type { DiffLayout } from "@t3tools/contracts/settings";
 import { createContext, startTransition, use, useMemo, type ReactNode } from "react";
 import { AppState, Appearance, Platform, useColorScheme } from "react-native";
 
@@ -8,7 +9,8 @@ import {
 } from "../../../lib/androidNavigationStyle";
 
 import { useAtomValue } from "@effect/atom-react";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { ScopedTheme, ScopedVariables, Uniwind } from "uniwind";
 
@@ -86,6 +88,7 @@ interface AppearancePreferencesContextValue {
   readonly setTerminalFontSize: (value: number | null) => void;
   readonly setCodeFontSize: (value: number | null) => void;
   readonly setCodeWordBreak: (value: boolean) => void;
+  readonly setDiffLayout: (value: DiffLayout) => void;
   readonly mathRenderingEnabled: boolean;
   readonly setMathRenderingEnabled: (value: boolean) => void;
 }
@@ -237,10 +240,17 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   );
   const themeVariables = themeVariablesByAppearance[themeAppearance];
   const activeThemeName = getMobileUniwindThemeName(themeId, themeAppearance);
-  const { baseFontSize, codeFontSize, codeWordBreak, terminalFontSize } = preferences;
+  const { baseFontSize, codeFontSize, codeWordBreak, diffLayout, terminalFontSize } = preferences;
   const appearance = useMemo(
-    () => resolveAppearance({ baseFontSize, codeFontSize, codeWordBreak, terminalFontSize }),
-    [baseFontSize, codeFontSize, codeWordBreak, terminalFontSize],
+    () =>
+      resolveAppearance({
+        baseFontSize,
+        codeFontSize,
+        codeWordBreak,
+        diffLayout,
+        terminalFontSize,
+      }),
+    [baseFontSize, codeFontSize, codeWordBreak, diffLayout, terminalFontSize],
   );
   const isReady = AsyncResult.isSuccess(preferencesResult);
   const updatePreferences = (patch: Partial<Preferences>) => {
@@ -323,6 +333,10 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     updatePreferences({ codeWordBreak: value });
   };
 
+  const setDiffLayout = (value: DiffLayout) => {
+    updatePreferences({ diffLayout: value });
+  };
+
   const mathRenderingEnabled = storedPreferences?.mathRenderingEnabled === true;
   const setMathRenderingEnabled = (value: boolean) =>
     updatePreferences({ mathRenderingEnabled: value });
@@ -355,6 +369,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setTerminalFontSize,
       setCodeFontSize,
       setCodeWordBreak,
+      setDiffLayout,
       mathRenderingEnabled,
       setMathRenderingEnabled,
     }),
@@ -382,6 +397,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setTerminalFontSize,
       setCodeFontSize,
       setCodeWordBreak,
+      setDiffLayout,
       mathRenderingEnabled,
       setMathRenderingEnabled,
     ],

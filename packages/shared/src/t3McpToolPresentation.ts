@@ -89,6 +89,7 @@ export type T3McpToolSummaryAction =
   | "respond-pr"
   | "merge-pr"
   | "review-pr"
+  | "upload-pr-asset"
   | "ci-logs"
   | "ci-rerun"
   | "browser"
@@ -185,6 +186,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   list_issues: tool(["List", "Listing", "Listed", "issues"], "list-issues"),
   read_issue: tool(["Read", "Reading", "Read", "an issue"], "read-issue"),
   create_issue: tool(["File", "Filing", "Filed", "an issue"], "create-issue"),
+  update_issue: tool(["Update", "Updating", "Updated", "an issue"], "set-issue-state"),
   comment_on_issue: tool(
     ["Comment on", "Commenting on", "Commented on", "an issue"],
     "comment-issue",
@@ -221,9 +223,19 @@ const T3_MCP_TOOL_DEFINITIONS = {
   ),
   ci_logs: tool(["Read", "Reading", "Read", "CI logs"], "ci-logs", "pull-request"),
   ci_rerun: tool(["Re-run", "Re-running", "Re-ran", "CI"], "ci-rerun", "pull-request"),
+  ci_dispatch: tool(
+    ["Dispatch", "Dispatching", "Dispatched", "a CI workflow"],
+    "ci-rerun",
+    "pull-request",
+  ),
   pull_request_merge: tool(
     ["Merge", "Merging", "Merged", "a pull request"],
     "merge-pr",
+    "pull-request",
+  ),
+  pull_request_upload_asset: tool(
+    ["Upload", "Uploading", "Uploaded", "pull request assets"],
+    "upload-pr-asset",
     "pull-request",
   ),
   orchestrator_capabilities: tool(
@@ -369,6 +381,17 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "device",
     "device",
   ),
+  device_exec: tool(["Run", "Running", "Ran", "a device command"], "device", "device"),
+  device_detail: tool(
+    ["Inspect", "Inspecting", "Inspected", "device settings"],
+    "device",
+    "device",
+  ),
+  device_action: tool(
+    ["Perform", "Performing", "Performed", "a device action"],
+    "device",
+    "device",
+  ),
   device_screenshot: tool(
     ["Take a screenshot of", "Taking a screenshot of", "Took a screenshot of", "the device"],
     "device",
@@ -424,6 +447,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
+  t3_git_exec: tool(["Run", "Running", "Ran", "a git command"], "worktree-status"),
+  t3_git_stack: tool(["Run", "Running", "Ran", "a gh stack command"], "worktree-status"),
   t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
   t3_preview_close: tool(["Close", "Closing", "Closed", "a preview tab"], "browser", "browser"),
   t3_environment_read: tool(
@@ -588,6 +613,19 @@ export function resolveT3McpToolDefinition(
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
   if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  if (
+    name === "t3_thread_configure" &&
+    fields &&
+    (fields.modelSelection ?? asSummaryInput(fields.args)?.modelSelection) === undefined
+  ) {
+    return T3_MCP_TOOLS.t3_thread_configuration!;
+  }
+  if (
+    name === "schedule_task" &&
+    (fields?.scheduledTaskId ?? asSummaryInput(fields?.args)?.scheduledTaskId) != null
+  ) {
+    return T3_MCP_TOOLS.update_scheduled_task!;
+  }
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)
@@ -595,25 +633,11 @@ export function resolveT3McpToolDefinition(
     : T3_MCP_TOOLS[name]!;
 }
 
-/** Tools whose summary depends on which fields a call sets. */
-const ACTION_SUMMARIES: Readonly<
-  Record<string, (input: SummaryInput) => T3McpToolSummaryAction | undefined>
-> = {
-  t3_thread_configure: ({ modelSelection }) =>
-    modelSelection === undefined ? "thread-configuration" : "thread-configure",
-  schedule_task: ({ scheduledTaskId }) =>
-    scheduledTaskId === undefined ? "schedule-create" : "schedule-update",
-};
-
 export function resolveT3McpSummaryAction(
   toolName: string | null | undefined,
   input: unknown,
 ): T3McpToolSummaryAction | null {
-  const definition = resolveT3McpToolDefinition(toolName, input);
-  if (definition === null) return null;
-  const summarize = ACTION_SUMMARIES[resolveT3McpToolName(toolName!) ?? ""];
-  const fields = asSummaryInput(input);
-  return (fields && summarize?.(fields)) ?? definition.summaryAction;
+  return resolveT3McpToolDefinition(toolName, input)?.summaryAction ?? null;
 }
 
 export function resolveT3McpToolPresentation(

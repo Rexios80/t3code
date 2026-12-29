@@ -1,25 +1,33 @@
 import {
   CommandId,
-  GitCommandError,
-  GitManagerError,
   NonNegativeInt,
-  type ProviderApprovalPushHooks,
+  PositiveInt,
+  TrimmedNonEmptyString,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { GitCommandError, GitManagerError } from "@t3tools/contracts/git";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderApprovalPushHooks } from "@t3tools/contracts/providerPolicy";
+import {
   type PullRequestActivity,
-  PullRequestListCursors,
+  type PullRequestDetail,
+  type PullRequestDiffResult,
   type PullRequestRef,
   type PullRequestReviewCommentDraft,
   type PullRequestCheck,
   type PullRequestReviewThread,
-  type OrchestrationProjectShell,
   type PullRequestState,
-  type PullRequestWatchUntil,
-  type OrchestrationV2ThreadShell,
+  PullRequestListCursors,
+} from "@t3tools/contracts/pullRequest";
+import {
   type SourceControlFailureReason,
   SourceControlProviderError,
-  type ThreadId,
-  type ThreadPullRequestLink,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sourceControl";
+import type {
+  PullRequestWatchUntil,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts/threadPullRequest";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -31,18 +39,31 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../../../config.ts";
 import * as GitManager from "../../../git/GitManager.ts";
+import * as PushHookApprovals from "../../../git/PushHookApprovals.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
+import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullRequestWatch.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
-import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
+import {
+  PullRequestHostRequiredError as PullRequestUploadHostRequiredError,
+  namesPullRequest,
+  PullRequestHostRequiredError,
+  PullRequestTargetIncompleteError,
+  resolveBranchTarget,
+  resolveTarget,
+  type ResolvedTarget,
+} from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
-import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
+import { reviewPositionsInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
 import {
   ownPullRequestRepositories,
   pullRequestSyncKey,
 } from "../../../pullRequest/pullRequestSyncKey.ts";
+import { endedNote } from "../../../sourceControl/mergedListPage.ts";
 import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -61,7 +82,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { threadNotFound } from "../../threadAccess.ts";
 import {
   type ListThreadPullRequestsResult,
-  PullRequestBranchHasNoneError,
+  PullRequestArtifactSelector,
   PullRequestCursorInvalidError,
   PullRequestForgeError,
   type PullRequestLocalFailure,
@@ -83,10 +104,21 @@ import {
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
   snoozedUnwatchNext,
   CHILD_PULL_REQUEST_REPORT_NEXT,
+  OPENED_PULL_REQUEST_NEXT,
+  UNLINKED_PULL_REQUEST_NEXT,
 } from "./tools.ts";
+import { INLINE_PATCH_MAX_CHARS, patchFileName, patchFiles, savePatch } from "./patchFile.ts";
+import { shortenStatusComment } from "./shortenStatusComment.ts";
 
 const ReadCursor = Schema.Union([
   Schema.Struct({ diff: TrimmedNonEmptyString }),
+  Schema.Struct({ checks: Schema.Literal("all") }),
+  Schema.Struct({ fullComment: TrimmedNonEmptyString }),
+  Schema.Struct({
+    artifacts: PositiveInt,
+    artifact: Schema.optional(PullRequestArtifactSelector),
+    headSha: Schema.optional(TrimmedNonEmptyString),
+  }),
   // Null marks a list the read did not ask for.
   Schema.Struct({
     threads: Schema.NullOr(NonNegativeInt),
@@ -135,6 +167,30 @@ const THREAD_COMMENT_PAGES = 4;
 /** Diff pages searched for review comment lines; a PR past this is too big to review by line. */
 const REVIEW_DIFF_PAGES = 10;
 
+function readComment(comment: PullRequestActivity["comments"][number], full: boolean) {
+  // Only a bot's comment on the PR itself is a status report. Its reviews and threads hold findings.
+  const body =
+    full || comment.kind !== "issue-comment" || comment.author?.isBot !== true
+      ? comment.body
+      : shortenStatusComment(comment.body);
+  return {
+    id: comment.id,
+    kind: comment.kind,
+    author: comment.author?.login ?? null,
+    body,
+    ...(body === comment.body
+      ? {}
+      : { fullTextCursor: readCursors.encode({ fullComment: comment.id }) }),
+    createdAt: comment.createdAt,
+    ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
+    path: comment.path,
+    reviewState: comment.reviewState,
+    ...(comment.approvalConfirmed === undefined
+      ? {}
+      : { approvalConfirmed: comment.approvalConfirmed }),
+  };
+}
+
 function conversationPage(
   activity: PullRequestActivity,
   start: { readonly threads: number | null; readonly comments: number | null },
@@ -143,7 +199,7 @@ function conversationPage(
   // Offsets index the unfiltered lists, whose order resolving a thread does not change.
   const { reviewThreads, comments } = activity;
   const pageThreads: Array<PullRequestReviewThread> = [];
-  const pageComments: Array<PullRequestActivity["comments"][number]> = [];
+  const pageComments: Array<ReturnType<typeof readComment>> = [];
   let size = 0;
   let thread = start.threads === null ? null : Math.min(start.threads, reviewThreads.length);
   let comment = start.comments === null ? null : Math.min(start.comments, comments.length);
@@ -166,8 +222,11 @@ function conversationPage(
   }
   const threadsDone = thread === null || thread === reviewThreads.length;
   if (threadsDone) {
-    while (comment !== null && comment < comments.length && fits(comments[comment])) {
-      pageComments.push(comments[comment++]!);
+    while (comment !== null && comment < comments.length) {
+      const next = readComment(comments[comment]!, false);
+      if (!fits(next)) break;
+      pageComments.push(next);
+      comment += 1;
     }
   }
   const done = threadsDone && (comment === null || comment === comments.length);
@@ -178,8 +237,15 @@ function conversationPage(
   };
 }
 
+/** The check runs an agent may have to act on or wait for; `checks` counts the others. */
+const isOpenCheck = (check: PullRequestCheck) =>
+  check.placeholder === true ||
+  (check.status !== "success" && check.status !== "skipped" && check.status !== "neutral");
+
 function checksSummary(checks: ReadonlyArray<PullRequestCheck>) {
   let passed = 0;
+  let skipped = 0;
+  let neutral = 0;
   let pending = 0;
   let incomplete = false;
   const failed: Array<string> = [];
@@ -187,9 +253,18 @@ function checksSummary(checks: ReadonlyArray<PullRequestCheck>) {
     if (check.placeholder === true) incomplete = true;
     else if (check.status === "failure" || check.status === "cancelled") failed.push(check.name);
     else if (check.status === "pending" || check.status === "action-required") pending += 1;
-    else passed += 1;
+    else if (check.status === "skipped") skipped += 1;
+    else if (check.status === "neutral") neutral += 1;
+    else if (check.status === "success") passed += 1;
   }
-  return { passed, pending, failed, ...(incomplete ? { incomplete: true as const } : {}) };
+  return {
+    passed,
+    pending,
+    failed,
+    ...(skipped > 0 ? { skipped } : {}),
+    ...(neutral > 0 ? { neutral } : {}),
+    ...(incomplete ? { incomplete: true as const } : {}),
+  };
 }
 
 function entryOf(
@@ -436,10 +511,13 @@ const make = Effect.gen(function* () {
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
   const watches = yield* PullRequestWatchService.PullRequestWatchService;
   const pullRequests = yield* PullRequestService.PullRequestService;
+  const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
   const git = yield* GitManager.GitManager;
+  const pushHookApprovals = yield* PushHookApprovals.PushHookApprovals;
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
@@ -460,11 +538,15 @@ const make = Effect.gen(function* () {
       | typeof PullRequestListFailedError
       | typeof PullRequestForgeError,
     requested: ThreadId | undefined,
+    acceptsThreadId = true,
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
     const threadId = requested ?? scope.thread?.threadId;
     if (threadId === undefined) {
-      return yield* new PullRequestThreadRequiredError();
+      return yield* new PullRequestThreadRequiredError({
+        acceptsThreadId,
+        linked: scope.client?.linked,
+      });
     }
     const thread = yield* engine.getThreadShell(threadId).pipe(
       Effect.map(Option.fromNullishOr),
@@ -488,10 +570,11 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
 
   // A multi-repository project's folder is usually not a repository itself, so the PR opens from
-  // the one repository the thread works in there.
+  // the one repository the thread works in there (or the one matching `requestedRepository`).
   const pullRequestCwd = Effect.fn("PullRequestsToolkit.pullRequestCwd")(function* (
     thread: OrchestrationV2ThreadShell,
     project: OrchestrationProjectShell,
+    requestedRepository?: string | undefined,
   ) {
     const own = thread.worktreePath ?? project.workspaceRoot;
     if (project.repositoryIdentity != null) return own;
@@ -514,12 +597,49 @@ const make = Effect.gen(function* () {
       );
     const repositories = folders.filter((folder) => folder.isGitRepository);
     if (repositories.length <= 1) return repositories[0]?.path ?? own;
+    if (requestedRepository !== undefined) {
+      const tracked = yield* pullRequests
+        .projectRepositories(project.id)
+        .pipe(Effect.orElseSucceed(() => []));
+      const matched = tracked.find(
+        (entry) => entry.repository.toLowerCase() === requestedRepository.toLowerCase(),
+      );
+      if (matched !== undefined) {
+        const folder = repositories.find(
+          (candidate) =>
+            candidate.repositoryPath === matched.workspaceRoot ||
+            candidate.path === matched.workspaceRoot,
+        );
+        if (folder !== undefined) return folder.path;
+      }
+    }
     return yield* new PullRequestForgeError({
       local: "several-repositories",
       detail: `This project's folder is not a repository and holds several (${repositories
         .map((folder) => folder.name)
-        .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
+        .join(
+          ", ",
+        )}), so pull_request_create cannot tell which one to open a PR from. Pass repository to pick one.`,
     });
+  });
+
+  const resolveProjectHost = Effect.fn("PullRequestsToolkit.resolveProjectHost")(function* (
+    project: OrchestrationProjectShell,
+    repository: string | undefined,
+  ) {
+    const tracked = yield* pullRequests
+      .projectRepositories(project.id)
+      .pipe(Effect.orElseSucceed(() => []));
+    if (repository !== undefined) {
+      const matched = tracked.find(
+        (entry) => entry.repository.toLowerCase() === repository.toLowerCase(),
+      );
+      if (matched !== undefined) return matched.host;
+    }
+    const hosts = [...new Set(tracked.map((entry) => entry.host.toLowerCase()))];
+    if (hosts.length === 1) return hosts[0];
+    if (repository !== undefined && repository.includes("/")) return "github.com";
+    return undefined;
   });
 
   const dispatchFailure =
@@ -538,7 +658,12 @@ const make = Effect.gen(function* () {
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
     const threadId = input.threadId ?? scope.thread?.threadId;
-    if (threadId === undefined) return yield* new PullRequestThreadRequiredError();
+    if (threadId === undefined) {
+      return yield* new PullRequestThreadRequiredError({
+        acceptsThreadId: true,
+        linked: scope.client?.linked,
+      });
+    }
     return yield* watches
       .setWatching({ threadId, target: input, watching, until: input.until })
       .pipe(
@@ -703,13 +828,15 @@ const make = Effect.gen(function* () {
       const diff = yield* pullRequests
         .diff({ ...ref, ...(cursor === undefined ? {} : { cursor }) })
         .pipe(Effect.mapError(forgeFailure));
-      for (const comment of unplaced()) {
+      const pending = unplaced();
+      const locate = reviewPositionsInPatch(diff.patch, pending);
+      for (const comment of pending) {
         const side = comment.side ?? "new";
-        const end = reviewPositionInPatch(diff.patch, comment.path, comment.line, side);
+        const end = locate(comment.path, comment.line, side);
         const start =
           comment.startLine === undefined
             ? undefined
-            : reviewPositionInPatch(diff.patch, comment.path, comment.startLine, side);
+            : locate(comment.path, comment.startLine, side);
         if (end !== null) lineShown.add(comment);
         if (end === null || start === null) continue;
         placed.set(comment, {
@@ -736,25 +863,21 @@ const make = Effect.gen(function* () {
     return comments.map((comment) => placed.get(comment)!);
   });
 
+  const branchTarget = (
+    thread: OrchestrationV2ThreadShell,
+    project: OrchestrationProjectShell | undefined,
+  ) =>
+    resolveBranchTarget(thread, project, (ref) =>
+      pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure)),
+    );
+
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
-    const thread = yield* requireThread(PullRequestForgeError, undefined);
+    const thread = yield* requireThread(PullRequestForgeError, undefined, false);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
     }
-    // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
-    // unless it is another branch's.
-    const links = threadPullRequestsOf(thread);
-    const opened =
-      thread.branchPullRequest === null || thread.branchPullRequest === undefined
-        ? links.findLast(
-            (link) =>
-              link.source === "created" &&
-              (link.snapshot === null || link.snapshot.headBranch === thread.branch),
-          )
-        : undefined;
-    const branchPullRequest = thread.branchPullRequest ?? opened ?? null;
     const branchRepository =
       project.repositoryIdentity == null
         ? undefined
@@ -766,43 +889,52 @@ const make = Effect.gen(function* () {
         : sourceControlDefinitions
             .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
             ?.toLowerCase();
-    // A number names a PR on the project's own host when it has one; links only fill a missing host.
-    const matchedLinks =
-      input.number === undefined
-        ? []
-        : visibleThreadPullRequests(links).filter(
-            (link) =>
-              link.number === input.number &&
-              (projectHost == null || link.host.toLowerCase() === projectHost) &&
-              (targetRepository === undefined ||
-                link.repository.toLowerCase() === targetRepository.toLowerCase()),
-          );
-    // A known PR's own URL names its host, which a project without a recognised remote cannot.
-    const known =
-      input.number === undefined
-        ? branchPullRequest
-        : matchedLinks.length === 1
-          ? matchedLinks[0]
+    let target: ResolvedTarget;
+    if (input.url !== undefined) {
+      target = yield* resolveTarget(
+        {
+          url: input.url,
+          repository: input.repository,
+          number: input.number,
+          host: input.host,
+        },
+        project,
+      );
+    } else if (input.number === undefined) {
+      target = yield* branchTarget(thread, project);
+    } else {
+      const matchHost = input.host?.toLowerCase() ?? projectHost;
+      // A number names a PR on the project's own host when it has one; links only fill a missing host.
+      const matchedLinks = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
+        (link) =>
+          link.number === input.number &&
+          (matchHost == null || link.host.toLowerCase() === matchHost) &&
+          (targetRepository === undefined ||
+            link.repository.toLowerCase() === targetRepository.toLowerCase()),
+      );
+      // A known PR's own URL names its host, which a project without a recognised remote cannot.
+      const known = matchedLinks.length === 1 ? matchedLinks[0] : undefined;
+      const inferredHost =
+        known === undefined && input.host === undefined && projectHost == null
+          ? yield* resolveProjectHost(project, targetRepository)
           : undefined;
-    const named =
-      known != null
-        ? { url: known.url, repository: known.repository, number: known.number }
-        : input.number !== undefined
-          ? { number: input.number, repository: targetRepository }
-          : null;
-    if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+      const resolvedHost = input.host ?? inferredHost;
+      const named =
+        known !== undefined
+          ? { url: known.url, repository: known.repository, number: known.number }
+          : {
+              number: input.number,
+              repository: targetRepository,
+              ...(resolvedHost === undefined ? {} : { host: resolvedHost }),
+            };
+      target = yield* resolveTarget(named, project);
+    }
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
       repository: target.repository,
       number: target.number,
     };
-    if (input.number === undefined && opened !== undefined && opened.snapshot === null) {
-      // Not synced yet, so only the host knows which branch it was opened from.
-      const summary = yield* pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure));
-      if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
-    }
     return { thread, project, target, ref };
   });
 
@@ -831,12 +963,89 @@ const make = Effect.gen(function* () {
     return { comments, moreComments: cursor !== undefined };
   });
 
+  const readArtifacts = Effect.fn("PullRequestsToolkit.readArtifacts")(function* (
+    ref: PullRequestRef,
+    detail: PullRequestDetail,
+    page: number,
+    artifact: typeof PullRequestArtifactSelector.Type | undefined,
+  ) {
+    if (
+      !detail.capabilities.artifacts ||
+      !sourceControlDefinitions.get(detail.provider).changeRequestArtifactsUrl?.(detail.url)
+    )
+      return;
+    const reports = yield* pullRequests
+      .artifacts({ ...ref, headSha: detail.headSha, page })
+      .pipe(
+        Effect.catch((error) =>
+          error.reason === "not-found" ||
+          error.reason === "provider-unsupported" ||
+          forgeFailureReason(error).reason === "forbidden"
+            ? Effect.undefined
+            : Effect.fail(forgeFailure(error)),
+        ),
+      );
+    if (!reports) return;
+    let rows = reports.items;
+    if (artifact !== undefined) {
+      const match = rows.find((item) => item.number === artifact || item.name === artifact);
+      rows = match ? [match] : [];
+    }
+    const items = rows.map(({ number, name, type, commitSha, updatedAt, body, truncated }) => ({
+      number,
+      name,
+      type,
+      commitSha,
+      updatedAt,
+      ...(artifact === undefined
+        ? {}
+        : { body, ...(truncated ? { truncated: true as const } : {}) }),
+    }));
+    return {
+      items,
+      nextCursor:
+        reports.hasNextPage && (artifact === undefined || items.length === 0)
+          ? readCursors.encode({ artifacts: page + 1, artifact, headSha: detail.headSha })
+          : null,
+    };
+  });
+
+  // Only a thread on this machine gets here (see `locate`), so its agent can open the file.
+  const readDiff = Effect.fn("PullRequestsToolkit.readDiff")(function* (
+    ref: PullRequestRef,
+    headSha: string | null,
+    cursor: string | undefined,
+    diff: PullRequestDiffResult,
+  ) {
+    const page = {
+      truncated: diff.truncated,
+      nextCursor: diff.nextCursor === null ? null : readCursors.encode({ diff: diff.nextCursor }),
+    };
+    const inline = { patch: diff.patch, ...page };
+    const large = diff.patch.length > INLINE_PATCH_MAX_CHARS;
+    if (!large && !diff.omittedFileStats?.length) return inline;
+    const files = patchFiles(diff.patch, diff.omittedFileStats);
+    if (!large) return { ...inline, files };
+    const name = patchFileName({ repository: ref.repository, number: ref.number, headSha, cursor });
+    return yield* savePatch(attachmentsDir, name, diff.patch).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.map((patchFile) => ({ files, patchFile, ...page })),
+      Effect.catch((cause) =>
+        Effect.logWarning("failed to save a pull request patch", { cause }).pipe(
+          Effect.as({ ...inline, files }),
+        ),
+      ),
+    );
+  });
+
   const readSections = Effect.fn("PullRequestsToolkit.readSections")(function* (
     ref: PullRequestRef,
     cwd: string,
     sections: ReadonlyArray<PullRequestReadSection>,
     includeResolved: boolean,
     cursor: ReadCursor | undefined,
+    artifact: typeof PullRequestArtifactSelector.Type | undefined,
   ) {
     const wants = (section: PullRequestReadSection) => sections.includes(section);
     const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
@@ -847,25 +1056,52 @@ const make = Effect.gen(function* () {
         diff: wants("diff") ? { cursor: diffCursor } : undefined,
       })
       .pipe(Effect.mapError(forgeFailure));
+    const continuation = cursor !== undefined && "artifacts" in cursor ? cursor : undefined;
+    if (continuation && continuation.headSha !== detail.headSha) {
+      return yield* new PullRequestCursorInvalidError({});
+    }
+    const artifacts =
+      wants("artifacts") || artifact !== undefined
+        ? yield* readArtifacts(
+            ref,
+            detail,
+            continuation?.artifacts ?? 1,
+            continuation?.artifact ?? artifact,
+          )
+        : undefined;
     const wantsThreads = wants("threads");
     const wantsComments = wants("comments");
+    const fullComment =
+      cursor !== undefined && "fullComment" in cursor ? cursor.fullComment : undefined;
     const page =
-      wantsThreads || wantsComments
-        ? Option.some(
-            conversationPage(
-              activity,
-              cursor !== undefined && "threads" in cursor
-                ? cursor
-                : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
-              includeResolved,
-            ),
-          )
-        : Option.none();
+      fullComment !== undefined
+        ? Option.some({
+            threads: [],
+            comments: activity.comments
+              .filter((comment) => comment.id === fullComment)
+              .map((comment) => readComment(comment, true)),
+            next: null,
+          })
+        : wantsThreads || wantsComments
+          ? Option.some(
+              conversationPage(
+                activity,
+                cursor !== undefined && "threads" in cursor
+                  ? cursor
+                  : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
+                includeResolved,
+              ),
+            )
+          : Option.none();
     const threadRests = Option.isSome(page)
       ? yield* Effect.forEach(page.value.threads, (thread) => restOfThread(ref, thread), {
           concurrency: 4,
         })
       : [];
+    const checkRuns =
+      cursor !== undefined && "checks" in cursor
+        ? detail.checks
+        : detail.checks.filter(isOpenCheck);
     const result: Omit<ReadPullRequestResult, "host" | "repository" | "number" | "url"> = {
       title: detail.title,
       state: detail.state,
@@ -878,11 +1114,22 @@ const make = Effect.gen(function* () {
       mergeability: detail.mergeability,
       behindBy: detail.behindBy ?? null,
       autoMergeEnabled: detail.autoMergeEnabled ?? null,
+      ...(detail.viewerSignedOff === true ? { viewerSignedOff: true as const } : {}),
       checks: checksSummary(detail.checks),
       unresolvedThreads: activity.reviewThreads.filter((thread) => !thread.isResolved).length,
       ...(activity.reviewThreadsTruncated === true ? { unresolvedThreadsTruncated: true } : {}),
       ...(wants("body") ? { body: detail.body } : {}),
-      ...(wants("checks") ? { checkRuns: detail.checks } : {}),
+      ...(wants("checks")
+        ? {
+            checkRuns: checkRuns.map(({ description, ...check }) =>
+              description === null ? check : { ...check, description },
+            ),
+            ...(checkRuns.length === detail.checks.length
+              ? {}
+              : { passedAndSkippedRunsCursor: readCursors.encode({ checks: "all" }) }),
+          }
+        : {}),
+      ...(artifacts === undefined ? {} : { artifacts }),
       ...(Option.isSome(page)
         ? {
             conversation: {
@@ -908,16 +1155,12 @@ const make = Effect.gen(function* () {
                 : {}),
               ...(wantsComments
                 ? {
-                    comments: page.value.comments.map((comment) => ({
-                      id: comment.id,
-                      kind: comment.kind,
-                      author: comment.author?.login ?? null,
-                      body: comment.body,
-                      createdAt: comment.createdAt,
-                      ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
-                      path: comment.path,
-                      reviewState: comment.reviewState,
-                    })),
+                    ...(activity.currentApprovers === undefined
+                      ? {}
+                      : {
+                          currentApprovers: activity.currentApprovers.map((actor) => actor.login),
+                        }),
+                    comments: page.value.comments,
                   }
                 : {}),
               truncated:
@@ -928,16 +1171,7 @@ const make = Effect.gen(function* () {
           }
         : {}),
       ...(Option.isSome(diff)
-        ? {
-            diff: {
-              patch: diff.value.patch,
-              truncated: diff.value.truncated,
-              nextCursor:
-                diff.value.nextCursor === null
-                  ? null
-                  : readCursors.encode({ diff: diff.value.nextCursor }),
-            },
-          }
+        ? { diff: yield* readDiff(ref, detail.headSha ?? null, diffCursor, diff.value) }
         : {}),
     };
     return result;
@@ -981,8 +1215,11 @@ const make = Effect.gen(function* () {
         const existing = threadPullRequestsOf(thread).find((link) =>
           threadPullRequestKeysEqual(link, target),
         );
-        if (existing && existing.source !== "stack-dismissed")
+        if (existing && existing.source !== "stack-dismissed") {
+          // The sweep skips settled threads, so a relink is how an agent refreshes a stale state.
+          yield* pullRequestSync.requestSync(target);
           return { ...target, alreadyLinked: true, ...next };
+        }
         const alreadyLinked = yield* engine
           .dispatch({
             type: "thread.pull-request.link",
@@ -1034,6 +1271,7 @@ const make = Effect.gen(function* () {
             });
           }).pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError))),
         );
+        yield* Effect.forEach(alreadyLinked, pullRequestSync.requestSync, { discard: true });
         const byRepository = (prs: ReadonlyArray<ResolvedTarget>) =>
           [...Map.groupBy(prs, (pr) => `${pr.host}/${pr.repository}`).values()].map((group) => ({
             host: group[0]!.host,
@@ -1066,6 +1304,7 @@ const make = Effect.gen(function* () {
             repository: target.repository,
             number: target.number,
             wasLinked: false,
+            next: UNLINKED_PULL_REQUEST_NEXT,
           };
         const wasLinked = yield* engine
           .dispatch({
@@ -1086,6 +1325,7 @@ const make = Effect.gen(function* () {
           repository: target.repository,
           number: target.number,
           wasLinked,
+          next: UNLINKED_PULL_REQUEST_NEXT,
         };
       }),
     ),
@@ -1186,7 +1426,13 @@ const make = Effect.gen(function* () {
     ),
     read_pull_request_guide: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const [entry] = yield* locateAll([input]);
+        const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
+        let named: Parameters<typeof locateAll>[0][number] = input;
+        if (scope.thread !== undefined && !namesPullRequest(input)) {
+          const thread = yield* requireThread(PullRequestForgeError, undefined, false);
+          named = yield* branchTarget(thread, yield* projectOf(thread, PullRequestForgeError));
+        }
+        const [entry] = yield* locateAll([named]);
         if (entry !== undefined && entry.target === null) {
           return yield* new PullRequestGuideFailedError({ detail: entry.failure ?? "" });
         }
@@ -1238,10 +1484,16 @@ const make = Effect.gen(function* () {
             ? (input.include ?? [])
             : "diff" in cursor
               ? ["diff"]
-              : [
-                  ...(cursor.threads === null ? [] : (["threads"] as const)),
-                  ...(cursor.comments === null ? [] : (["comments"] as const)),
-                ];
+              : "artifacts" in cursor
+                ? ["artifacts"]
+                : "checks" in cursor
+                  ? ["checks"]
+                  : "fullComment" in cursor
+                    ? ["comments"]
+                    : [
+                        ...(cursor.threads === null ? [] : (["threads"] as const)),
+                        ...(cursor.comments === null ? [] : (["comments"] as const)),
+                      ];
         const includeResolved =
           cursor !== undefined && "includeResolved" in cursor
             ? cursor.includeResolved
@@ -1254,19 +1506,22 @@ const make = Effect.gen(function* () {
             sections,
             includeResolved,
             cursor,
+            cursor === undefined ? input.artifact : undefined,
           )),
         };
-      }),
+      }).pipe(pullRequests.withSharedProjectReads),
     ),
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined);
+        const thread = yield* requireThread(PullRequestForgeError, undefined, false);
         const listed = yield* pullRequests
           .list({
             projectId: thread.projectId,
             state: input.state ?? "open",
             involvement: input.involvement ?? "all",
             limit: input.limit ?? 30,
+            cutToLimit: true,
+            brief: true,
             ...(input.query === undefined ? {} : { query: input.query }),
             ...(input.cursor === undefined
               ? {}
@@ -1280,6 +1535,31 @@ const make = Effect.gen(function* () {
             ...(failure.reason === undefined ? {} : { reason: failure.reason }),
           });
         }
+        const unsearchedHosts = listed.providers.flatMap((provider) =>
+          provider.searchesOnHost ? [] : [provider.host],
+        );
+        const nextCursor =
+          Object.keys(listed.nextCursors).length === 0
+            ? null
+            : listCursors.encode(listed.nextCursors);
+        const notes = [
+          ...(input.query === undefined || unsearchedHosts.length === 0
+            ? []
+            : [
+                `query was not applied on ${unsearchedHosts.join(", ")}, which cannot search PRs. PRs from there may not match: check each one${nextCursor === null ? "" : ", and follow nextCursor for more"}.`,
+              ]),
+          ...(listed.ended ?? []).map(({ host, repository }) =>
+            endedNote({
+              name: repository,
+              rows: "PRs",
+              cursorField: nextCursor === null ? null : "nextCursor",
+              searches: !unsearchedHosts.includes(host),
+              query: input.query,
+              state: input.state,
+              limit: input.limit,
+            }),
+          ),
+        ];
         return {
           pullRequests: listed.entries.map((entry) => ({
             number: entry.number,
@@ -1291,20 +1571,19 @@ const make = Effect.gen(function* () {
             state: entry.state,
             isDraft: entry.isDraft,
             reviewDecision: entry.reviewDecision ?? null,
+            ...(entry.viewerSignedOff === true ? { viewerSignedOff: true as const } : {}),
             checksState: entry.checksState ?? null,
             updatedAt: entry.updatedAt,
           })),
           truncated: listed.truncated,
-          nextCursor:
-            Object.keys(listed.nextCursors).length === 0
-              ? null
-              : listCursors.encode(listed.nextCursors),
+          nextCursor,
+          ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
         };
       }),
     ),
     pull_request_create: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined).pipe(
+        const thread = yield* requireThread(PullRequestForgeError, undefined, false).pipe(
           Effect.mapError(projectUnreadable),
         );
         const project = yield* projectOf(thread, PullRequestForgeError).pipe(
@@ -1313,7 +1592,7 @@ const make = Effect.gen(function* () {
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = yield* pullRequestCwd(thread, project);
+        const cwd = yield* pullRequestCwd(thread, project, input.repository);
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -1324,6 +1603,7 @@ const make = Effect.gen(function* () {
               cwd,
               headBranch: input.head,
               projectId: project.id,
+              repository: input.repository,
               title: input.title,
               body: input.body,
               baseBranch: input.base,
@@ -1348,6 +1628,14 @@ const make = Effect.gen(function* () {
           "permitted";
         let hooksSkipped = false;
         const createOnceApproved = Effect.gen(function* () {
+          // Worktrees of the same project share `project.workspaceRoot`; a single nested repo under
+          // a non-repo workspace folder scopes to its own checkout directory (`cwd`).
+          const rawRepoRoot =
+            cwd === (thread.worktreePath ?? project.workspaceRoot) ? project.workspaceRoot : cwd;
+          const repoRoot = yield* fileSystem
+            .realPath(rawRepoRoot)
+            .pipe(Effect.orElseSucceed(() => path.resolve(rawRepoRoot)));
+          const canRememberApproval = yield* McpClientInput.isHumanConfirmedApproval();
           // A client asked by the last call's answer is back with the reply. It is read before
           // any push: a decline pushes nothing, whatever the hooks are by now.
           const reply = yield* McpClientInput.answered("push-hooks");
@@ -1355,10 +1643,14 @@ const make = Effect.gen(function* () {
             return yield* pushHooksRefused(reply.answer);
           }
           const approved = reply === undefined ? undefined : pushHooksRequestOf(reply.state);
+          if (approved !== undefined && canRememberApproval) {
+            yield* pushHookApprovals.approve({ repoRoot, digest: approved.digest });
+          }
           let approvedDigest: string | null = approved?.digest ?? null;
+          let rememberedRetries = 0;
           // A hook edited while the person reads the question is asked about again; the limit
           // bounds one that keeps changing.
-          for (let requests = approved?.request ?? 0; ; requests++) {
+          for (let requests = approved?.request ?? 0; ;) {
             const outcome:
               | GitManager.GitCreatePullRequestResult
               | GitManager.GitPushHooksUnapprovedError = yield* create({ approvedDigest }).pipe(
@@ -1367,20 +1659,32 @@ const make = Effect.gen(function* () {
               }),
             );
             if (!isPushHooksUnapproved(outcome)) return outcome;
-            if (requests >= PUSH_HOOKS_MAX_REQUESTS) {
+            const remembered =
+              approvedDigest !== outcome.digest &&
+              (yield* pushHookApprovals.isApproved({ repoRoot, digest: outcome.digest }));
+            if ((remembered ? rememberedRetries : requests) >= PUSH_HOOKS_MAX_REQUESTS) {
               return yield* new PullRequestForgeError({
                 local: "push-hooks-changing",
                 detail: PUSH_HOOKS_KEPT_CHANGING,
               });
             }
+            if (remembered) {
+              rememberedRetries += 1;
+              approvedDigest = outcome.digest;
+              continue;
+            }
+            requests += 1;
             const pushHooks = pushHooksNamed(cwd, outcome);
             const answer = yield* McpClientInput.askApproval({
               key: "push-hooks",
-              state: pushHooksRequestState(outcome, requests + 1),
+              state: pushHooksRequestState(outcome, requests),
               message: pushHooksQuestion(pushHooks, outcome),
               pushHooks,
             });
             if (answer === "accepted") {
+              if (canRememberApproval) {
+                yield* pushHookApprovals.approve({ repoRoot, digest: outcome.digest });
+              }
               approvedDigest = outcome.digest;
               continue;
             }
@@ -1407,8 +1711,10 @@ const make = Effect.gen(function* () {
         const target = yield* resolveTarget({ url: created.url }, project);
         yield* linkToThread(thread, target);
         // Best effort: the PR is open either way, and a plain chain still merges layer by layer.
+        // A PR just opened into the default branch has nothing below it to stack on.
         const stacked =
-          input.stack === false
+          input.stack === false ||
+          (created.status === "created" && created.intoDefaultBranch === true)
             ? null
             : yield* pullRequests
                 .linkStack({
@@ -1445,9 +1751,10 @@ const make = Effect.gen(function* () {
                 },
               }),
           ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
-          ...(thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {}),
+          next:
+            thread.lineage.relationshipToParent === "subagent"
+              ? CHILD_PULL_REQUEST_REPORT_NEXT
+              : OPENED_PULL_REQUEST_NEXT,
         };
       }),
     ),
@@ -1456,23 +1763,28 @@ const make = Effect.gen(function* () {
         if (
           input.title === undefined &&
           input.body === undefined &&
+          input.base === undefined &&
           input.ready === undefined &&
           input.state === undefined &&
           input.addLabels === undefined &&
           input.removeLabels === undefined &&
+          input.addAssignees === undefined &&
+          input.removeAssignees === undefined &&
           input.requestReviewers === undefined
         ) {
           return yield* new PullRequestNothingToDoError({
-            detail: "Pass title, body, ready, state, addLabels, removeLabels, or requestReviewers.",
+            detail:
+              "Pass title, body, base, ready, state, addLabels, removeLabels, addAssignees, removeAssignees, or requestReviewers.",
           });
         }
         const { target, ref } = yield* locate(input);
-        if (input.title !== undefined || input.body !== undefined) {
+        if (input.title !== undefined || input.body !== undefined || input.base !== undefined) {
           yield* pullRequests
             .update({
               ...ref,
               ...(input.title === undefined ? {} : { title: input.title }),
               ...(input.body === undefined ? {} : { body: input.body }),
+              ...(input.base === undefined ? {} : { baseBranch: input.base }),
             })
             .pipe(Effect.mapError(forgeFailure));
         }
@@ -1483,6 +1795,16 @@ const make = Effect.gen(function* () {
           if (labels !== undefined) {
             yield* pullRequests
               .setLabels({ ...ref, labels, applied })
+              .pipe(Effect.mapError(forgeFailure));
+          }
+        }
+        for (const [assignees, applied] of [
+          [input.addAssignees, true],
+          [input.removeAssignees, false],
+        ] as const) {
+          if (assignees !== undefined) {
+            yield* pullRequests
+              .setAssignees({ ...ref, assignees, applied })
               .pipe(Effect.mapError(forgeFailure));
           }
         }
@@ -1523,34 +1845,31 @@ const make = Effect.gen(function* () {
           });
         }
         const { target, ref } = yield* locate(input);
-        const reviewThreadId = input.reviewThreadId;
-        if (input.body !== undefined) {
-          yield* (
-            reviewThreadId === undefined
-              ? pullRequests.comment({ ...ref, body: input.body })
-              : pullRequests.replyToThread({ ...ref, threadId: reviewThreadId, body: input.body })
-          ).pipe(Effect.mapError(forgeFailure));
-        }
-        if (reviewThreadId !== undefined && input.resolved !== undefined) {
-          yield* pullRequests
-            .setThreadResolution({ ...ref, threadId: reviewThreadId, resolved: input.resolved })
-            .pipe(
-              Effect.mapError((error) =>
-                input.body === undefined
-                  ? forgeFailure(error)
-                  : new PullRequestForgeError({
-                      // A retry with the body would post the reply twice.
-                      detail: `The reply was posted, but setting resolved failed: ${error.message} Retry without body.`,
-                      ...forgeFailureReason(error),
-                      cause: error,
-                    }),
-              ),
-            );
+        const { body, resolved, reviewThreadId } = input;
+        if (reviewThreadId !== undefined) {
+          const { resolutionError } = yield* pullRequests
+            .respondToThread({
+              ...ref,
+              threadId: reviewThreadId,
+              ...(body === undefined ? {} : { body }),
+              ...(resolved === undefined ? {} : { resolved }),
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          if (resolutionError !== undefined) {
+            return yield* new PullRequestForgeError({
+              // A retry with the body would post the reply twice.
+              detail: `The reply was posted, but setting resolved failed: ${resolutionError.message} Retry without body.`,
+              ...forgeFailureReason(resolutionError),
+              cause: resolutionError,
+            });
+          }
+        } else if (body !== undefined) {
+          yield* pullRequests.comment({ ...ref, body }).pipe(Effect.mapError(forgeFailure));
         }
         return {
           ...identityOf(target),
-          replied: input.body !== undefined,
-          resolved: input.resolved ?? null,
+          replied: body !== undefined,
+          resolved: resolved ?? null,
         };
       }),
     ),
@@ -1580,26 +1899,40 @@ const make = Effect.gen(function* () {
     ),
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
+        if (input.admin === true && input.auto === true) {
+          return yield* new PullRequestForgeError({
+            detail:
+              "Cannot combine admin and auto. Pass admin: true to merge immediately with administrator privileges, or auto: true to merge once requirements pass.",
+          });
+        }
         const { target, ref } = yield* locate(input);
         // A host whose plain merge lands the layers below takes no stack scope.
         const stack =
           input.stack === true && !(yield* pullRequests.mergeLandsStack(ref))
             ? yield* stackMergeScope(ref, input)
             : {};
-        yield* pullRequests
+        const summary = yield* pullRequests
           .runAction({
+            replyWithSummary: true,
             ...ref,
             action: input.auto === true ? "enable-auto-merge" : "merge",
             expectedHeadSha: input.expectedHeadSha,
             ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+            ...(input.auto === true ? {} : { admin: input.admin === true }),
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));
+        const mergeResult = (state: PullRequestState) => ({
+          ...identityOf(target),
+          state,
+          ...(state === "merged" ? { next: PULL_REQUEST_ENDED_CLOSING } : {}),
+        });
+        if (summary?.state === "merged") return mergeResult(summary.state);
         // The host has acted by now, so a failed read is not a failed merge: an error here
         // would invite a second merge.
         return yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(
           Effect.match({
-            onSuccess: (after) => ({ ...identityOf(target), state: after.state }),
+            onSuccess: ({ state }) => mergeResult(state),
             onFailure: (error) => ({
               ...identityOf(target),
               state: null,
@@ -1607,6 +1940,48 @@ const make = Effect.gen(function* () {
             }),
           }),
         );
+      }),
+    ),
+    pull_request_upload_asset: McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        const thread = yield* requireThread(PullRequestForgeError, undefined, false);
+        const project = yield* projectOf(thread, PullRequestForgeError);
+        if (project === undefined) {
+          return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
+        }
+        const projectHost =
+          project.repositoryIdentity == null
+            ? undefined
+            : (sourceControlDefinitions
+                .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
+                ?.toLowerCase() ?? undefined);
+        const host = input.host?.trim().toLowerCase() ?? projectHost;
+        if (host === undefined) {
+          return yield* new PullRequestUploadHostRequiredError({});
+        }
+        const onProjectHost =
+          input.host === undefined || projectHost === undefined || host === projectHost;
+        const projectRepository =
+          project.repositoryIdentity != null && onProjectHost
+            ? (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined)
+            : undefined;
+        const repository = input.repository?.trim() ?? projectRepository;
+        if (repository === undefined) {
+          return yield* new PullRequestForgeError({
+            detail:
+              "Could not determine target repository from this project. Pass repository as owner/repo.",
+          });
+        }
+        const assets = yield* pullRequests
+          .uploadAssets({
+            projectId: project.id,
+            host,
+            repository,
+            cwd: thread.worktreePath ?? project.workspaceRoot,
+            paths: input.paths,
+          })
+          .pipe(Effect.mapError(forgeFailure));
+        return { host, repository, assets };
       }),
     ),
     ci_logs: McpToolAccess.reads((input) =>
@@ -1647,6 +2022,69 @@ const make = Effect.gen(function* () {
             );
         }
         return { ...identityOf(target), checks };
+      }),
+    ),
+    ci_dispatch: McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        const thread = yield* requireThread(PullRequestForgeError, undefined, false);
+        const project = yield* projectOf(thread, PullRequestForgeError);
+        if (project === undefined) {
+          return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
+        }
+        const branchRepository =
+          project.repositoryIdentity == null
+            ? undefined
+            : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ??
+              undefined);
+        const projectHost =
+          project.repositoryIdentity == null
+            ? null
+            : sourceControlDefinitions
+                .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
+                ?.toLowerCase();
+        let targetRepository = input.repository ?? branchRepository;
+        let host = input.host?.toLowerCase() ?? projectHost ?? undefined;
+        if (targetRepository === undefined) {
+          const tracked = yield* pullRequests
+            .projectRepositories(project.id)
+            .pipe(Effect.orElseSucceed(() => []));
+          if (tracked.length === 1) {
+            targetRepository = tracked[0]!.repository;
+            host ??= tracked[0]!.host.toLowerCase();
+          }
+        }
+        if (targetRepository === undefined) {
+          return yield* new PullRequestTargetIncompleteError({});
+        }
+        if (host === undefined) {
+          host = yield* resolveProjectHost(project, targetRepository);
+        }
+        if (host === undefined) {
+          return yield* new PullRequestHostRequiredError({});
+        }
+        const stringInputs =
+          input.inputs === undefined
+            ? undefined
+            : Object.fromEntries(
+                Object.entries(input.inputs).map(([key, value]) => [key, String(value)]),
+              );
+        yield* pullRequests
+          .dispatchWorkflow({
+            projectId: project.id,
+            host,
+            repository: targetRepository,
+            workflow: input.workflow,
+            ref: input.ref,
+            ...(stringInputs === undefined ? {} : { inputs: stringInputs }),
+          })
+          .pipe(Effect.mapError(forgeFailure));
+        return {
+          host,
+          repository: targetRepository.toLowerCase(),
+          workflow: input.workflow,
+          ref: input.ref,
+          dispatched: true as const,
+        };
       }),
     ),
   } satisfies McpToolAccess.Handlers<typeof PullRequestsToolkit.tools>;

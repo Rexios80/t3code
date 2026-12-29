@@ -2,11 +2,8 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { getMessages, msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import {
-  AuthRelayConfigureScope,
-  AuthRelayWriteScope,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthRelayConfigureScope, AuthRelayWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { readEnvironmentScope } from "../../state/session";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
@@ -18,7 +15,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -56,7 +53,11 @@ import {
   updateLinkedEnvironmentLiveActivityPreference,
 } from "../cloud/linkEnvironment";
 import { refreshManagedRelayEnvironments } from "../cloud/managedRelayState";
-import { hasCloudPublicConfig, resolveRelayClerkTokenOptions } from "../cloud/publicConfig";
+import {
+  hasCloudPublicConfig,
+  hasPushBrokerConfig,
+  resolveRelayClerkTokenOptions,
+} from "../cloud/publicConfig";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { runtime } from "../../lib/runtime";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -192,7 +193,7 @@ function useNotificationsReady(): boolean {
 
 export function SettingsNotificationsRouteScreen() {
   const gt = useGT();
-  if (!hasCloudPublicConfig()) {
+  if (!hasCloudPublicConfig() && !hasPushBrokerConfig()) {
     return (
       <SettingsScreen title={gt`Notifications`}>
         <ScrollView
@@ -207,10 +208,37 @@ export function SettingsNotificationsRouteScreen() {
     );
   }
 
-  return <ConfiguredSettingsNotificationsRouteScreen />;
+  return hasCloudPublicConfig() ? (
+    <CloudConfiguredSettingsNotificationsRouteScreen />
+  ) : (
+    <ConfiguredSettingsNotificationsRouteScreen
+      isLoaded
+      isSignedIn={false}
+      getToken={async () => null}
+    />
+  );
 }
 
-function ConfiguredSettingsNotificationsRouteScreen() {
+function CloudConfiguredSettingsNotificationsRouteScreen() {
+  const { getToken, isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
+  return (
+    <ConfiguredSettingsNotificationsRouteScreen
+      isLoaded={isLoaded}
+      isSignedIn={isSignedIn}
+      getToken={getToken}
+    />
+  );
+}
+
+function ConfiguredSettingsNotificationsRouteScreen(props: {
+  readonly isLoaded: boolean;
+  readonly isSignedIn: boolean | undefined;
+  readonly getToken: ReturnType<typeof useAuth>["getToken"];
+}) {
+  const pushBrokerEnabled = hasPushBrokerConfig();
+  const { getToken } = props;
+  const isLoaded = pushBrokerEnabled ? true : props.isLoaded;
+  const isSignedIn = pushBrokerEnabled ? true : props.isSignedIn;
   const gt = useGT();
   const m = useMessages();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
@@ -221,7 +249,6 @@ function ConfiguredSettingsNotificationsRouteScreen() {
       ? gt`Install a newer app build to enable notifications`
       : agentAwarenessPlatform.subtitle;
   const insets = useSafeAreaInsets();
-  const { getToken, isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
   const { savedConnectionsById } = useSavedRemoteConnections();
   const notificationStatus = useAtomValue(notificationStatusAtom);
   const setNotificationStatus = useAtomSet(notificationStatusAtom);
@@ -347,6 +374,29 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   };
 
   const linkEnvironments = async () => {
+    if (pushBrokerEnabled) {
+      setLiveActivityStatus("linking");
+      if (Platform.OS === "android") {
+        const permission = await settleAsyncResult(() =>
+          runtime.runPromiseExit(requestAgentNotificationPermission),
+        );
+        if (permission._tag === "Failure" || permission.value.type !== "granted") {
+          setLiveActivityStatus("disabled");
+          return;
+        }
+        setNotificationStatus("enabled");
+      }
+      const saved = await savePreferences({ liveActivitiesEnabled: true });
+      if (saved._tag === "Success") {
+        await runtime.runPromiseExit(
+          updateAgentAwarenessRegistrationPreferences({ liveActivitiesEnabled: true }),
+        );
+        setLiveActivityStatus("enabled");
+      } else {
+        setLiveActivityStatus("disabled");
+      }
+      return;
+    }
     if (!isSignedIn) {
       promptSignIn();
       return;
@@ -480,6 +530,18 @@ function ConfiguredSettingsNotificationsRouteScreen() {
   };
 
   async function disableLiveActivities() {
+    if (pushBrokerEnabled) {
+      const saved = await savePreferences({ liveActivitiesEnabled: false });
+      if (saved._tag === "Success") {
+        await runtime.runPromiseExit(
+          updateAgentAwarenessRegistrationPreferences({ liveActivitiesEnabled: false }),
+        );
+        setLiveActivityStatus("disabled");
+      } else {
+        setLiveActivityStatus("enabled");
+      }
+      return;
+    }
     let token: string | null = null;
     if (isSignedIn) {
       const tokenResult = await settlePromise(() => getToken(resolveRelayClerkTokenOptions()));

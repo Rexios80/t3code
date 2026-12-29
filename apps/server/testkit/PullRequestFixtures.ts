@@ -1,12 +1,11 @@
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type {
-  ModelSelection,
-  OrchestrationV2ThreadShell,
-  ProjectId,
-  RuntimeMode,
-  ThreadId,
   ThreadLinkedPullRequest,
   ThreadPullRequestLink,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -88,9 +87,11 @@ export function gitManagerTestLayer(
 ): Layer.Layer<GitManager.GitManager> {
   return Layer.succeed(GitManager.GitManager, {
     createWorktree: unused("GitManager.createWorktree"),
+    prepareWorktreeCheckout: unused("GitManager.prepareWorktreeCheckout"),
     updateWorktreeSubmodules: () => Effect.void,
     status: unused("GitManager.status"),
     localStatus: unused("GitManager.localStatus"),
+    readNonDefaultBranch: unused("GitManager.readNonDefaultBranch"),
     remoteStatus: unused("GitManager.remoteStatus"),
     branchPullRequest: () => Effect.succeed(null),
     commitPullRequest: () => Effect.succeed(null),
@@ -136,31 +137,39 @@ export function pullRequestServiceTestLayer(
     detail: unused("PullRequestService.detail"),
     preview: unused("PullRequestService.preview"),
     checks: unused("PullRequestService.checks"),
+    pollsChecks: () => false,
     watchFingerprint: unused("PullRequestService.watchFingerprint"),
     activity: unused("PullRequestService.activity"),
+    artifacts: unused("PullRequestService.artifacts"),
     changes: () => Effect.succeed(Stream.empty),
     servesProject: () => Effect.succeed(false),
     addressedProject: () => Effect.undefined,
+    projectRepositories: () => Effect.succeed([]),
     threadComments: unused("PullRequestService.threadComments"),
     diff: unused("PullRequestService.diff"),
     diffFileContents: unused("PullRequestService.diffFileContents"),
     filesViewed: unused("PullRequestService.filesViewed"),
     setFilesViewed: unused("PullRequestService.setFilesViewed"),
+    setLocalSignOff: unused("PullRequestService.setLocalSignOff"),
     changeBreakdown: unused("PullRequestService.changeBreakdown"),
     runAction: unused("PullRequestService.runAction"),
     checkLogs: unused("PullRequestService.checkLogs"),
     rerunChecks: unused("PullRequestService.rerunChecks"),
+    dispatchWorkflow: unused("PullRequestService.dispatchWorkflow"),
     update: unused("PullRequestService.update"),
     comment: unused("PullRequestService.comment"),
     updateComment: unused("PullRequestService.updateComment"),
     submitReview: unused("PullRequestService.submitReview"),
+    uploadAssets: unused("PullRequestService.uploadAssets"),
     replyToThread: unused("PullRequestService.replyToThread"),
     setThreadResolution: unused("PullRequestService.setThreadResolution"),
+    respondToThread: unused("PullRequestService.respondToThread"),
     setReaction: unused("PullRequestService.setReaction"),
     reviewerCandidates: unused("PullRequestService.reviewerCandidates"),
     requestReviewers: unused("PullRequestService.requestReviewers"),
     labelCandidates: unused("PullRequestService.labelCandidates"),
     setLabels: unused("PullRequestService.setLabels"),
+    setAssignees: unused("PullRequestService.setAssignees"),
     invalidate: () => Effect.void,
     ...overrides,
   });

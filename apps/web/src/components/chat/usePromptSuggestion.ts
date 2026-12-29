@@ -1,4 +1,5 @@
-import type { EnvironmentId, OrchestrationV2Run, RunId } from "@t3tools/contracts";
+import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { useSyncExternalStore } from "react";
 
 import type { Thread } from "../../types";
@@ -34,7 +35,11 @@ export function usePromptSuggestion(
   environmentId: EnvironmentId,
   thread: Thread | undefined,
   runs: ReadonlyArray<OrchestrationV2Run>,
-): { readonly suggestion: string | null; readonly dismiss: () => void } {
+): {
+  readonly suggestion: string | null;
+  readonly generating: boolean;
+  readonly dismiss: () => void;
+} {
   // Older servers decode the missing setting as false, so true also proves the method exists.
   const enabled = useServerConfigs().get(environmentId)?.settings.promptSuggestionsEnabled === true;
   const { data } = useEnvironmentQuery(
@@ -42,17 +47,24 @@ export function usePromptSuggestion(
     enabled && thread?.latestRun
       ? orchestrationEnvironment.v2.promptSuggestion({
           environmentId,
-          input: { threadId: thread.id },
+          input: { threadId: thread.id, includeGenerating: true },
         })
       : null,
   );
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed);
   const offered = offeredPromptSuggestion(data, thread?.latestRun, runs);
+  const generating = offered?.status === "generating";
   return {
     suggestion:
-      offered && !dismissed.has(dismissKey(environmentId, offered.runId)) ? offered.text : null,
+      offered &&
+      !generating &&
+      offered.text.length > 0 &&
+      !dismissed.has(dismissKey(environmentId, offered.runId))
+        ? offered.text
+        : null,
+    generating,
     dismiss: () => {
-      if (offered === null) return;
+      if (offered === null || generating) return;
       dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, offered.runId));
       for (const listener of listeners) listener();
     },

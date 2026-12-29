@@ -5,14 +5,13 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import {
-  type CodexSettings,
-  DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
-  type ServerProvider,
-  TextGenerationError,
-} from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { DEFAULT_TEXT_GENERATION_REASONING_EFFORT } from "@t3tools/contracts/model";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { CodexSettings } from "@t3tools/contracts/settings";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 
@@ -71,12 +70,15 @@ const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknow
 type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
+  generateApprovalReason: "approval_reason",
   generateThreadTitle: "thread_title",
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
   generateBranchName: "branch_name",
+  generateThreadSettlementDecision: "thread_settlement",
   generateReviewGuide: "review_guide",
   generateTranscriptionPostProcessing: "transcription_post_processing",
+  generatePromptSuggestion: "prompt_suggestion",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (
@@ -100,7 +102,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   }),
   resolveRuntime?: Effect.Effect<
     import("../provider/CodexManagedRuntime.ts").CodexEffectiveRuntime,
-    import("@t3tools/contracts").ProviderSetupError,
+    import("@t3tools/contracts/providerSetup").ProviderSetupError,
     Scope.Scope
   >,
 ) {

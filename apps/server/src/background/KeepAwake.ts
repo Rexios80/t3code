@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -9,12 +10,14 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
+import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "../orchestration-v2/pullRequestWatch.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import { forkParked } from "../serverActivation.ts";
@@ -24,11 +27,12 @@ import { holdWindowsSleepInhibitorNative } from "./windowsKeepAwake.ts";
 // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
 const RELEASE_GRACE = Duration.seconds(60);
 
-// Events that can change whether any run, background task or checks-pending watch is holding work.
+// Events that can change whether a run, native subagent, background task or watch is holding work.
 const workEvents: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
   "run.created",
   "run.updated",
   "provider-thread.updated",
+  "subagent.updated",
   "thread.pull-request-synced",
   "thread.pull-request-link-updated",
   // Carries a pull request unlink made through `thread.metadata.update`.
@@ -157,8 +161,8 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
   }
 }
 
-// Background work `backgroundWorkHoldsCompletion` holds a thread for.
-const pendingBackgroundWork = (sql: SqlClient.SqlClient) => sql`
+// Background work `backgroundWorkHoldsCompletion` holds a thread for, or a running native subagent.
+const backgroundWork = (sql: SqlClient.SqlClient) => sql`
       EXISTS (
         SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider_thread
           INDEXED BY orchestration_v2_projection_provider_threads_pending_tasks_idx
@@ -180,12 +184,20 @@ const pendingBackgroundWork = (sql: SqlClient.SqlClient) => sql`
               OR json_extract(task.value, '$.kind') IN ('subagent', 'background_task')
           )
       )
+      -- Claude's background agents outlive their run without appearing in pendingBackgroundTasks.
+      OR EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_subagents AS agent
+          INDEXED BY orchestration_v2_projection_subagents_running_native_idx
+        JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = agent.thread_id
+        WHERE agent.origin = 'provider_native' AND agent.status = 'running'
+          AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
+      )
 `;
 
-// An active run, background work `backgroundWorkHoldsCompletion` holds a thread for, or a pull
-// request watch with checks running (or unanswered after a push). One waiting on a person must not
-// hold: it can stay open for days. Payload filters match their partial indexes; json_each throws on
-// a payload that is not JSON, which would stop run detection too.
+// An active run, background work, or a pull request watch with checks running (or unanswered
+// after a push). One waiting on a person must not hold: it can stay open for days. Payload filters
+// match their partial indexes; json_each throws on a payload that is not JSON, which would stop run
+// detection too.
 export const hasActiveWork = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<{ readonly active: number }>`
@@ -197,12 +209,11 @@ export const hasActiveWork = Effect.gen(function* () {
         WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
           AND status IN ('preparing', 'starting', 'running')
       )
-      OR ${pendingBackgroundWork(sql)}
+      OR ${backgroundWork(sql)}
       OR EXISTS (
         SELECT 1 FROM orchestration_v2_projection_threads AS thread
-          INDEXED BY orchestration_v2_projection_threads_pull_requests_idx
-        WHERE thread.deleted_at IS NULL
-          AND thread.archived_at IS NULL
+          INDEXED BY orchestration_v2_projection_threads_pull_request_watch_idx
+        WHERE ${sql.literal(PULL_REQUEST_WATCH_CANDIDATE_CONDITION)}
           AND (CASE WHEN json_valid(thread.payload_json)
                THEN json_type(thread.payload_json, '$.pullRequests[0]')
                END) IS NOT NULL
@@ -232,8 +243,11 @@ export const hasProviderWork = Effect.gen(function* () {
       EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs
         WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          -- A held message waits until the queue resumes.
+          AND NOT (status = 'queued' AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.queueHeld') IS 1)
       )
-      OR ${pendingBackgroundWork(sql)}
+      OR ${backgroundWork(sql)}
     ) AS active
   `.pipe(NodeSqliteClient.readOnly);
   return rows[0]?.active === 1;
@@ -253,16 +267,41 @@ export const activeWork = Effect.fn("KeepAwake.activeWork")(function* (
   return Stream.unwrap(
     events.latestApplicationSequence.pipe(
       retryWithBackoff("keep-awake could not read the event cursor"),
-      Effect.map((afterSequence) =>
-        Stream.concat(
+      Effect.map((afterSequence) => {
+        const runningAgents = new Set<string>();
+        return Stream.concat(
           Stream.succeed(undefined),
+          // Filter before the live buffer so streaming message updates are never queued or sized.
           events
-            .streamApplicationEvents({ afterSequence })
+            .streamProjectedApplicationEvents({
+              afterSequence,
+              filter: (stored) => "event" in stored && workEvents.has(stored.event.type),
+              project: (stored) => ({
+                sequence: stored.sequence,
+                agent:
+                  "event" in stored && stored.event.type === "subagent.updated"
+                    ? {
+                        id: stored.event.payload.id,
+                        running: stored.event.payload.status === "running",
+                      }
+                    : undefined,
+              }),
+            })
             .pipe(
-              Stream.filter((stored) => "event" in stored && workEvents.has(stored.event.type)),
+              // An agent also updates on every progress note; only starting or ending changes work.
+              Stream.filter(({ agent }) => {
+                if (agent === undefined) return true;
+                if (!agent.running) {
+                  runningAgents.delete(agent.id);
+                  return true;
+                }
+                const started = !runningAgents.has(agent.id);
+                runningAgents.add(agent.id);
+                return started;
+              }),
             ),
-        ),
-      ),
+        );
+      }),
     ),
   ).pipe(
     Stream.mapEffect(() => hasWork),
@@ -272,89 +311,106 @@ export const activeWork = Effect.fn("KeepAwake.activeWork")(function* (
   );
 });
 
-export const layer = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const platform = yield* HostProcess.Platform;
-    const fileSystem = yield* FileSystem.FileSystem;
-    // Services started by systemd lack WSL_DISTRO_NAME and WSL_INTEROP; the kernel release does not.
-    const isWsl =
-      platform === "linux" &&
-      (yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
-        Effect.map((release) => release.toLowerCase().includes("microsoft")),
-        Effect.orElseSucceed(() => false),
-      ));
-    const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
-    if (command === undefined) return;
-    const settings = yield* Settings.ServerSettingsService;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const active = yield* activeWork(hasActiveWork);
-    const enabled = Stream.unwrap(
-      Effect.gen(function* () {
-        const changes = yield* settings.subscribeChanges;
-        const current = yield* settings.getSettings.pipe(
-          Effect.map((value) => value.keepAwakeWhileAgentsWork),
-          Effect.orElseSucceed(() => true),
-        );
-        return Stream.concat(
-          Stream.succeed(current),
-          Stream.map(changes, (value) => value.keepAwakeWhileAgentsWork),
-        );
+export class KeepAwake extends Context.Service<
+  KeepAwake,
+  {
+    readonly suspend: Effect.Effect<void>;
+    readonly resume: Effect.Effect<void>;
+  }
+>()("t3/background/KeepAwake") {}
+
+const make = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
+  const fileSystem = yield* FileSystem.FileSystem;
+  // Services started by systemd lack WSL_DISTRO_NAME and WSL_INTEROP; the kernel release does not.
+  const isWsl =
+    platform === "linux" &&
+    (yield* fileSystem.readFileString("/proc/sys/kernel/osrelease").pipe(
+      Effect.map((release) => release.toLowerCase().includes("microsoft")),
+      Effect.orElseSucceed(() => false),
+    ));
+  const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
+  if (command === undefined) {
+    return KeepAwake.of({ suspend: Effect.void, resume: Effect.void });
+  }
+  const settings = yield* Settings.ServerSettingsService;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const active = yield* activeWork(hasActiveWork);
+  const suspended = yield* SubscriptionRef.make(false);
+  const enabled = Stream.unwrap(
+    Effect.gen(function* () {
+      const changes = yield* settings.subscribeChanges;
+      const current = yield* settings.getSettings.pipe(
+        Effect.map((value) => value.keepAwakeWhileAgentsWork),
+        Effect.orElseSucceed(() => true),
+      );
+      return Stream.concat(
+        Stream.succeed(current),
+        Stream.map(changes, (value) => value.keepAwakeWhileAgentsWork),
+      );
+    }),
+  );
+
+  const holdSubprocess = Effect.gen(function* () {
+    const child = yield* spawner.spawn(
+      ChildProcess.make(command.command, command.args, {
+        detached: false,
+        shell: false,
+        stdin: command.stdin,
+        stdout: "pipe",
+        stderr: "pipe",
       }),
     );
-
-    const holdSubprocess = Effect.gen(function* () {
-      const child = yield* spawner.spawn(
-        ChildProcess.make(command.command, command.args, {
-          detached: false,
-          shell: false,
-          stdin: command.stdin,
-          stdout: "pipe",
-          stderr: "pipe",
-        }),
-      );
-      const stderr = yield* child.stderr.pipe(
-        Stream.decodeText(),
-        Stream.mkString,
-        Effect.forkScoped,
-      );
-      const held = yield* Ref.make(false);
-      yield* Effect.addFinalizer(() =>
-        Effect.when(Effect.logInfo("keep-awake released sleep inhibitor"), Ref.get(held)),
-      );
-      yield* child.stdout.pipe(
-        Stream.take(1),
-        Stream.runForEach(() =>
-          Ref.set(held, true).pipe(
-            Effect.andThen(
-              Effect.logInfo("keep-awake holding sleep inhibitor", { pid: Number(child.pid) }),
-            ),
+    const stderr = yield* child.stderr.pipe(
+      Stream.decodeText(),
+      Stream.mkString,
+      Effect.forkScoped,
+    );
+    const held = yield* Ref.make(false);
+    yield* Effect.addFinalizer(() =>
+      Effect.when(Effect.logInfo("keep-awake released sleep inhibitor"), Ref.get(held)),
+    );
+    yield* child.stdout.pipe(
+      Stream.take(1),
+      Stream.runForEach(() =>
+        Ref.set(held, true).pipe(
+          Effect.andThen(
+            Effect.logInfo("keep-awake holding sleep inhibitor", { pid: Number(child.pid) }),
           ),
         ),
-        Effect.forkScoped,
-      );
-      const exitCode = yield* child.exitCode;
-      return yield* new KeepAwakeInhibitorExited({
-        exitCode: Number(exitCode),
-        stderr: (yield* Fiber.join(stderr)).trim(),
-      });
-    }).pipe(Effect.scoped);
-    const holdOnce = Effect.gen(function* () {
-      if (platform === "win32") {
-        // Holds until interrupted on success; returns false when FFI is unavailable or rejected.
-        yield* holdWindowsSleepInhibitorNative();
-      }
-      return yield* holdSubprocess;
+      ),
+      Effect.forkScoped,
+    );
+    const exitCode = yield* child.exitCode;
+    return yield* new KeepAwakeInhibitorExited({
+      exitCode: Number(exitCode),
+      stderr: (yield* Fiber.join(stderr)).trim(),
     });
-    const hold = holdOnce.pipe(
-      retryWithBackoff("keep-awake sleep inhibitor stopped"),
-      Effect.ignore,
-    );
+  }).pipe(Effect.scoped);
+  const holdOnce = Effect.gen(function* () {
+    if (platform === "win32") {
+      // Holds until interrupted on success; returns false when FFI is unavailable or rejected.
+      yield* holdWindowsSleepInhibitorNative();
+    }
+    return yield* holdSubprocess;
+  });
+  const hold = holdOnce.pipe(retryWithBackoff("keep-awake sleep inhibitor stopped"), Effect.ignore);
 
-    yield* forkParked(
-      holdWhileWanted(
+  yield* forkParked(
+    holdWhileWanted(
+      Stream.zipLatestWith(
         Stream.zipLatestWith(enabled, active, (on, busy) => on && busy),
-        hold,
-      ).pipe(Effect.catchCause((cause) => Effect.logWarning("keep-awake stopped", { cause }))),
-    );
-  }),
-);
+        SubscriptionRef.changes(suspended),
+        (wanted, isSuspended) => wanted && !isSuspended,
+      ),
+      hold,
+    ).pipe(Effect.catchCause((cause) => Effect.logWarning("keep-awake stopped", { cause }))),
+  );
+
+  return KeepAwake.of({
+    suspend: SubscriptionRef.set(suspended, true),
+    resume: SubscriptionRef.set(suspended, false),
+  });
+});
+
+export const layer = Layer.effect(KeepAwake, make);

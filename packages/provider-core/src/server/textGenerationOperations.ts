@@ -2,19 +2,25 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type { ApprovalAutoDecision, ProviderTextGeneration } from "./textGeneration.ts";
 import {
+  buildApprovalReasonPrompt,
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildPromptSuggestionPrompt,
   buildReviewGuidePrompt,
+  buildThreadSettlementDecisionPrompt,
   buildThreadTitlePrompt,
 } from "./textGenerationPrompts.ts";
 import {
+  sanitizeApprovalReason,
   sanitizeCommitSubject,
   sanitizePrTitle,
   sanitizeThreadTitle,
@@ -118,6 +124,24 @@ export const generatedThreadTitle = (raw: string) => {
     : Effect.succeed(title);
 };
 
+export const generatedApprovalReason = (raw: string) => {
+  const reason = sanitizeApprovalReason(raw);
+  return reason.length === 0 || reason.toLowerCase() === "reason"
+    ? Effect.fail(
+        new TextGenerationError({
+          operation: "generateApprovalReason",
+          detail: "The model returned an empty or placeholder approval reason.",
+        }),
+      )
+    : Effect.succeed(reason);
+};
+
+export const normalizeApprovalAutoDecision = (
+  classifyAuto: boolean | undefined,
+  generated: { readonly reason: string; readonly decision?: unknown },
+): ApprovalAutoDecision | undefined =>
+  classifyAuto ? (generated.decision === "allow" ? "allow" : "ask") : undefined;
+
 export function fromRunner(
   name: string,
   runner: Runner,
@@ -130,6 +154,19 @@ export function fromRunner(
   const run: Runner = options?.timesResponse
     ? runner
     : (request) => runner(request).pipe(timeoutResponse(request));
+
+  const generatePromptSuggestion: ProviderTextGeneration["generatePromptSuggestion"] = Effect.fn(
+    `${name}.generatePromptSuggestion`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "generatePromptSuggestion",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      responseTimeout: input.responseTimeout,
+      ...buildPromptSuggestionPrompt({ conversation: input.conversation }),
+    });
+    return { suggestion: generated.suggestion.trim() };
+  });
 
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     `${name}.generateCommitMessage`,
@@ -195,6 +232,25 @@ export function fromRunner(
     return { branch: formatGeneratedBranchName(generated.branch, input.naming) };
   });
 
+  const generateThreadSettlementDecision: ProviderTextGeneration["generateThreadSettlementDecision"] =
+    Effect.fn(`${name}.generateThreadSettlementDecision`)(function* (input) {
+      const generated = yield* run({
+        operation: "generateThreadSettlementDecision",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        responseTimeout: input.responseTimeout,
+        ...buildThreadSettlementDecisionPrompt({
+          threadTitle: input.threadTitle,
+          pullRequestState: input.pullRequestState,
+          conversation: input.conversation,
+        }),
+      });
+      return {
+        shouldSettle: generated.shouldSettle,
+        reason: generated.reason.trim(),
+      };
+    });
+
   const generateThreadTitle: ProviderTextGeneration["generateThreadTitle"] = Effect.fn(
     `${name}.generateThreadTitle`,
   )(function* (input) {
@@ -216,6 +272,7 @@ export function fromRunner(
     return {
       title: yield* generatedThreadTitle(generated.title),
       ...(generated.needsRefinement ? { needsRefinement: true } : {}),
+      ...("declined" in generated && generated.declined ? { declined: true } : {}),
     };
   });
 
@@ -244,12 +301,32 @@ export function fromRunner(
     });
   });
 
+  const generateApprovalReason: ProviderTextGeneration["generateApprovalReason"] = Effect.fn(
+    `${name}.generateApprovalReason`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "generateApprovalReason",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      responseTimeout: input.responseTimeout,
+      ...buildApprovalReasonPrompt(input),
+    });
+    const decision = normalizeApprovalAutoDecision(input.classifyAuto, generated);
+    return {
+      reason: yield* generatedApprovalReason(generated.reason),
+      ...(decision === undefined ? {} : { decision }),
+    };
+  });
+
   return {
+    generatePromptSuggestion,
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
+    generateThreadSettlementDecision,
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateApprovalReason,
   } satisfies ProviderTextGeneration;
 }

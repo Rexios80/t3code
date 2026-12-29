@@ -1,8 +1,12 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Dialog from "../../components/ui/Dialog";
 import { usePullRequestConnected } from "./usePullRequestConnected";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import type { PullRequestAction, PullRequestDetail } from "@t3tools/contracts";
+import type { PullRequestAction, PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import Animated from "react-native-reanimated";
@@ -19,12 +23,11 @@ import { PullRequestCardRow } from "./PullRequestControls";
 import { PullRequestAgentRow } from "./PullRequestAgentRow";
 import { PullRequestGlyph } from "./pullRequestGlyphs";
 import { composerPullRequests } from "../../state/pull-requests";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
-import {
-  allowedUpdateMethods,
-  PR_ACTION_ICONS,
-  pullRequestActionLabel,
-} from "./pullRequestActions";
+import { allowedPullRequestUpdateMethods } from "@t3tools/client-runtime/pull-request-actions";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { PR_ACTION_ICONS, pullRequestActionLabel } from "./pullRequestActions";
 import {
   checkStatus,
   isFailingCheck,
@@ -231,7 +234,9 @@ export function PullRequestBranchRow(props: RowProps) {
   const agent = usePullRequestAgentActions(props.params, props.pr);
   const gt = useGT();
   const m = useMessages();
-  const methods = action.available("update-branch") ? allowedUpdateMethods(props.pr) : [];
+  const methods = action.available("update-branch")
+    ? allowedPullRequestUpdateMethods(props.pr)
+    : [];
   const canResolve =
     agent.canAsk && props.pr.state === "open" && props.pr.mergeability === "conflicting";
   const summary = action.busy ? gt`Updating…` : pullRequestBranchSummary(props.pr, m);
@@ -370,7 +375,7 @@ export function PullRequestReviewersRow(props: RowProps) {
               <Text className="min-w-0 flex-1 text-sm font-t3-medium" numberOfLines={1}>
                 {review.author?.login ?? gt`Unknown reviewer`}
               </Text>
-              {review.outdated ? (
+              {review.reviewState === "APPROVED" && review.outdated ? (
                 <Text className="shrink-0 text-sm text-foreground-muted">{gt`Outdated`}</Text>
               ) : null}
             </View>
@@ -378,7 +383,9 @@ export function PullRequestReviewersRow(props: RowProps) {
           {props.pr.reviewers
             .filter(
               (reviewer) =>
-                !summary.reviews.some((review) => review.author?.login === reviewer.login),
+                !summary.reviews.some(
+                  (review) => review.author?.login.toLowerCase() === reviewer.login.toLowerCase(),
+                ),
             )
             .map((reviewer) => (
               <View
@@ -408,6 +415,62 @@ export function PullRequestReviewersRow(props: RowProps) {
           )}
         </Animated.View>
       ) : null}
+    </Animated.View>
+  );
+}
+
+export function PullRequestLocalSignOffRow(props: RowProps) {
+  const gt = useGT();
+  const m = useMessages();
+  const target = pullRequestTarget(props.params);
+  const supportsLocalSignOff =
+    useEnvironmentServerConfig(target.environmentId)?.environment.capabilities
+      .pullRequestLocalSignOff === true;
+  const connected = usePullRequestConnected(props.params.environmentId);
+  const canWrite = useAtomValue(
+    composerPullRequests.setLocalSignOff.permissionAtom(target.environmentId),
+  );
+  const setLocalSignOff = useAtomCommand(composerPullRequests.setLocalSignOff, {
+    reportFailure: false,
+  });
+  const [pending, setPending] = useState(false);
+
+  const headSha = props.pr.headSha;
+  const viewer = props.pr.viewer?.toLowerCase();
+  const isAuthor = viewer !== undefined && props.pr.author?.login.toLowerCase() === viewer;
+  if (!supportsLocalSignOff || props.pr.state !== "open" || !isAuthor || headSha === undefined) {
+    return null;
+  }
+
+  const signedOff = props.pr.viewerSignedOff === true;
+  const interactive = connected && canWrite && !pending;
+  const toggle = async () => {
+    if (!interactive) return;
+    setPending(true);
+    const response = await setLocalSignOff({
+      ...target,
+      input: { ...target.input, headSha: signedOff ? null : headSha },
+    });
+    setPending(false);
+    if (AsyncResult.isFailure(response)) {
+      const cause = squashAtomCommandFailure(response);
+      Dialog.alert(
+        signedOff ? gt`Could not clear sign-off` : gt`Could not save sign-off`,
+        cause instanceof Error ? (errorDisplayMessage(cause, m) ?? cause.message) : gt`Try again.`,
+      );
+    }
+  };
+
+  return (
+    <Animated.View layout={PR_ROW_LAYOUT}>
+      <PullRequestCardRow
+        title={signedOff ? gt`Signed off locally` : gt`Sign off locally`}
+        detail={signedOff ? gt`Tap to clear` : gt`Resets on new commits`}
+        icon={signedOff ? "hand.thumbsup.fill" : "hand.thumbsup"}
+        tint={signedOff ? "accent-adaptive-sky-600-400" : undefined}
+        compact
+        onPress={interactive ? () => void toggle() : undefined}
+      />
     </Animated.View>
   );
 }

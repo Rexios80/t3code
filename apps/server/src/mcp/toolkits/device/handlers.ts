@@ -1,3 +1,4 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type DeviceError,
   type DeviceHostId,
@@ -5,17 +6,21 @@ import {
   type DeviceId,
   type DevicePlatform,
   type DeviceServiceState,
+  type DeviceSession,
   type DeviceSummary,
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
+import * as NodeOS from "node:os";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
+import { validateAgentDeviceExecArgs } from "../../../device/agentDeviceExec.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -57,8 +62,8 @@ function agentDeviceQuickStart(
     host?.kind === "simlock"
       ? [
           device.physical
-            ? "This is a real device leased from a Simlock pool (alpha in T3 Code). It is not wiped when the lease ends: Simlock removes apps that were not on it when it was enrolled (on an iPhone, not App Store or TestFlight apps) and leaves all other data, including keychain items, so call device_close with shutdown: true when you are done."
-            : "This device is leased from a Simlock pool (alpha in T3 Code). The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.",
+            ? "This is a real device leased from a Simlock pool. It is not wiped when the lease ends: Simlock removes apps that were not on it when it was enrolled (on an iPhone, not App Store or TestFlight apps) and leaves all other data, including keychain items, so call device_close with shutdown: true when you are done."
+            : "This device is leased from a Simlock pool. The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.",
           host.installDirectory
             ? `agent-device accepts install for this lease only when run from ${host.installDirectory}.`
             : "",
@@ -188,11 +193,13 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
     readonly hosts: ReadonlyArray<DeviceHostSummary>;
     readonly hostStatuses: DeviceServiceState["hostStatuses"];
     readonly devices: ReadonlyArray<DeviceSummary>;
+    readonly sessions: ReadonlyArray<DeviceSession>;
   },
   input: {
     readonly deviceId?: DeviceId | undefined;
     readonly platform?: DevicePlatform | undefined;
     readonly hostId?: DeviceHostId | undefined;
+    readonly threadId?: ThreadId | undefined;
   },
 ): Effect.fn.Return<DeviceSummary, DeviceToolUnavailableError, DeviceService.DeviceService> {
   if (input.deviceId !== undefined) {
@@ -232,13 +239,37 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
             : `No ${input.platform} devices were found on host ${hostId}. Call device_list to see why.`,
     });
   }
+  const ownOpenIds = new Set(
+    state.sessions
+      .filter((session) => session.hostId === hostId && session.threadId === input.threadId)
+      .map((session) => session.deviceId),
+  );
+  const otherOpenIds = new Set(
+    state.sessions
+      .filter((session) => session.hostId === hostId && session.threadId !== input.threadId)
+      .map((session) => session.deviceId),
+  );
+  const choosePreferred = (pool: ReadonlyArray<DeviceSummary>) =>
+    pool.find((device) => device.booted && ownOpenIds.has(device.id)) ??
+    pool.find((device) => device.booted && !otherOpenIds.has(device.id)) ??
+    pool.find((device) => device.booted) ??
+    pool.find((device) => ownOpenIds.has(device.id)) ??
+    pool[0]!;
   const platforms = new Set(candidates.map((device) => device.platform));
   if (input.platform === undefined && platforms.size > 1) {
+    const ownBooted = candidates.filter((device) => device.booted && ownOpenIds.has(device.id));
+    if (new Set(ownBooted.map((device) => device.platform)).size === 1) {
+      return ownBooted[0]!;
+    }
+    const booted = candidates.filter((device) => device.booted);
+    if (new Set(booted.map((device) => device.platform)).size === 1) {
+      return choosePreferred(booted);
+    }
     return yield* new DeviceToolUnavailableError({
       reason: "Both iOS and Android devices are available; pass platform or deviceId.",
     });
   }
-  return candidates.find((device) => device.booted) ?? candidates[0]!;
+  return choosePreferred(candidates);
 });
 
 /**
@@ -287,6 +318,37 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
   return holders;
 });
 
+const resolveOpenSession = Effect.fn("handlers.resolveOpenSession")(function* (input: {
+  readonly threadId: ThreadId;
+  readonly hostId?: string | undefined;
+  readonly deviceId?: DeviceId | undefined;
+}) {
+  const devices = yield* DeviceService.DeviceService;
+  const hostId =
+    input.hostId === undefined
+      ? undefined
+      : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
+  const target =
+    input.deviceId === undefined
+      ? (yield* devices.sessionsForThread(input.threadId)).findLast(
+          (session) => hostId === undefined || session.hostId === hostId,
+        )
+      : Option.getOrUndefined(
+          yield* devices
+            .locateSession({ threadId: input.threadId, deviceId: input.deviceId, hostId })
+            .pipe(mapLocateErrors),
+        );
+  if (!target) {
+    return yield* new DeviceToolUnavailableError({
+      reason:
+        input.deviceId === undefined
+          ? "No device is open in this thread. Call device_open first."
+          : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
+    });
+  }
+  return target;
+});
+
 const toolError = (error: DeviceError | DeviceToolUnavailableError) => error;
 
 const handlers = {
@@ -314,9 +376,10 @@ const handlers = {
           Object.entries(state.hostStatuses).filter(([id]) => !hostId || id === hostId),
         ),
         hosts: hostId ? state.hosts.filter((host) => host.id === hostId) : state.hosts,
-        devices: hostId
+        devices: (hostId
           ? state.devices.filter((device) => device.hostId === hostId)
-          : state.devices,
+          : state.devices
+        ).toSorted((a, b) => Number(b.booted) - Number(a.booted)),
         open,
       };
     }).pipe(Effect.mapError(toolError)),
@@ -325,7 +388,15 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
-      const state = yield* devices.list;
+      const known = yield* devices.state;
+      const knownHostId = yield* resolveHostId(known.hosts, input.hostId).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      // open checks the device itself; list only to find it, as listing waits on every host.
+      const listed = known.devices.some(
+        (device) => device.id === input.deviceId && device.hostId === knownHostId,
+      );
+      const state = listed ? known : yield* devices.list;
       if (state.hostStatus === "disabled") {
         return yield* new DeviceToolUnavailableError({
           reason:
@@ -333,7 +404,11 @@ const handlers = {
         });
       }
       const hostId = yield* resolveHostId(state.hosts, input.hostId);
-      const target = yield* pickDevice(state, { ...input, hostId });
+      const target = yield* pickDevice(state, {
+        ...input,
+        hostId,
+        threadId: scope.thread.threadId,
+      });
       // Resolve consent and agent connectivity before booting or registering a session.
       if (!(yield* devices.agentReadinessIfSupported(target.hostId))) {
         return yield* new DeviceToolUnavailableError({
@@ -400,6 +475,7 @@ const handlers = {
                   : `Threads ${holders.join(", ")} also have this device open and may be driving it. If a command fails with DEVICE_IN_USE, open another device from device_list or wait for those threads.`,
               ]
             : []),
+          'Prefer calling the `device_exec` MCP tool (e.g. `args: ["open", "<bundle-or-package-id>", "--relaunch"]`, `args: ["snapshot", "-i"]`, or `args: ["batch", "--steps", "[...]", "--on-error", "stop"]`) instead of running the CLI in a shell; use `device_detail` and `device_action` for device settings and actions.',
           agentDeviceQuickStart(
             device,
             [],
@@ -418,33 +494,117 @@ const handlers = {
       };
     }).pipe(Effect.mapError(toolError)),
   ),
+  device_exec: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireDeviceAccess;
+      const validation = validateAgentDeviceExecArgs(input.args);
+      if (validation.error !== undefined) {
+        return yield* new DeviceToolUnavailableError({ reason: validation.error });
+      }
+      const fs = yield* FileSystem.FileSystem;
+      const pathService = yield* Path.Path;
+      const workspaceRoot = yield* threadWorkspaceRoot(scope.thread.threadId);
+      const resolvedWorkspace =
+        workspaceRoot === undefined
+          ? undefined
+          : yield* resolveExistingRealPath(fs, pathService, workspaceRoot);
+
+      let cwd = resolvedWorkspace;
+      if (input.cwd !== undefined) {
+        if (resolvedWorkspace === undefined) {
+          return yield* new DeviceToolUnavailableError({
+            reason: "Cannot set `cwd` on `device_exec` when this thread has no workspace.",
+          });
+        }
+        const candidateCwd = pathService.resolve(resolvedWorkspace, input.cwd);
+        const resolvedCwd = yield* fs.realPath(candidateCwd).pipe(Effect.option);
+        if (
+          Option.isNone(resolvedCwd) ||
+          !isPathWithinRoot(pathService, resolvedCwd.value, resolvedWorkspace)
+        ) {
+          return yield* new DeviceToolUnavailableError({
+            reason: `Requested cwd '${input.cwd}' must exist inside this thread's workspace.`,
+          });
+        }
+        cwd = resolvedCwd.value;
+      }
+
+      if (validation.hostPaths.length > 0) {
+        const tempRoots = [NodeOS.tmpdir(), "/tmp"];
+        const allowedRoots: Array<string> = [];
+        if (resolvedWorkspace !== undefined) allowedRoots.push(resolvedWorkspace);
+        for (const root of tempRoots) {
+          const resolved = yield* resolveExistingRealPath(fs, pathService, root);
+          if (!allowedRoots.includes(resolved)) allowedRoots.push(resolved);
+        }
+        const baseForRelative = cwd ?? resolvedWorkspace ?? NodeOS.tmpdir();
+        for (const rawPath of validation.hostPaths) {
+          const resolvedTarget = yield* resolveExistingRealPath(
+            fs,
+            pathService,
+            pathService.resolve(baseForRelative, rawPath),
+          );
+          if (!allowedRoots.some((root) => isPathWithinRoot(pathService, resolvedTarget, root))) {
+            return yield* new DeviceToolUnavailableError({
+              reason: `Host path '${rawPath}' must stay inside this thread's workspace or the system temp directory.`,
+            });
+          }
+        }
+      }
+
+      const devices = yield* DeviceService.DeviceService;
+      const target = yield* resolveOpenSession({
+        threadId: scope.thread.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
+      return yield* devices.agentExec({
+        threadId: scope.thread.threadId,
+        hostId: target.hostId,
+        deviceId: target.deviceId,
+        args: input.args,
+        ...(cwd === undefined ? {} : { cwd }),
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      });
+    }).pipe(Effect.mapError(toolError)),
+  ),
+  device_detail: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireDeviceAccess;
+      const devices = yield* DeviceService.DeviceService;
+      const target = yield* resolveOpenSession({
+        threadId: scope.thread.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
+      return yield* devices.detail({ hostId: target.hostId, deviceId: target.deviceId });
+    }).pipe(Effect.mapError(toolError)),
+  ),
+  device_action: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* requireDeviceAccess;
+      const devices = yield* DeviceService.DeviceService;
+      const target = yield* resolveOpenSession({
+        threadId: scope.thread.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
+      return yield* devices.action({
+        ...input,
+        hostId: target.hostId,
+        deviceId: target.deviceId,
+      });
+    }).pipe(Effect.mapError(toolError)),
+  ),
   device_screenshot: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
-      const threadId = scope.thread.threadId;
-      const hostId =
-        input.hostId === undefined
-          ? undefined
-          : yield* resolveHostId((yield* devices.state).hosts, input.hostId);
-      const target =
-        input.deviceId === undefined
-          ? (yield* devices.sessionsForThread(threadId)).findLast(
-              (session) => hostId === undefined || session.hostId === hostId,
-            )
-          : Option.getOrUndefined(
-              yield* devices
-                .locateSession({ threadId, deviceId: input.deviceId, hostId })
-                .pipe(mapLocateErrors),
-            );
-      if (!target) {
-        return yield* new DeviceToolUnavailableError({
-          reason:
-            input.deviceId === undefined
-              ? "No device is open in this thread. Call device_open first."
-              : `Device ${input.deviceId} is not open in this thread. Call device_open first.`,
-        });
-      }
+      const target = yield* resolveOpenSession({
+        threadId: scope.thread.threadId,
+        hostId: input.hostId,
+        deviceId: input.deviceId,
+      });
       const shot = yield* devices.screenshot(target);
       return {
         device: shot.device,
@@ -482,6 +642,37 @@ const handlers = {
     }).pipe(Effect.mapError(toolError)),
   ),
 } satisfies McpToolAccess.Handlers<typeof DeviceToolkit.tools>;
+
+function isPathWithinRoot(pathService: Path.Path, candidate: string, root: string): boolean {
+  const relative = pathService.relative(root, candidate);
+  return (
+    relative === "" ||
+    (relative !== ".." &&
+      !relative.startsWith(`..${pathService.sep}`) &&
+      !pathService.isAbsolute(relative))
+  );
+}
+
+const resolveExistingRealPath = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  pathService: Path.Path,
+  targetPath: string,
+) {
+  let cursor = pathService.resolve(targetPath);
+  const tail: Array<string> = [];
+  while (true) {
+    const resolved = yield* fs.realPath(cursor).pipe(Effect.option);
+    if (Option.isSome(resolved)) {
+      return tail.length === 0
+        ? resolved.value
+        : pathService.join(resolved.value, ...tail.toReversed());
+    }
+    const parent = pathService.dirname(cursor);
+    if (parent === cursor) return pathService.resolve(targetPath);
+    tail.push(pathService.basename(cursor));
+    cursor = parent;
+  }
+});
 
 function pngDimensions(png: Uint8Array): { width: number; height: number } {
   if (png.length < 24) return { width: 0, height: 0 };

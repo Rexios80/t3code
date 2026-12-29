@@ -1,13 +1,19 @@
-import type { NotificationResponse } from "expo-notifications";
+import * as DateTime from "effect/DateTime";
+import type { Notification, NotificationResponse } from "expo-notifications";
 import * as Notifications from "expo-notifications";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
-import { installAgentNotificationNavigation } from "./notificationNavigation";
+import { dismissAndroidThreadAlert, setAndroidThreadOnScreen } from "./androidNotifications";
+import {
+  installAgentNotificationNavigation,
+  setAgentNotificationPathname,
+} from "./notificationNavigation";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
 import {
   extractAgentNotificationDeepLink,
+  isThreadAlertHandled,
   routeAgentNotificationResponseOnce,
 } from "./notificationPayload";
 
@@ -18,6 +24,8 @@ vi.mock("expo-notifications", () => ({
   addNotificationResponseReceivedListener: vi.fn(() => ({ remove: vi.fn() })),
   getLastNotificationResponseAsync: vi.fn(),
   clearLastNotificationResponseAsync: vi.fn(),
+  getPresentedNotificationsAsync: vi.fn(() => Promise.resolve([])),
+  dismissNotificationAsync: vi.fn(() => Promise.resolve()),
 }));
 vi.mock("../../lib/rootNavigation", () => ({
   whenRootNavigationReady: (callback: () => void) => {
@@ -27,7 +35,10 @@ vi.mock("../../lib/rootNavigation", () => ({
 vi.mock("../../native/androidLaunchIntent", () => ({
   consumeAndroidLaunchIntent: vi.fn(),
 }));
-vi.mock("./androidNotifications", () => ({ setAndroidThreadOnScreen: vi.fn() }));
+vi.mock("./androidNotifications", () => ({
+  setAndroidThreadOnScreen: vi.fn(),
+  dismissAndroidThreadAlert: vi.fn(),
+}));
 
 function responseWithData(data: Record<string, unknown>, identifier = "notification-1") {
   return {
@@ -175,6 +186,37 @@ describe("installAgentNotificationNavigation", () => {
     },
   );
 
+  it("keeps only the open thread's alerts quiet when its id has a colon", async () => {
+    vi.mocked(Notifications.getLastNotificationResponseAsync).mockReset().mockResolvedValue(null);
+    const dispose = installAgentNotificationNavigation(vi.fn());
+    const { handleNotification } = vi
+      .mocked(Notifications.setNotificationHandler)
+      .mock.calls.at(-1)![0]!;
+    const showsBanner = async (threadId: string) => {
+      const deepLink = `/threads/env/${encodeURIComponent(threadId)}`;
+      const { notification } = responseWithData({ deepLink }) as NotificationResponse;
+      return (await handleNotification(notification)).shouldShowBanner;
+    };
+
+    try {
+      setAgentNotificationPathname("/threads/env/mcp:launch:1/files");
+      expect(setAndroidThreadOnScreen).toHaveBeenLastCalledWith("/threads/env/mcp%3Alaunch%3A1");
+      expect(await showsBanner("mcp:launch:1")).toBe(false);
+      expect(await showsBanner("mcp:launch:2")).toBe(true);
+
+      // React Navigation's path while the side inspector is open on a wide layout.
+      setAgentNotificationPathname("/threads/env/mcp:launch:1?inspector=%5Bobject%20Object%5D");
+      expect(await showsBanner("mcp:launch:1")).toBe(false);
+      expect(await showsBanner("mcp:launch:2")).toBe(true);
+
+      setAgentNotificationPathname("/");
+      expect(await showsBanner("mcp:launch:1")).toBe(true);
+    } finally {
+      setAgentNotificationPathname("/");
+      dispose();
+    }
+  });
+
   it("skips consuming the cold-start notification intent if disposed before root navigation is ready", async () => {
     const response = responseWithData({
       deepLink: "/threads/env/disposed",
@@ -216,5 +258,90 @@ describe("installAgentNotificationNavigation", () => {
     expect(readyQueue).toHaveLength(0);
     flushReady();
     expect(consumeLaunchIntent).not.toHaveBeenCalled();
+  });
+});
+
+describe("setAgentNotificationPathname", () => {
+  it("dismisses delivered notifications for the opened thread only", async () => {
+    const matching = responseWithData(
+      { environmentId: "env-1", threadId: "thread-1" },
+      "notif-match",
+    ).notification as Notification;
+    const other = responseWithData({ environmentId: "env-1", threadId: "thread-2" }, "notif-other")
+      .notification as Notification;
+    vi.mocked(Notifications.getPresentedNotificationsAsync).mockResolvedValueOnce([
+      matching,
+      other,
+    ]);
+    const dismiss = vi.mocked(Notifications.dismissNotificationAsync);
+    dismiss.mockClear();
+    vi.mocked(dismissAndroidThreadAlert).mockClear();
+
+    setAgentNotificationPathname("/threads/env-1/thread-1");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(dismissAndroidThreadAlert).toHaveBeenCalledExactlyOnceWith("env-1", "thread-1");
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith("notif-match");
+  });
+});
+
+describe("isThreadAlertHandled", () => {
+  const baseThread = {
+    archivedAt: null,
+    pendingRuntimeRequest: null,
+    pendingBackgroundTasks: [],
+    activityRunStatus: null,
+    status: "completed" as const,
+    settledOverride: null,
+    lastVisitedAt: null,
+    latestRunCompletedAt: DateTime.makeUnsafe(2_000),
+    latestRunBackgroundWake: false,
+    updatedAt: DateTime.makeUnsafe(2_000),
+  };
+
+  it("keeps unread terminal and waiting threads, and dismisses visited, settled, archived, or resumed ones", () => {
+    expect(isThreadAlertHandled({ thread: baseThread, hasPendingSubagentRequest: false })).toBe(
+      false,
+    );
+    expect(
+      isThreadAlertHandled({
+        thread: { ...baseThread, lastVisitedAt: DateTime.makeUnsafe(1_000) },
+        hasPendingSubagentRequest: false,
+      }),
+    ).toBe(false);
+    expect(
+      isThreadAlertHandled({
+        thread: { ...baseThread, lastVisitedAt: DateTime.makeUnsafe(2_000) },
+        hasPendingSubagentRequest: false,
+      }),
+    ).toBe(true);
+    expect(
+      isThreadAlertHandled({
+        thread: { ...baseThread, settledOverride: "settled" },
+        hasPendingSubagentRequest: false,
+      }),
+    ).toBe(true);
+    expect(
+      isThreadAlertHandled({
+        thread: { ...baseThread, status: "running" },
+        hasPendingSubagentRequest: false,
+      }),
+    ).toBe(true);
+    expect(
+      isThreadAlertHandled({
+        thread: { ...baseThread, status: "running" },
+        hasPendingSubagentRequest: true,
+      }),
+    ).toBe(false);
+    expect(
+      isThreadAlertHandled({
+        thread: { ...baseThread, archivedAt: DateTime.makeUnsafe(3_000) },
+        hasPendingSubagentRequest: false,
+      }),
+    ).toBe(true);
+    expect(isThreadAlertHandled({ thread: undefined, hasPendingSubagentRequest: false })).toBe(
+      true,
+    );
   });
 });

@@ -130,12 +130,33 @@ object AgentNotifications {
       data["device_id"] == deviceId &&
       data["user_hash"] == userHash(userId, deviceId)
     val fresh = System.currentTimeMillis() - updatedAt in -MAX_MESSAGE_AGE_MS..MAX_MESSAGE_AGE_MS
-    if (registered && fresh && NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-      channels(context)
-      val scheme = prefs.getString("scheme", "t3code") ?: "t3code"
-      val alerted = showAlert(context, prefs, scheme, data)
-      updateActivity(context, prefs, data, updatedAt, alerted)
+    if (registered && fresh) {
+      data["dismiss_alert_group"]?.takeIf { it.isNotBlank() }?.let { group ->
+        dismissThreadAlert(context, prefs, group, updatedAt)
+      }
+      if (NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+        channels(context)
+        val scheme = prefs.getString("scheme", "t3code") ?: "t3code"
+        val alerted = showAlert(context, prefs, scheme, data)
+        updateActivity(context, prefs, data, updatedAt, alerted)
+      }
     }
+  }
+
+  @Synchronized
+  fun activeAlertGroups(context: Context): List<String> =
+    manager(context).activeNotifications
+      .mapNotNull { notification ->
+        notification.tag
+          ?.takeIf { it.startsWith(ALERT_THREAD_TAG) }
+          ?.removePrefix(ALERT_THREAD_TAG)
+      }
+      .distinct()
+
+  @Synchronized
+  fun dismissThread(context: Context, group: String) {
+    if (group.isBlank()) return
+    cancelThreadAlert(context, group)
   }
 
   // The relay sends this hash instead of the account id, which FCM would see.
@@ -213,18 +234,48 @@ object AgentNotifications {
     val group = data["alert_group"]?.takeIf { it.isNotBlank() }
     val at = data["updated_at"]?.toLongOrNull()
     if (group == null || at == null) return true
-    val times = prefs.getString("threadAlertTimes", null)?.lines().orEmpty()
+    val times = readThreadAlertTimes(prefs)
+    val late = at < (times[group] ?: Long.MIN_VALUE)
+    if (!late) {
+      writeThreadAlertTime(prefs, times, group, at)
+    }
+    return !late
+  }
+
+  private fun dismissThreadAlert(
+    context: Context,
+    prefs: SharedPreferences,
+    group: String,
+    updatedAt: Long
+  ) {
+    val times = readThreadAlertTimes(prefs)
+    if (updatedAt < (times[group] ?: Long.MIN_VALUE)) return
+    writeThreadAlertTime(prefs, times, group, updatedAt)
+    cancelThreadAlert(context, group)
+  }
+
+  private fun readThreadAlertTimes(prefs: SharedPreferences): Map<String, Long> =
+    prefs.getString("threadAlertTimes", null)?.lines().orEmpty()
       .mapNotNull { line ->
         val parts = line.split('\t', limit = 2)
         parts.getOrNull(1)?.let { key -> parts[0].toLongOrNull()?.let { key to it } }
       }
       .toMap()
-    val late = at < (times[group] ?: Long.MIN_VALUE)
-    if (!late) {
-      val kept = (times - group).entries.toList().takeLast(63).map { "${it.value}\t${it.key}" }
-      prefs.edit().putString("threadAlertTimes", (kept + "$at\t$group").joinToString("\n")).apply()
-    }
-    return !late
+
+  private fun writeThreadAlertTime(
+    prefs: SharedPreferences,
+    times: Map<String, Long>,
+    group: String,
+    at: Long
+  ) {
+    val kept = (times - group).entries.toList().takeLast(63).map { "${it.value}\t${it.key}" }
+    prefs.edit().putString("threadAlertTimes", (kept + "$at\t$group").joinToString("\n")).apply()
+  }
+
+  private fun cancelThreadAlert(context: Context, group: String) {
+    val notificationManager = manager(context)
+    notificationManager.cancel("$ALERT_THREAD_TAG$group", 0)
+    notificationManager.cancel("$ALERT_TAG-summary:$group", 0)
   }
 
   private fun postGroupSummary(

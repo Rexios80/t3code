@@ -22,18 +22,23 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import {
+  isAlertablePhase,
   isExpiredAgentActivityState,
   notificationForActivity,
   sanitizeAgentActivityAggregateState,
   sanitizeApnsNotificationPayload,
+  type DismissedThread,
 } from "./agentActivityPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
 import {
   ApnsDeliveryJobLiveActivityAggregateMissing,
+  ApnsDeliveryJobNotificationDismissMissing,
   ApnsDeliveryJobPushNotificationMissing,
   ApnsDeliveryJobQueuePayloadInvalid,
+  type ApnsDeliveryJobPayload,
   type ApnsLiveActivityAlert,
+  type ApnsNotificationDismissPayload,
   type ApnsNotificationPayload,
   SignedApnsDeliveryJob,
   verifySignedApnsDeliveryJob,
@@ -48,6 +53,8 @@ import { withSpanAttributes } from "../observability.ts";
 
 import {
   alertForAttentionTransition,
+  alertForActivityRows,
+  alertForFirstResult,
   alertForNewlyTerminal,
   alertForTerminalAggregate,
   rowPhasesChanged,
@@ -209,6 +216,7 @@ function notificationForState(input: {
 function chooseLiveActivityDelivery(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
+  readonly state?: RelayAgentActivityState | null;
   readonly nowMs: number;
   readonly replay?: boolean;
 }): ChosenLiveActivityDelivery | "suppressed" | null {
@@ -246,6 +254,7 @@ function chooseLiveActivityDelivery(input: {
   }
   const nextAggregate = input.aggregate;
   const previousAggregate = parseAggregate(input.target.last_aggregate_json);
+  const { state } = input;
   return shouldUpdateLiveActivity({
     previousAggregate,
     nextAggregate,
@@ -269,7 +278,16 @@ function chooseLiveActivityDelivery(input: {
               preferences,
               nowMs: input.nowMs,
               includeUnobserved: true,
-            })),
+            }) ??
+            (previousAggregate === null && state
+              ? alertForFirstResult({
+                  nextAggregate,
+                  preferences,
+                  nowMs: input.nowMs,
+                  isPublished: (row) =>
+                    row.environmentId === state.environmentId && row.threadId === state.threadId,
+                })
+              : null)),
       }
     : "suppressed";
 }
@@ -411,13 +429,14 @@ function credentialsForTarget(
 
 function expectedCurrentToken(input: {
   readonly target: LiveActivities.TargetRow;
-  readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
+  readonly kind: ApnsDeliveryJobPayload["kind"];
 }): string | null {
   switch (input.kind) {
     case "live_activity_update":
     case "live_activity_end":
       return input.target.activity_push_token;
     case "push_notification":
+    case "notification_dismiss":
       return input.target.push_token;
   }
 }
@@ -484,6 +503,8 @@ export class ApnsDeliveries extends Context.Service<
       readonly target: LiveActivities.TargetRow;
       readonly aggregate: RelayAgentActivityAggregateState | null;
       readonly state?: RelayAgentActivityState | null;
+      readonly dismissedThread?: DismissedThread | null;
+      readonly notificationsEnabled?: boolean;
       readonly nowMs: number;
       readonly replay?: boolean;
     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
@@ -501,6 +522,12 @@ export class ApnsDeliveries extends Context.Service<
       readonly token: string;
       readonly sourceJobId: string;
       readonly notification: ApnsNotificationPayload;
+    }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
+    readonly sendNotificationDismiss: (input: {
+      readonly target: LiveActivityDeliveryTarget;
+      readonly token: string;
+      readonly sourceJobId: string;
+      readonly dismissal: ApnsNotificationDismissPayload;
     }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
   }
 >()("t3code-relay/agentActivity/ApnsDeliveries") {}
@@ -612,9 +639,37 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const dismissalIsCurrent = Effect.fnUntraced(function* (input: {
+    readonly userId: string;
+    readonly dismissal: ApnsNotificationDismissPayload;
+  }) {
+    return yield* activityRows
+      .getForUserThread({
+        userId: input.userId,
+        environmentId: input.dismissal.environmentId,
+        threadId: input.dismissal.threadId,
+      })
+      .pipe(
+        Effect.map(
+          (current) =>
+            current === null ||
+            !isAlertablePhase(current.phase) ||
+            (input.dismissal.dismissedAt !== undefined &&
+              current.updatedAt <= input.dismissal.dismissedAt),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("agent-activity dismissal recheck failed; skipping queued delivery", {
+            cause,
+            environmentId: input.dismissal.environmentId,
+            threadId: input.dismissal.threadId,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+  });
+
   const currentSignedJobTarget = Effect.fnUntraced(function* (input: {
     readonly target: LiveActivityDeliveryTarget;
-    readonly kind: Exclude<RelayDeliveryKind, "live_activity_start">;
+    readonly kind: ApnsDeliveryJobPayload["kind"];
     readonly token: string;
   }) {
     return yield* liveActivities.listTargets({ userId: input.target.user_id }).pipe(
@@ -660,15 +715,26 @@ const make = Effect.gen(function* () {
         },
         cause,
       );
-    const claim = yield* attempts.claimSourceJob({
-      userId: input.target.user_id,
-      environmentId: null,
-      threadId: null,
-      deviceId: input.target.device_id,
-      kind: input.kind,
-      sourceJobId: input.sourceJobId,
-      token: input.token,
-    });
+    // Repeating an update without an alert silently redraws the same card, so it is not worth
+    // claiming: these are most jobs, and a row for each outgrew what the prune could delete.
+    const needsClaim = input.kind === "live_activity_end" || alert !== null;
+    const claim = needsClaim
+      ? yield* attempts.claimSourceJob({
+          userId: input.target.user_id,
+          environmentId: null,
+          threadId: null,
+          deviceId: input.target.device_id,
+          kind: input.kind,
+          sourceJobId: input.sourceJobId,
+          token: input.token,
+        })
+      : "claimed";
+    const completeJob = (
+      outcome: Omit<Parameters<typeof attempts.completeSourceJob>[0], "sourceJobId">,
+    ) =>
+      needsClaim
+        ? attempts.completeSourceJob({ sourceJobId: input.sourceJobId, ...outcome })
+        : Effect.void;
     if (claim === "completed") {
       return duplicateJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
@@ -681,14 +747,12 @@ const make = Effect.gen(function* () {
       token: input.token,
     });
     if (!currentTarget) {
-      yield* attempts.completeSourceJob({
-        sourceJobId: input.sourceJobId,
-        apnsReason: "Stale APNs delivery job skipped.",
-      });
+      yield* completeJob({ apnsReason: "Stale APNs delivery job skipped." });
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
     deliveryTarget = currentTarget;
     if (alert) {
+      const queuedAlert = alert;
       const preferences = parsePreferences(currentTarget.preferences_json);
       const previousAggregate = parseAggregate(currentTarget.last_aggregate_json);
       alert =
@@ -705,7 +769,21 @@ const make = Effect.gen(function* () {
               preferences,
               nowMs: now.epochMilliseconds,
               includeUnobserved: true,
-            }));
+            }) ??
+            (previousAggregate === null
+              ? alertForFirstResult({
+                  nextAggregate: aggregate,
+                  preferences,
+                  nowMs: now.epochMilliseconds,
+                  // The job names no thread, so its alert text identifies the published row.
+                  isPublished: (row) => {
+                    const rowAlert = alertForActivityRows([row]);
+                    return (
+                      rowAlert?.title === queuedAlert.title && rowAlert.body === queuedAlert.body
+                    );
+                  },
+                })
+              : null));
     }
     if (
       aggregate !== null &&
@@ -714,10 +792,7 @@ const make = Effect.gen(function* () {
         aggregate,
       }))
     ) {
-      yield* attempts.completeSourceJob({
-        sourceJobId: input.sourceJobId,
-        apnsReason: "Stale agent activity state skipped.",
-      });
+      yield* completeJob({ apnsReason: "Stale agent activity state skipped." });
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
     // A contentless end must not retire a card that newer work now owns. An
@@ -728,10 +803,7 @@ const make = Effect.gen(function* () {
       parsePreferences(currentTarget.preferences_json)?.liveActivitiesEnabled !== false &&
       (yield* userHasContentToShow(input.target.user_id))
     ) {
-      yield* attempts.completeSourceJob({
-        sourceJobId: input.sourceJobId,
-        apnsReason: "Stale APNs end job skipped.",
-      });
+      yield* completeJob({ apnsReason: "Stale APNs end job skipped." });
       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
     }
     const { epochSeconds, iso, request } = makeLiveActivityDeliveryRequest(
@@ -768,10 +840,7 @@ const make = Effect.gen(function* () {
         invalidatedAt: iso,
       });
     }
-    yield* attempts.completeSourceJob({
-      sourceJobId: input.sourceJobId,
-      ...deliveryAttemptOutcome(result),
-    });
+    yield* completeJob(deliveryAttemptOutcome(result));
     return {
       deviceId: input.target.device_id,
       kind: input.kind,
@@ -923,6 +992,131 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const sendNotificationDismiss: ApnsDeliveries["Service"]["sendNotificationDismiss"] = Effect.fn(
+    "relay.apns_deliveries.send_notification_dismiss",
+  )(function* (input) {
+    if (!config.apns) {
+      return {
+        deviceId: input.target.device_id,
+        kind: "push_notification",
+        ok: false,
+        apnsStatus: null,
+        apnsReason: "APNs is disabled for this relay.",
+        apnsId: null,
+      };
+    }
+    yield* Effect.annotateCurrentSpan({
+      "relay.mobile.device_id": input.target.device_id,
+      "relay.delivery.kind": "notification_dismiss",
+      "relay.environment_id": input.dismissal.environmentId,
+      "relay.thread_id": input.dismissal.threadId,
+      ...(input.sourceJobId ? { "relay.delivery.job_id": input.sourceJobId } : {}),
+    });
+    const now = yield* DateTime.now;
+    const epochSeconds = Math.floor(now.epochMilliseconds / 1_000);
+    const request = apns.makeNotificationDismissRequest({
+      token: input.token,
+      dismissal: input.dismissal,
+    });
+    const recoverTransportError = (cause: Apns.ApnsError) =>
+      recoverApnsDeliveryTransportError(
+        {
+          deviceId: input.target.device_id,
+          kind: "push_notification",
+          sourceJobId: input.sourceJobId ?? null,
+        },
+        cause,
+      );
+    const claim = yield* attempts.claimSourceJob({
+      userId: input.target.user_id,
+      environmentId: input.dismissal.environmentId,
+      threadId: input.dismissal.threadId,
+      deviceId: input.target.device_id,
+      kind: "notification_dismiss",
+      sourceJobId: input.sourceJobId,
+      token: input.token,
+    });
+    if (claim === "completed") {
+      return duplicateJobResult({
+        deviceId: input.target.device_id,
+        kind: "push_notification",
+      });
+    }
+    if (claim === "in_flight") {
+      return yield* new ApnsDeliveryJobClaimInFlight({ sourceJobId: input.sourceJobId });
+    }
+    const currentTarget = yield* currentSignedJobTarget({
+      target: input.target,
+      kind: "notification_dismiss",
+      token: input.token,
+    });
+    if (!currentTarget) {
+      yield* attempts.completeSourceJob({
+        sourceJobId: input.sourceJobId,
+        apnsReason: "Stale APNs delivery job skipped.",
+      });
+      return staleJobResult({
+        deviceId: input.target.device_id,
+        kind: "push_notification",
+      });
+    }
+    if (parsePreferences(currentTarget.preferences_json)?.notificationsEnabled !== true) {
+      yield* attempts.completeSourceJob({
+        sourceJobId: input.sourceJobId,
+        apnsReason: "Notifications disabled on target device.",
+      });
+      return staleJobResult({ deviceId: input.target.device_id, kind: "push_notification" });
+    }
+    if (
+      !(yield* dismissalIsCurrent({
+        userId: input.target.user_id,
+        dismissal: input.dismissal,
+      }))
+    ) {
+      yield* attempts.completeSourceJob({
+        sourceJobId: input.sourceJobId,
+        apnsReason: "Stale agent activity dismissal skipped.",
+      });
+      return staleJobResult({
+        deviceId: input.target.device_id,
+        kind: "push_notification",
+      });
+    }
+    const result = yield* apns
+      .sendNotificationDismissRequest({
+        credentials: credentialsForTarget(config.apns, currentTarget),
+        request,
+        issuedAtUnixSeconds: epochSeconds,
+      })
+      .pipe(
+        Effect.catchTags({
+          ApnsJwtEncodingError: recoverTransportError,
+          ApnsJwtSigningError: recoverTransportError,
+          ApnsHttpRequestError: recoverTransportError,
+        }),
+      );
+    if (isPermanentApnsTokenFailure(result)) {
+      yield* liveActivities.invalidateDeliveryToken({
+        userId: input.target.user_id,
+        deviceId: input.target.device_id,
+        kind: "push_notification",
+        invalidatedAt: DateTime.formatIso(now),
+      });
+    }
+    yield* attempts.completeSourceJob({
+      sourceJobId: input.sourceJobId,
+      ...deliveryAttemptOutcome(result),
+    });
+    return {
+      deviceId: input.target.device_id,
+      kind: "push_notification" as const,
+      ok: result.ok,
+      apnsStatus: result.status === 0 ? null : result.status,
+      apnsReason: result.reason ?? null,
+      apnsId: result.apnsId,
+    };
+  });
+
   const processSignedJob: ApnsDeliveries["Service"]["processSignedJob"] = Effect.fn(
     "relay.apns_deliveries.process_signed_job",
   )(function* (body) {
@@ -1007,6 +1201,27 @@ const make = Effect.gen(function* () {
             sourceJobId: payload.jobId,
             notification: payload.notification,
           });
+        case "notification_dismiss":
+          if (payload.dismissal == null) {
+            return Effect.fail(
+              new ApnsDeliveryJobNotificationDismissMissing({
+                jobId: payload.jobId,
+                userId: payload.target.userId,
+                deviceId: payload.target.deviceId,
+              }),
+            );
+          }
+          return sendNotificationDismiss({
+            target: {
+              user_id: payload.target.userId,
+              device_id: payload.target.deviceId,
+              bundle_id: payload.target.bundleId ?? null,
+              aps_environment: payload.target.apsEnvironment ?? null,
+            },
+            token: payload.target.token,
+            sourceJobId: payload.jobId,
+            dismissal: payload.dismissal,
+          });
       }
     }).pipe(withSpanAttributes({ "user.id": payload.target.userId }));
   });
@@ -1040,13 +1255,30 @@ const make = Effect.gen(function* () {
   return ApnsDeliveries.of({
     sendLiveActivity,
     sendPushNotification,
+    sendNotificationDismiss,
     processSignedJob,
     processBatch,
     sendForTarget: Effect.fnUntraced(function* (input) {
       if (!config.apns) return null;
       const delivery = chooseDelivery(input);
+      const dismissedThread = input.dismissedThread ?? null;
+      const shouldDismiss =
+        !input.replay &&
+        dismissedThread !== null &&
+        input.notificationsEnabled === true &&
+        input.target.push_token !== null &&
+        parsePreferences(input.target.preferences_json)?.notificationsEnabled === true;
+      const enqueueDismiss = () =>
+        deliveryQueue.enqueueNotificationDismiss({
+          userId: input.target.user_id,
+          deviceId: input.target.device_id,
+          token: input.target.push_token!,
+          bundleId: input.target.bundle_id,
+          apsEnvironment: input.target.aps_environment,
+          dismissal: dismissedThread!,
+        });
       if (!delivery) {
-        return null;
+        return shouldDismiss ? yield* enqueueDismiss() : null;
       }
       if (delivery.kind === "push_notification") {
         const result = yield* deliveryQueue.enqueuePushNotification({
@@ -1081,15 +1313,19 @@ const make = Effect.gen(function* () {
         aggregate: delivery.aggregate,
         alert,
       });
-      if (delivery.kind === "live_activity_end" && notification && input.target.push_token) {
+      const sendsCompanionNotification =
+        delivery.kind === "live_activity_end" && notification && input.target.push_token;
+      if (sendsCompanionNotification) {
         yield* deliveryQueue.enqueuePushNotification({
           userId: input.target.user_id,
           deviceId: input.target.device_id,
-          token: input.target.push_token,
+          token: input.target.push_token!,
           bundleId: input.target.bundle_id,
           apsEnvironment: input.target.aps_environment,
           notification,
         });
+      } else if (shouldDismiss) {
+        yield* enqueueDismiss();
       }
       return result;
     }),

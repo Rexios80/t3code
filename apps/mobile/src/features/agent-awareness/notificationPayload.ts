@@ -1,11 +1,22 @@
-function dataFromNotificationResponse(response: unknown): Record<string, unknown> | null {
-  if (typeof response !== "object" || response === null) {
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
+  monitorHoldsWakeCompletion,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as DateTime from "effect/DateTime";
+
+import { parseActiveThreadPath } from "../keyboard/hardwareKeyboardCommands";
+
+function dataFromNotificationOrResponse(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== "object" || value === null) {
     return null;
   }
-  const notification = (response as { readonly notification?: unknown }).notification;
-  if (typeof notification !== "object" || notification === null) {
-    return null;
-  }
+  const maybeResponse = value as { readonly notification?: unknown; readonly request?: unknown };
+  const notification =
+    typeof maybeResponse.notification === "object" && maybeResponse.notification !== null
+      ? maybeResponse.notification
+      : value;
   const request = (notification as { readonly request?: unknown }).request;
   if (typeof request !== "object" || request === null) {
     return null;
@@ -73,16 +84,49 @@ function normalizeThreadDeepLink(value: string): string | null {
   }
 }
 
+/** Encoded like the links in alerts; navigation paths leave characters such as `:` plain. */
 export function threadDeepLinkOnScreen(pathname: string): string | null {
-  const match = /^\/threads\/([^/]+)\/([^/]+)(?:\/|$)/.exec(pathname);
-  if (!match?.[1] || !match[2]) {
+  const thread = parseActiveThreadPath(pathname);
+  return thread && encodeThreadDeepLink(thread);
+}
+
+export function parseThreadDeepLink(
+  value: string,
+): { readonly environmentId: string; readonly threadId: string } | null {
+  const normalized = normalizeThreadDeepLink(value);
+  if (normalized === null) {
     return null;
   }
-  return `/threads/${match[1]}/${match[2]}`;
+  const parts = normalized.split("/");
+  try {
+    const environmentId = decodeURIComponent(parts[2] ?? "");
+    const threadId = decodeURIComponent(parts[3] ?? "");
+    return environmentId.length > 0 && threadId.length > 0 ? { environmentId, threadId } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractAgentNotificationThreadRef(
+  notificationOrResponse: unknown,
+): { readonly environmentId: string; readonly threadId: string } | null {
+  const data = dataFromNotificationOrResponse(notificationOrResponse);
+  const environmentId = data?.environmentId;
+  const threadId = data?.threadId;
+  if (
+    typeof environmentId === "string" &&
+    environmentId.length > 0 &&
+    typeof threadId === "string" &&
+    threadId.length > 0
+  ) {
+    return { environmentId, threadId };
+  }
+  const deepLink = data?.deepLink;
+  return typeof deepLink === "string" ? parseThreadDeepLink(deepLink) : null;
 }
 
 export function extractAgentNotificationDeepLink(response: unknown): string | null {
-  const data = dataFromNotificationResponse(response);
+  const data = dataFromNotificationOrResponse(response);
   const deepLink = data?.deepLink;
   if (typeof deepLink === "string") {
     const normalizedDeepLink = normalizeThreadDeepLink(deepLink);
@@ -115,4 +159,59 @@ export function routeAgentNotificationResponseOnce(input: {
   if (responseId) {
     input.handledResponseIds.add(responseId);
   }
+}
+
+export function isThreadAlertHandled(input: {
+  readonly thread:
+    | Pick<
+        OrchestrationV2ThreadShell,
+        | "archivedAt"
+        | "pendingRuntimeRequest"
+        | "pendingBackgroundTasks"
+        | "activityRunStatus"
+        | "status"
+        | "settledOverride"
+        | "lastVisitedAt"
+        | "latestRunCompletedAt"
+        | "latestRunBackgroundWake"
+        | "updatedAt"
+      >
+    | undefined;
+  readonly hasPendingSubagentRequest: boolean;
+  readonly deliveredAtMs?: number | null;
+}): boolean {
+  const { thread } = input;
+  if (thread === undefined || thread.archivedAt !== null) {
+    return true;
+  }
+  const hasOwnWait =
+    (thread.pendingRuntimeRequest !== null &&
+      thread.pendingRuntimeRequest.kind !== "auth_refresh") ||
+    backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
+  if (hasOwnWait || input.hasPendingSubagentRequest) {
+    return false;
+  }
+  const runStatus = thread.activityRunStatus ?? thread.status;
+  const isTerminal =
+    (runStatus === "completed" &&
+      !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
+      !monitorHoldsWakeCompletion(thread)) ||
+    runStatus === "failed";
+  if (!isTerminal) {
+    return true;
+  }
+  if (thread.settledOverride === "settled") {
+    return true;
+  }
+  if (thread.lastVisitedAt != null) {
+    const visitedAtMs = DateTime.toEpochMillis(thread.lastVisitedAt);
+    const finishedAtMs = DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt);
+    if (
+      visitedAtMs >= finishedAtMs ||
+      (input.deliveredAtMs != null && visitedAtMs >= input.deliveredAtMs)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

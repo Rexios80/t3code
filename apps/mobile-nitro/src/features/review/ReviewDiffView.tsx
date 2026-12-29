@@ -1,3 +1,4 @@
+import type { DiffLayout } from "@t3tools/contracts/settings";
 import { T3ReviewDiffView } from "app-t3reviewdiff";
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { registerView, type SharedViewProps, viewPropsSetters } from "nitro-ui-renderer";
@@ -13,6 +14,7 @@ import {
   type NativeReviewDiffData,
 } from "./nativeReviewDiffAdapter.ts";
 import { useNativeReviewDiffHighlighting } from "./useNativeReviewDiffHighlighting.ts";
+import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
 interface NativeProps extends SharedViewProps {
@@ -94,6 +96,7 @@ export interface ReviewDiffHandle {
 
 interface ReviewDiffEvents {
   readonly onVisibleFileChange?: (fileId: string | null) => void;
+  readonly onVisibleRowRange?: (firstRowIndex: number, lastRowIndex: number) => void;
   readonly onToggleFile?: (fileId: string) => void;
   readonly onToggleViewedFile?: (fileId: string) => void;
   readonly onPressLine?: (rowId: string, gesture: "tap" | "longPress") => void;
@@ -122,6 +125,7 @@ export function ReviewDiffView(
     /** A source file rather than a diff: no change bar. */
     readonly source?: boolean;
     readonly wordWrap: boolean;
+    readonly diffLayout?: DiffLayout;
     /** Extra clearance below the last row, e.g. for a floating selection bar. */
     readonly extraBottomInset?: number;
     readonly refreshing?: boolean;
@@ -132,7 +136,8 @@ export function ReviewDiffView(
   const typography = useAppearanceTypography();
   const codeMetrics = resolveCodeSurfaceMetrics(typography.appearance.codeFontSize);
   const dark = theme.appearance === "dark";
-  const insets = useSafeArea("bottom", "top");
+  const insets = useSafeArea("top");
+  const bottomInset = useBottomInset();
   const [view, setView] = useState<T3ReviewDiffView | null>(null);
   const events = useRef<ReviewDiffEvents>(props);
   // Native events read the latest handlers.
@@ -154,12 +159,16 @@ export function ReviewDiffView(
     [theme, dark],
   );
   const styleJson = useMemo(() => {
-    const style = createNativeReviewDiffStyle(props.wordWrap, {
-      codeFontSize: typography.appearance.codeFontSize,
-      codeFontFamily: typography.nativeMonoFont,
-      uiFontFamily: typography.nativeUiFonts.regular,
-      uiBoldFontFamily: typography.nativeUiFonts.bold,
-    });
+    const style = createNativeReviewDiffStyle(
+      props.wordWrap,
+      {
+        codeFontSize: typography.appearance.codeFontSize,
+        codeFontFamily: typography.nativeMonoFont,
+        uiFontFamily: typography.nativeUiFonts.regular,
+        uiBoldFontFamily: typography.nativeUiFonts.bold,
+      },
+      props.source === true ? "stacked" : (props.diffLayout ?? "stacked"),
+    );
     // Monospace digits run about 0.62em; widen the gutter so 5+ digit line numbers aren't clipped.
     const digitsWidth = Math.ceil(lineNumberDigits * style.lineNumberFontSize * 0.62);
     return JSON.stringify({
@@ -167,7 +176,7 @@ export function ReviewDiffView(
       gutterWidth: Math.max(style.gutterWidth, digitsWidth + style.codePadding + 2),
       ...(props.source === true ? { changeBarWidth: 0 } : {}),
     });
-  }, [props.wordWrap, props.source, typography, lineNumberDigits]);
+  }, [props.wordWrap, props.diffLayout, props.source, typography, lineNumberDigits]);
   const refreshable = props.onPullToRefresh !== undefined;
   const scheme = dark ? "dark" : "light";
   const collapsedFileIdsKey = props.collapsedFileIds.join("\n");
@@ -203,9 +212,10 @@ export function ReviewDiffView(
     );
     native.setOnPressNotice((_rowId, fileId) => events.current.onPressNotice?.(fileId));
     native.setOnToggleComment((commentId) => events.current.onToggleComment?.(commentId));
-    native.setOnVisibleRowRange((firstRowIndex, lastRowIndex) =>
-      highlightingEvents.current.updateVisibleRange({ firstRowIndex, lastRowIndex }),
-    );
+    native.setOnVisibleRowRange((firstRowIndex, lastRowIndex) => {
+      highlightingEvents.current.updateVisibleRange({ firstRowIndex, lastRowIndex });
+      events.current.onVisibleRowRange?.(firstRowIndex, lastRowIndex);
+    });
     native.setOnDebug((message, error) => console.error(`[review-diff] ${message}`, error));
     return () => {
       setView(null);
@@ -253,7 +263,7 @@ export function ReviewDiffView(
     <NativeReviewDiff
       layout={{ flex: 1 }}
       contentInsetTop={insets.top}
-      contentInsetBottom={insets.bottom + (props.extraBottomInset ?? 0)}
+      contentInsetBottom={bottomInset + (props.extraBottomInset ?? 0)}
       tokensResetKey={tokensResetKey}
       collapsedFileIdsJson={JSON.stringify(props.collapsedFileIds)}
       viewedFileIdsJson={JSON.stringify(props.viewedFileIds)}

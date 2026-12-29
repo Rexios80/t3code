@@ -8,12 +8,12 @@ import {
   hasSavedBearerRoute,
   type EnvironmentConnectionPhase,
 } from "@t3tools/client-runtime/connection";
-import {
-  type EnvironmentId,
-  type EnvironmentMachineKind,
-  type ExecutionEnvironmentDescriptor,
-  resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  EnvironmentMachineKind,
+  ExecutionEnvironmentDescriptor,
+} from "@t3tools/contracts/environment";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { Pressable, type TextLayoutEvent, View } from "react-native";
@@ -31,6 +31,7 @@ import { availableCloudEnvironmentPresentation } from "../cloud/cloudEnvironment
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { ConnectionStatusDot } from "./ConnectionStatusDot";
 import { useConnectionDiagnosis } from "./ConnectionDiagnosisDetails";
+import { EnvironmentBatteryBadge } from "./EnvironmentBatteryStatus";
 import { environmentStatusText } from "./environmentStatusText";
 import { type RelayEnvironmentView, useConnectionController } from "./useConnectionController";
 
@@ -207,6 +208,7 @@ function ConnectedCloudEnvironmentRow(props: {
   }
   return (
     <CloudEnvironmentRowShell
+      environmentId={props.environment.environmentId}
       opensDetails={props.onOpen !== undefined}
       onOpen={props.onOpen}
       onRemove={props.onRemove}
@@ -282,6 +284,7 @@ function CloudEnvironmentRow(props: {
 }
 
 function CloudEnvironmentRowShell(props: {
+  readonly environmentId?: EnvironmentId;
   readonly opensDetails?: boolean;
   readonly onOpen?: (() => void) | undefined;
   readonly onRemove?: (() => void) | undefined;
@@ -394,10 +397,17 @@ function CloudEnvironmentRowShell(props: {
           {...(errorCanExpand
             ? { accessibilityRole: "button" as const, onPress: props.onToggleError }
             : {})}
-          className="min-w-0 flex-row items-start gap-1"
+          className={cn(
+            "min-w-0 flex-row",
+            errorCanExpand ? "items-start gap-1" : "items-center gap-2",
+          )}
         >
           <Text
-            className={cn("min-w-0 flex-1 text-xs", statusClassName)}
+            className={cn(
+              "min-w-0 text-xs",
+              errorCanExpand ? "flex-1" : "flex-shrink",
+              statusClassName,
+            )}
             numberOfLines={isErrorExpanded ? undefined : 1}
           >
             {statusText}
@@ -413,6 +423,12 @@ function CloudEnvironmentRowShell(props: {
               />
             ) : null}
           </Text>
+          {props.environmentId &&
+          props.value &&
+          !props.connectionError &&
+          props.connectionState === "connected" ? (
+            <EnvironmentBatteryBadge environmentId={props.environmentId} />
+          ) : null}
           {errorCanExpand ? (
             <SymbolView
               name="chevron.down"

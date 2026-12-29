@@ -1,18 +1,24 @@
 import {
-  OrchestratorMcpFailure,
+  DeviceDetail,
+  DeviceToolActionInput,
   DeviceToolCloseInput,
   DeviceToolError,
+  DeviceToolExecInput,
+  DeviceToolExecResult,
   DeviceToolListResult,
   DeviceToolOpenInput,
   DeviceToolOpenResult,
   DeviceToolScreenshotResult,
   DeviceToolTargetInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../../../config.ts";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as DeviceService from "../../../device/DeviceService.ts";
@@ -70,9 +76,54 @@ const DeviceOpenTool = Tool.make("device_open", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const DeviceExecTool = Tool.make("device_exec", {
+  description:
+    'Run an `agent-device` command against an open device in this thread without shelling out. Bound target and session flags are added automatically. Prefer `batch` (e.g. `["batch", "--steps", "[...]", "--on-error", "stop"]`) and `fill` for multi-step UI flows.',
+  parameters: DeviceToolExecInput,
+  success: DeviceToolExecResult,
+  failure: DeviceToolFailure,
+  dependencies: [...dependencies, FileSystem.FileSystem, Path.Path, ProjectService.ProjectService],
+})
+  .annotate(Tool.Title, "Run device command")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DeviceDetailTool = Tool.make("device_detail", {
+  description:
+    "Read the open device's foreground app and current settings (appearance, textSize, accessibility toggles, colorFilter, liquidGlass, network, location).",
+  parameters: DeviceToolTargetInput,
+  success: DeviceDetail,
+  failure: DeviceToolFailure,
+  dependencies,
+})
+  .annotate(Tool.Title, "Inspect device details")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DeviceActionTool = Tool.make("device_action", {
+  description:
+    "Perform a typed action on an open device (appearance, textSize, toggles like voiceOver/reduceMotion/networkEnabled, liquidGlass, colorFilter, orientation, location, app permissions, openUrl, launchApp, terminateApp, shake, sendPush) without needing an `agent-device` session.",
+  parameters: DeviceToolActionInput,
+  success: DeviceDetail,
+  failure: DeviceToolFailure,
+  dependencies,
+})
+  .annotate(Tool.Title, "Perform device action")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const DeviceScreenshotTool = Tool.make("device_screenshot", {
   description:
-    "Get a PNG of an open device's screen. For taps and text, use the `agent-device` CLI.",
+    "Get a PNG of an open device's screen. For taps, typing, snapshots, and recordings, use `device_exec`.",
   parameters: DeviceToolTargetInput,
   success: DeviceToolScreenshotResult,
   failure: DeviceToolFailure,
@@ -100,13 +151,23 @@ const DeviceCloseTool = Tool.make("device_close", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const DeviceStandardToolkit = Toolkit.make(DeviceListTool, DeviceOpenTool, DeviceCloseTool);
+export const DeviceStandardToolkit = Toolkit.make(
+  DeviceListTool,
+  DeviceOpenTool,
+  DeviceExecTool,
+  DeviceDetailTool,
+  DeviceActionTool,
+  DeviceCloseTool,
+);
 
 export const DeviceScreenshotToolkit = Toolkit.make(DeviceScreenshotTool);
 
 export const DeviceToolkit = Toolkit.make(
   DeviceListTool,
   DeviceOpenTool,
+  DeviceExecTool,
+  DeviceDetailTool,
+  DeviceActionTool,
   DeviceScreenshotTool,
   DeviceCloseTool,
 );

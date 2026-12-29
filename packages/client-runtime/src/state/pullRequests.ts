@@ -1,11 +1,11 @@
 import { msg } from "gt-i18n";
 import { MarkedText, translatableMessage } from "../errors/translatable.ts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import {
-  WS_METHODS,
   PullRequestActivity,
   PullRequestDetail as PullRequestDetailSchema,
   PullRequestPreview,
-  PullRequestReviewGuideResult,
   PullRequestStack,
   PullRequestListResult,
   PullRequestChecks,
@@ -13,14 +13,15 @@ import {
   PullRequestChangeBreakdown,
   PullRequestFilesViewedResult,
   PullRequestLinkedThreadsResult,
-  type EnvironmentId,
-  type ProjectId,
+  PullRequestOperationError,
+  PullRequestSummary,
   type PullRequestActor,
   type PullRequestActionInput,
   type PullRequestListInput,
   type PullRequestListStatsInput,
   type PullRequestListStatsResult,
   type PullRequestUpdateInput,
+  type PullRequestSetLocalSignOffInput,
   type PullRequestDetail,
   type PullRequestDiffInput,
   type PullRequestListEntry,
@@ -33,11 +34,10 @@ import {
   type PullRequestRefreshScope,
   type PullRequestState,
   type PullRequestSubscribeRefreshesInput,
-  PullRequestOperationError,
-  PullRequestSummary,
-  type ThreadPullRequestLink,
-  type VcsStatusResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import { PullRequestReviewGuideResult } from "@t3tools/contracts/pullRequestReviewGuide";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
@@ -46,7 +46,9 @@ import { persistPullRequestStats } from "./pullRequestStatsPersistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   type AtomCommand,
@@ -57,6 +59,7 @@ import {
   createEnvironmentQueryAtomFamily,
   queryPersistenceKey,
   type QueryAnswerHandler,
+  revalidateOnMount,
 } from "./runtime.ts";
 import { createPullRequestRouter } from "./pullRequestRouting.ts";
 import { resendAfterSocketLoss } from "../operations/commands.ts";
@@ -65,6 +68,7 @@ import * as PullRequestRefreshes from "./pullRequestRefreshes.ts";
 import type { PullRequestRefreshLog } from "./pullRequestRefreshes.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { canPerformPullRequestAction } from "../pullRequestActions.ts";
 import { isStalePullRequestReply } from "../pullRequestReply.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import { reuseUnchanged } from "./serverConfigProjection.ts";
@@ -179,7 +183,7 @@ const detailObservers = new WeakMap<
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
     reference: PullRequestRef,
-    detail: PullRequestSummary,
+    detail: PullRequestDetail,
   ) => void
 >();
 
@@ -195,9 +199,10 @@ export interface PullRequestPendingEdit {
     readonly applied: boolean;
     readonly labels: ReadonlyArray<PullRequestLabel>;
   };
+  readonly viewerSignedOff?: boolean;
 }
 
-type EditedField = "state" | "isDraft" | "autoMergeEnabled" | "title" | "body";
+type EditedField = "state" | "isDraft" | "autoMergeEnabled" | "title" | "body" | "viewerSignedOff";
 
 interface EditableReader {
   readonly environmentId: EnvironmentId;
@@ -265,13 +270,21 @@ function withEdit<T extends object>(
   fields: ReadonlyArray<EditedField>,
 ): T {
   const held = value as Record<string, unknown>;
-  const changed = fields.filter(
-    (field) => edit[field] !== undefined && held[field] !== edit[field],
-  );
+  const changed = fields.filter((field) => {
+    if (edit[field] === undefined) return false;
+    if (field === "viewerSignedOff") {
+      return (held[field] === true) !== (edit[field] === true);
+    }
+    return held[field] !== edit[field];
+  });
   let next =
     changed.length === 0
       ? held
       : { ...held, ...Object.fromEntries(changed.map((field) => [field, edit[field]])) };
+  if (changed.includes("viewerSignedOff") && edit.viewerSignedOff === false) {
+    const { viewerSignedOff: _cleared, ...withoutSignOff } = next;
+    next = withoutSignOff;
+  }
   if (
     edit.autoMergeEnabled === false &&
     (next.autoMergeMethod !== undefined || next.mergeQueue !== undefined)
@@ -402,6 +415,36 @@ function settleEdit(
   }
 }
 
+export type PullRequestArtifactSelection = {
+  readonly revision: string;
+  readonly page: number;
+  readonly expanded: number | null;
+};
+
+export function pullRequestArtifactPage(
+  target: { readonly environmentId: EnvironmentId; readonly input: PullRequestRef },
+  pr: PullRequestDetail | null,
+  selection: PullRequestArtifactSelection | null,
+) {
+  if (!pr?.capabilities.artifacts) return null;
+  const url = sourceControlClients.get(pr.provider).changeRequestArtifactsUrl?.(pr.url);
+  if (!url) return null;
+  const revision = `${url}:${pr.headSha}`;
+  const current = selection?.revision === revision ? selection : null;
+  return {
+    url,
+    provider: pr.provider,
+    revision,
+    expanded: current?.expanded ?? null,
+    target: {
+      environmentId: target.environmentId,
+      input: { ...target.input, headSha: pr.headSha, page: current?.page ?? 1 },
+    },
+  };
+}
+
+export type PullRequestArtifactPage = NonNullable<ReturnType<typeof pullRequestArtifactPage>>;
+
 function pullRequestReference(input: PullRequestRef): PullRequestRef {
   const { projectId, host, repository, number, expectedAccountId } = input;
   return {
@@ -444,6 +487,13 @@ function updateEdit(input: PullRequestUpdateInput): PullRequestPendingEdit | nul
   };
 }
 
+function localSignOffEdit(input: PullRequestSetLocalSignOffInput): PullRequestPendingEdit {
+  return {
+    reference: pullRequestReference(input),
+    viewerSignedOff: input.headSha !== null,
+  };
+}
+
 function samePullRequest(reader: PullRequestRef, acted: PullRequestRef) {
   return (
     reader.projectId === acted.projectId &&
@@ -481,7 +531,7 @@ export function newestPullRequestSummary(
 
 export type ObservedPullRequestStatus = Pick<
   PullRequestSummary,
-  "state" | "isDraft" | "title" | "updatedAt"
+  "state" | "isDraft" | "title" | "updatedAt" | "viewerSignedOff"
 >;
 
 /**
@@ -504,21 +554,25 @@ export function reconcileThreadPullRequestSnapshots(
     };
     if (comparePullRequestSummaries(saved, answer) < 0) return link;
     const isDraft = answer.isDraft ?? snapshot.isDraft;
+    const viewerSignedOff = answer.state === "open" && answer.viewerSignedOff === true;
     if (
       answer.state === snapshot.state &&
       isDraft === snapshot.isDraft &&
-      answer.title === snapshot.title
+      answer.title === snapshot.title &&
+      viewerSignedOff === (snapshot.viewerSignedOff === true)
     )
       return link;
     changed = true;
+    const { viewerSignedOff: _cleared, ...restSnapshot } = snapshot;
     return {
       ...link,
       snapshot: {
-        ...snapshot,
+        ...restSnapshot,
         state: answer.state,
         isDraft,
         title: answer.title,
         updatedAt: answer.updatedAt,
+        ...(viewerSignedOff ? { viewerSignedOff: true } : {}),
       },
     };
   });
@@ -534,7 +588,13 @@ export function applyPullRequestSummaryEdits(
   return edits.reduce(
     (current, edit) =>
       samePullRequest(reference, edit.reference)
-        ? withEdit(current, edit, ["state", "isDraft", "autoMergeEnabled", "title"])
+        ? withEdit(current, edit, [
+            "state",
+            "isDraft",
+            "autoMergeEnabled",
+            "title",
+            "viewerSignedOff",
+          ])
         : current,
     summary,
   );
@@ -664,6 +724,25 @@ export function withObservedPullRequestMergeability<Entry extends PullRequestLis
   return changed ? next : entries;
 }
 
+function withObservedPullRequestSignOff<Entry extends PullRequestListEntry>(
+  entries: ReadonlyArray<Entry>,
+  reference: PullRequestRef,
+  observed: PullRequestDetail,
+): ReadonlyArray<Entry> {
+  let changed = false;
+  const signedOff = observed.state === "open" && observed.viewerSignedOff === true;
+  const next = entries.map((entry) => {
+    if (!samePullRequest(entry, reference) || comparePullRequestSummaries(entry, observed) < 0)
+      return entry;
+    if ((entry.viewerSignedOff === true) === signedOff) return entry;
+    changed = true;
+    if (signedOff) return { ...entry, viewerSignedOff: true };
+    const { viewerSignedOff: _cleared, ...rest } = entry;
+    return rest as Entry;
+  });
+  return changed ? next : entries;
+}
+
 function editPullRequestListEntries<Entry extends PullRequestListEntry>(
   input: PullRequestListInput,
   entries: ReadonlyArray<Entry>,
@@ -675,7 +754,10 @@ function editPullRequestListEntries<Entry extends PullRequestListEntry>(
     const next = edits.reduce(
       (current, edit) =>
         samePullRequest(entry, edit.reference)
-          ? withLabelEdit(withEdit(current, edit, ["state", "isDraft", "title"]), edit)
+          ? withLabelEdit(
+              withEdit(current, edit, ["state", "isDraft", "title", "viewerSignedOff"]),
+              edit,
+            )
           : current,
       entry,
     );
@@ -751,7 +833,7 @@ function actionPatchedQuery<Input, A, E>(
       pending: ReadonlyArray<PullRequestPendingEdit>,
     ) => A | "refresh";
     /** Applies a server detail answer of a pull request this reader concerns. */
-    readonly observeDetail?: (value: A, reference: PullRequestRef, detail: PullRequestSummary) => A;
+    readonly observeDetail?: (value: A, reference: PullRequestRef, detail: PullRequestDetail) => A;
     /** Fields the reply lacks also changed, so the patched value shows while a read fetches them. */
     readonly rereads?: (value: A, reply: PullRequestSummary) => boolean;
     /** Re-read when the host's reply did not carry the pull request. */
@@ -1416,7 +1498,13 @@ export function createLinkedPullRequestSummaryAtomFamily<R, E>(
       edit: (_input, value, edits) =>
         edits.reduce(
           (current, edit) =>
-            withEdit(current, edit, ["state", "isDraft", "autoMergeEnabled", "title"]),
+            withEdit(current, edit, [
+              "state",
+              "isDraft",
+              "autoMergeEnabled",
+              "title",
+              "viewerSignedOff",
+            ]),
           value,
         ),
     },
@@ -1449,7 +1537,7 @@ export function createPullRequestStackAtomFamily<R, E>(
     readonly environmentId: EnvironmentId;
     readonly input: PullRequestRef;
   }) => JSON.stringify([target.environmentId, target.input]);
-  const stack = createEnvironmentRpcQueryAtomFamily(runtime, {
+  const rawStack = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:pull-requests:stack",
     // A saved answer paints at once; `answered` stays false until the host answers.
     persistence: persistQuery(Schema.NullOr(PullRequestStack)),
@@ -1461,6 +1549,37 @@ export function createPullRequestStackAtomFamily<R, E>(
     onAnswer: (target, _value, registry) =>
       Effect.sync(() => registry.set(hostAnswers(answeredKey(target)), true)),
   });
+  const writableStack = Atom.family((atom: ReturnType<typeof rawStack>) =>
+    writableQuery(atom, LINKED_PULL_REQUEST_IDLE_TTL_MS),
+  );
+  const stack = (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: PullRequestRef;
+  }) =>
+    editedQuery(
+      writableStack(rawStack(target)),
+      {
+        environmentId: target.environmentId,
+        concerns: (reference) => samePullRequestRepository(target.input, reference),
+        edit: (value, edits) => {
+          if (value === null) return null;
+          let changed = false;
+          const layers = value.layers.map((layer) => {
+            const matching = edits.filter((edit) => edit.reference.number === layer.number);
+            if (matching.length === 0) return layer;
+            const next = matching.reduce(
+              (current, edit) =>
+                withEdit(current, edit, ["state", "isDraft", "title", "viewerSignedOff"]),
+              layer,
+            );
+            if (next !== layer) changed = true;
+            return next;
+          });
+          return changed ? { ...value, layers } : value;
+        },
+      },
+      LINKED_PULL_REQUEST_IDLE_TTL_MS,
+    );
   /** Whether this session has the host's own answer, which is what merging one layer alone needs. */
   const answered = (target: {
     readonly environmentId: EnvironmentId;
@@ -1536,7 +1655,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     mode: "serial",
     key: ({ environmentId }: { readonly environmentId: string }) => environmentId,
   } as const;
-  const activity = writableQueryFamily(
+  const heldActivity = writableQueryFamily(
     createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:pull-requests:activity",
       persistence: persistQuery(PullRequestActivity),
@@ -1546,6 +1665,16 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       refreshTrigger: refRefreshTrigger,
     }),
   );
+  // The held reader keeps the query built for its idle TTL, so the query's own check on mount
+  // does not run when a view returns. Nothing polls activity: without this layer a returning
+  // view shows the comments it left with until a refresh event arrives.
+  const activityReaders = Atom.family(
+    (held: ReturnType<typeof heldActivity>) =>
+      // `Atom.transform` forwards writes to a writable source; the layer's signature drops that.
+      held.pipe(revalidateOnMount(PULL_REQUEST_ACTIVITY_STALE_TIME_MS)) as typeof held,
+  );
+  const activity = (target: Parameters<typeof heldActivity>[0]) =>
+    activityReaders(heldActivity(target));
   const detailAnswerAtoms = Atom.family((_key: string) =>
     Atom.make<{ readonly value: PullRequestDetail; readonly version: number } | null>(null).pipe(
       Atom.setIdleTTL(5 * 60_000),
@@ -1623,7 +1752,14 @@ export function createPullRequestEnvironmentAtoms<R, E>(
           edits.reduce(
             (current, edit) =>
               withLabelEdit(
-                withEdit(current, edit, ["state", "isDraft", "autoMergeEnabled", "title", "body"]),
+                withEdit(current, edit, [
+                  "state",
+                  "isDraft",
+                  "autoMergeEnabled",
+                  "title",
+                  "body",
+                  "viewerSignedOff",
+                ]),
                 edit,
               ),
             value,
@@ -1692,7 +1828,8 @@ export function createPullRequestEnvironmentAtoms<R, E>(
                   },
           edit: (_input, value, edits) =>
             edits.reduce(
-              (current, edit) => withEdit(current, edit, ["state", "isDraft", "title"]),
+              (current, edit) =>
+                withEdit(current, edit, ["state", "isDraft", "title", "viewerSignedOff"]),
               value,
             ),
         },
@@ -1790,12 +1927,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       const { projectId, host, repository, number } = actionInput;
       const reference = { projectId, host, repository, number, allowStale: false };
       const detail = yield* routedRequest(WS_METHODS.pullRequestsDetail, reference);
-      if (
-        detail.state !== "open" ||
-        detail.isDraft ||
-        !detail.capabilities.actions.includes("merge") ||
-        !detail.viewerPermissions.actions.includes("merge")
-      ) {
+      if (!canPerformPullRequestAction(detail, "merge")) {
         return yield* new PullRequestOperationError({
           operation: "runAction",
           detail: "This pull request cannot be merged.",
@@ -1948,7 +2080,8 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         refreshedByServer: (input) => input.cursors === undefined,
         patch: patchListWithReply,
         observeDetail: (value, reference, detail) => {
-          const entries = withObservedPullRequestMergeability(value.entries, reference, detail);
+          let entries = withObservedPullRequestMergeability(value.entries, reference, detail);
+          entries = withObservedPullRequestSignOff(entries, reference, detail);
           return entries === value.entries ? value : { ...value, entries };
         },
         edit: (input, value, edits, pending) => {
@@ -1981,6 +2114,12 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     previewCard,
     checks,
     activity,
+    artifacts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:pull-requests:artifacts",
+      tag: WS_METHODS.pullRequestsArtifacts,
+      execute: (input) => routedRequest(WS_METHODS.pullRequestsArtifacts, input),
+      staleTimeMs: 60_000,
+    }),
     threadComments: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:thread-comments",
       tag: WS_METHODS.pullRequestsThreadComments,
@@ -2009,7 +2148,10 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       tag: WS_METHODS.pullRequestsDiffFileContents,
       // A read is safe to resend, and the viewer keeps a failed load, so a line link would stop.
       execute: (input) =>
-        resendAfterSocketLoss(routedRequest(WS_METHODS.pullRequestsDiffFileContents, input)),
+        resendAfterSocketLoss(
+          routedRequest(WS_METHODS.pullRequestsDiffFileContents, input),
+          "read",
+        ),
       scheduler: commandScheduler,
       concurrency: {
         mode: "singleFlight",
@@ -2027,14 +2169,18 @@ export function createPullRequestEnvironmentAtoms<R, E>(
           ]),
       },
     }),
-    filesViewed: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:pull-requests:files-viewed",
-      ...(onAnswer.filesViewed === undefined ? {} : { onAnswer: onAnswer.filesViewed }),
-      persistence: persistQuery(PullRequestFilesViewedResult),
-      tag: WS_METHODS.pullRequestsFilesViewed,
-      execute: (input) => routedRequest(WS_METHODS.pullRequestsFilesViewed, input),
-      staleTimeMs: 15_000,
-    }),
+    // Normalized like `detail`, whose answer handlers refresh this query when the head moves:
+    // queries are keyed by the serialized input, so another field order is another query.
+    filesViewed: normalizePullRequestQuery(
+      createEnvironmentRpcQueryAtomFamily(runtime, {
+        label: "environment-data:pull-requests:files-viewed",
+        ...(onAnswer.filesViewed === undefined ? {} : { onAnswer: onAnswer.filesViewed }),
+        persistence: persistQuery(PullRequestFilesViewedResult),
+        tag: WS_METHODS.pullRequestsFilesViewed,
+        execute: (input) => routedRequest(WS_METHODS.pullRequestsFilesViewed, input),
+        staleTimeMs: 15_000,
+      }),
+    ),
     changeBreakdown: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:pull-requests:change-breakdown",
       persistence: persistQuery(PullRequestChangeBreakdown),
@@ -2058,6 +2204,18 @@ export function createPullRequestEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.projectId, input.repository, input.number]),
       },
     }),
+    setLocalSignOff: showWhileInFlight(
+      createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:pull-requests:set-local-sign-off",
+        tag: WS_METHODS.pullRequestsSetLocalSignOff,
+        execute: (input) => routedRequest(WS_METHODS.pullRequestsSetLocalSignOff, input),
+        onSuccess: (target, registry) =>
+          acceptEdit(registry, target.environmentId, localSignOffEdit(target.input)),
+        scheduler: commandScheduler,
+        concurrency: serialPerEnvironment,
+      }),
+      (_registry, { input }) => localSignOffEdit(input),
+    ),
     runAction: showWhileInFlight(
       createEnvironmentRpcCommand(runtime, {
         tag: WS_METHODS.pullRequestsRunAction,

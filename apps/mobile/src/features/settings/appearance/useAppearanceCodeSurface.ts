@@ -33,12 +33,24 @@ export function useAppearanceCodeSurface(): {
   );
   const nativeReviewDiffStyle = useMemo(
     () =>
-      createNativeReviewDiffStyle(codeSurface, appearance.codeWordBreak, {
-        code: monoFontFamily,
-        ui: uiFontFamily,
-        uiBold: uiBoldFontFamily,
-      }),
-    [appearance.codeWordBreak, codeSurface, monoFontFamily, uiBoldFontFamily, uiFontFamily],
+      createNativeReviewDiffStyle(
+        codeSurface,
+        appearance.codeWordBreak,
+        {
+          code: monoFontFamily,
+          ui: uiFontFamily,
+          uiBold: uiBoldFontFamily,
+        },
+        appearance.diffLayout,
+      ),
+    [
+      appearance.codeWordBreak,
+      appearance.diffLayout,
+      codeSurface,
+      monoFontFamily,
+      uiBoldFontFamily,
+      uiFontFamily,
+    ],
   );
 
   return {

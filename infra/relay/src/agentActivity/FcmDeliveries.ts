@@ -24,7 +24,12 @@ import * as FcmDeliveryQueueSender from "./FcmDeliveryQueueSender.ts";
 import * as FcmClient from "./FcmClient.ts";
 import { androidActivityData, androidRecipientData, fitFcmData } from "./fcmPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
-import { isExpiredAgentActivityState, notificationForActivity } from "./agentActivityPayloads.ts";
+import {
+  isAlertablePhase,
+  isExpiredAgentActivityState,
+  notificationForActivity,
+  type DismissedThread,
+} from "./agentActivityPayloads.ts";
 import {
   alertForActivityRows,
   attentionTransitionRows,
@@ -37,6 +42,13 @@ export const FcmDeliveryJob = Schema.Struct({
   deviceId: Schema.String,
   token: Schema.String,
   state: Schema.NullOr(RelayAgentActivityState),
+  dismissedThread: Schema.optional(
+    Schema.Struct({
+      environmentId: Schema.String,
+      threadId: Schema.String,
+      dismissedAt: Schema.optional(Schema.String),
+    }),
+  ),
   queuedAt: Schema.Number,
   replay: Schema.optional(Schema.Boolean),
 });
@@ -55,6 +67,10 @@ export class FcmDeliveryError extends Schema.TaggedError<FcmDeliveryError>()("Fc
   override get message() {
     return `Failed to ${this.operation} Android notification delivery.`;
   }
+}
+
+function androidAlertGroup(environmentId: string, threadId: string): string {
+  return JSON.stringify([environmentId, threadId]);
 }
 
 export function androidAlertForState(
@@ -136,6 +152,7 @@ export class FcmDeliveries extends Context.Service<
     readonly enqueue: (input: {
       readonly target: LiveActivities.TargetRow;
       readonly state: RelayAgentActivityState | null;
+      readonly dismissedThread?: DismissedThread | null;
       readonly replay?: boolean;
     }) => Effect.Effect<RelayDeliveryResult | null, FcmDeliveryError>;
     readonly process: (
@@ -148,8 +165,7 @@ export class FcmDeliveries extends Context.Service<
       | LiveActivities.LiveActivityTargetListPersistenceError
       | LiveActivities.LiveActivityDeliveryMarkPersistenceError
       | AgentActivityRows.AgentActivityRowListPersistenceError
-      | EnvironmentLinks.EnvironmentLinkLookupPersistenceError
-      | EnvironmentLinks.EnvironmentLinkUserListPersistenceError
+      | EnvironmentLinks.EnvironmentLinkListPersistenceError
     >;
   }
 >()("t3code-relay/agentActivity/FcmDeliveries") {}
@@ -161,7 +177,7 @@ const make = Effect.gen(function* () {
   const client = yield* FcmClient.FcmClient;
   const devices = yield* LiveActivities.LiveActivities;
   const rows = yield* AgentActivityRows.AgentActivityRows;
-  const links = yield* EnvironmentLinks.EnvironmentLinks;
+  const environmentLinks = yield* EnvironmentLinks.EnvironmentLinks;
   const db = yield* RelayDb.RelayDb;
 
   return FcmDeliveries.of({
@@ -186,6 +202,7 @@ const make = Effect.gen(function* () {
           deviceId: input.target.device_id,
           token: input.target.push_token,
           state: input.state,
+          ...(input.dismissedThread ? { dismissedThread: input.dismissedThread } : {}),
           ...(input.replay ? { replay: true } : {}),
           queuedAt: now.epochMilliseconds,
         })
@@ -234,65 +251,46 @@ const make = Effect.gen(function* () {
       // Deletions update the card but must not consume another thread's pending completion alert.
       let acknowledgeAggregate = job.state !== null || job.replay === true || aggregate === null;
       if (job.state && preferences.value.notificationsEnabled) {
-        const state = yield* rows.getForUserThread({
-          userId: job.userId,
-          environmentId: job.state.environmentId,
-          threadId: job.state.threadId,
-        });
+        const { environmentId, threadId } = job.state;
+        // Read after the list above, so a relink, removal or newer state since then stops the alert.
+        const state = yield* rows.getForUserThread({ userId: job.userId, environmentId, threadId });
         if (
           !previousAggregate &&
           (!state || state.phase !== job.state.phase || state.updatedAt !== job.state.updatedAt)
         )
           return;
-        const link = yield* links.getForUser({
+        const links = yield* environmentLinks.listDeliveryPreferences({
           userId: job.userId,
-          environmentId: job.state.environmentId,
+          environmentIds: [
+            ...new Set([
+              environmentId,
+              ...(aggregate?.activities.map((row) => row.environmentId) ?? []),
+            ]),
+          ],
         });
-        const deliveryUsers = link
-          ? yield* links.listDeliveryUsersForEnvironment({
-              environmentId: job.state.environmentId,
-              environmentPublicKey: link.environmentPublicKey,
-            })
-          : [];
-        const deliveryUser = deliveryUsers.find((user) => user.userId === job.userId);
+        const link = links.get(environmentId);
         // Notification-only jobs must not acknowledge another environment's pending card transitions.
         acknowledgeAggregate =
-          deliveryUser?.liveActivitiesEnabled === true || !preferences.value.liveActivitiesEnabled;
+          link?.liveActivitiesEnabled === true || !preferences.value.liveActivitiesEnabled;
         if (
-          deliveryUser?.liveActivitiesEnabled &&
+          link?.liveActivitiesEnabled &&
           preferences.value.liveActivitiesEnabled &&
           previousAggregate &&
           aggregate
         ) {
-          const environmentIds = [...new Set(aggregate.activities.map((row) => row.environmentId))];
-          const allowedEnvironments = new Set<string>();
-          for (const environmentId of environmentIds) {
-            const environmentLink = yield* links.getForUser({
-              userId: job.userId,
-              environmentId,
-            });
-            if (!environmentLink) continue;
-            const users = yield* links.listDeliveryUsersForEnvironment({
-              environmentId,
-              environmentPublicKey: environmentLink.environmentPublicKey,
-            });
-            if (users.some((user) => user.userId === job.userId && user.notificationsEnabled)) {
-              allowedEnvironments.add(environmentId);
-            }
-          }
           alert = androidAlertForAggregate({
             previousAggregate,
             nextAggregate: {
               ...aggregate,
-              activities: aggregate.activities.filter((row) =>
-                allowedEnvironments.has(row.environmentId),
+              activities: aggregate.activities.filter(
+                (row) => links.get(row.environmentId)?.notificationsEnabled === true,
               ),
             },
             preferences: preferences.value,
             nowMs: now.epochMilliseconds,
           });
         } else if (
-          deliveryUser?.notificationsEnabled &&
+          link?.notificationsEnabled &&
           state?.phase === job.state.phase &&
           state.updatedAt === job.state.updatedAt &&
           !isExpiredAgentActivityState(state, now.epochMilliseconds)
@@ -300,15 +298,53 @@ const make = Effect.gen(function* () {
           alert = androidAlertForState(state, preferences.value, now.epochMilliseconds);
         }
       }
+      let dismissAlertGroup: string | null = null;
+      if (job.dismissedThread && preferences.value.notificationsEnabled) {
+        const current = yield* rows.getForUserThread({
+          userId: job.userId,
+          environmentId: job.dismissedThread.environmentId,
+          threadId: job.dismissedThread.threadId,
+        });
+        const stillDismissible =
+          current === null ||
+          !isAlertablePhase(current.phase) ||
+          (job.dismissedThread.dismissedAt !== undefined &&
+            current.updatedAt <= job.dismissedThread.dismissedAt);
+        if (stillDismissible) {
+          const dismissLinks = yield* environmentLinks.listDeliveryPreferences({
+            userId: job.userId,
+            environmentIds: [job.dismissedThread.environmentId],
+          });
+          const dismissAllowed =
+            dismissLinks.get(job.dismissedThread.environmentId)?.notificationsEnabled === true;
+          if (dismissAllowed) {
+            const group = androidAlertGroup(
+              job.dismissedThread.environmentId,
+              job.dismissedThread.threadId,
+            );
+            if (alert === null || alert.alert_group !== group) {
+              dismissAlertGroup = group;
+            }
+          }
+        }
+      }
       const displayedAggregate = preferences.value.liveActivitiesEnabled ? aggregate : null;
       const active = (displayedAggregate?.activeCount ?? 0) > 0;
-      if (!displayedAggregate && !alert && !previousAggregate && job.state !== null) return;
+      if (
+        !displayedAggregate &&
+        !alert &&
+        !previousAggregate &&
+        !dismissAlertGroup &&
+        job.state !== null
+      )
+        return;
       const data: Record<string, string> = {
         t3_kind: "agent_activity",
         ...androidRecipientData(job.userId, job.deviceId, target.app_version),
         updated_at: String(now.epochMilliseconds),
         ...androidActivityData(displayedAggregate),
         ...alert,
+        ...(dismissAlertGroup ? { dismiss_alert_group: dismissAlertGroup } : {}),
       };
       if (alert) {
         // Hash the full stable group identity to stay within the payload budget.
@@ -322,6 +358,7 @@ const make = Effect.gen(function* () {
         token: job.token,
         packageName: target.bundle_id,
         alert: alert !== null,
+        ...(dismissAlertGroup !== null ? { noCollapse: true } : {}),
         data: fitFcmData(data),
       });
       if (result.unregistered) {

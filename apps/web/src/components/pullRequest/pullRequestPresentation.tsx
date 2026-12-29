@@ -1,4 +1,5 @@
 import { Spinner } from "~/components/ui/spinner";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   PullRequestActor,
   PullRequestCheck,
@@ -8,8 +9,7 @@ import type {
   PullRequestMergeability,
   PullRequestReviewDecision,
   PullRequestState,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import {
   CircleCheckIcon,
@@ -18,6 +18,7 @@ import {
   CircleSlashIcon,
   CircleXIcon,
   OctagonXIcon,
+  ThumbsUpIcon,
   UserCheckIcon,
   UserRoundIcon,
   UserRoundXIcon,
@@ -121,6 +122,20 @@ export function PullRequestReviewDecisionGlyph({
     >
       <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
       <span className={labeled ? undefined : "sr-only"}>{m(presentation.label)}</span>
+    </SharedTooltipTrigger>
+  );
+}
+
+export function PullRequestLocalSignOffGlyph({ className }: { className?: string }) {
+  const m = useMessages();
+  const label = m(msg("Signed off locally"));
+  return (
+    <SharedTooltipTrigger
+      render={<span className="inline-flex shrink-0 items-center" />}
+      label={label}
+    >
+      <ThumbsUpIcon aria-hidden className={cn("size-3.5 text-info-foreground", className)} />
+      <span className="sr-only">{label}</span>
     </SharedTooltipTrigger>
   );
 }
@@ -455,12 +470,21 @@ export function pullRequestReviewOutcomeLabel(
 
 export function PullRequestReviewOutcomeBadge({
   outcome,
+  historical,
   className,
 }: {
   outcome: PullRequestReviewOutcome;
+  historical: boolean;
   className?: string;
 }) {
   const m = useMessages();
+  if (historical) {
+    return (
+      <Badge size="sm" variant="outline" className={className}>
+        {m(msg("Previously approved"))}
+      </Badge>
+    );
+  }
   const presentation = REVIEW_OUTCOME_PRESENTATION[outcome];
   return (
     <Badge size="sm" variant={presentation.badgeVariant} className={className}>

@@ -23,6 +23,7 @@ import * as ThreadCommandExecutor from "../src/orchestration-v2/ThreadCommandExe
 import * as ThreadViewers from "../src/orchestration-v2/ThreadViewers.ts";
 import * as TurnItemPositionStore from "../src/orchestration-v2/TurnItemPositionStore.ts";
 import * as PullRequestFilesViewed from "../src/persistence/PullRequestFilesViewed.ts";
+import * as PullRequestLocalSignOffs from "../src/persistence/PullRequestLocalSignOffs.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "../src/project/ProjectEnrichmentService.ts";
@@ -144,6 +145,7 @@ const makeIsolatedSupport = (prefix: string) => {
       Layer.mergeAll(
         PullRequestProviderRegistry.layer,
         PullRequestFilesViewed.layer,
+        PullRequestLocalSignOffs.layer,
         PullRequestReadCache.layer,
         SourceControlRateLimit.layer,
         layerProjectService,

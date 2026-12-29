@@ -155,6 +155,7 @@ private struct ReviewDiffNativeTheme {
 
 private struct ReviewDiffNativeStylePayload: Decodable {
   let wordWrap: Bool?
+  let diffLayout: String?
   let rowHeight: Double?
   let contentWidth: Double?
   let changeBarWidth: Double?
@@ -189,6 +190,8 @@ private struct ReviewDiffNativeStylePayload: Decodable {
 
 private struct ReviewDiffNativeStyle: Equatable {
   let wordWrap: Bool
+  let diffLayout: String
+  var isSplit: Bool { diffLayout == "split" }
   let rowHeight: CGFloat
   let contentWidth: CGFloat
   let changeBarWidth: CGFloat
@@ -223,6 +226,7 @@ private struct ReviewDiffNativeStyle: Equatable {
   static func resolve(_ payload: ReviewDiffNativeStylePayload?) -> ReviewDiffNativeStyle {
     ReviewDiffNativeStyle(
       wordWrap: payload?.wordWrap ?? false,
+      diffLayout: payload?.diffLayout == "split" ? "split" : "stacked",
       rowHeight: metric(payload?.rowHeight, fallback: 24),
       contentWidth: metric(payload?.contentWidth, fallback: 2800),
       changeBarWidth: nonNegativeMetric(payload?.changeBarWidth, fallback: 4),
@@ -298,6 +302,7 @@ private struct ReviewDiffNativeStyle: Equatable {
   func applyingOverrides(rowHeight: CGFloat?, contentWidth: CGFloat?) -> ReviewDiffNativeStyle {
     ReviewDiffNativeStyle(
       wordWrap: wordWrap,
+      diffLayout: diffLayout,
       rowHeight: rowHeight ?? self.rowHeight,
       contentWidth: contentWidth ?? self.contentWidth,
       changeBarWidth: changeBarWidth,
@@ -1129,7 +1134,40 @@ private struct ReviewDiffRowGeometryInput {
   let cached: [String: ReviewDiffCodeLayout]
 }
 
+private enum ReviewDiffDisplayRow {
+  case full(rowIndex: Int)
+  case split(leftRowIndex: Int?, rightRowIndex: Int?)
+
+  var primarySourceIndex: Int {
+    switch self {
+    case .full(let index):
+      return index
+    case .split(let left, let right):
+      return left ?? right!
+    }
+  }
+}
+
+private struct ReviewDiffSplitMetrics {
+  let dividerX: CGFloat
+  let dividerWidth: CGFloat
+  let leftPaneWidth: CGFloat
+  let rightPaneX: CGFloat
+  let rightPaneWidth: CGFloat
+  let changeBarWidth: CGFloat
+  let gutterWidth: CGFloat
+  let codePadding: CGFloat
+
+  var paneStickyWidth: CGFloat { changeBarWidth + gutterWidth }
+  var paneCodeStartX: CGFloat { paneStickyWidth + codePadding }
+  var minPaneWidth: CGFloat { min(leftPaneWidth, rightPaneWidth) }
+  var paneCodeWidth: CGFloat { max(0, minPaneWidth - paneCodeStartX - codePadding) }
+}
+
 private struct ReviewDiffRowGeometry {
+  let displayRows: [ReviewDiffDisplayRow]
+  let displayIndexBySourceIndex: [Int]
+  let maxLineNumber: Int
   let offsets: [CGFloat]
   let fileHeaderIndices: [Int]
   let contentWidths: [String: CGFloat]
@@ -1219,7 +1257,7 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
   }
   var viewportWidth: CGFloat = 0 {
     didSet {
-      if style.wordWrap, viewportWidth != oldValue {
+      if (style.wordWrap || style.isSplit), viewportWidth != oldValue {
         rebuildRowLayout()
       }
       clampHorizontalOffsets()
@@ -1238,6 +1276,9 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
   }
   private(set) var contentHeight: CGFloat = 0
 
+  private var displayRows: [ReviewDiffDisplayRow] = []
+  private var displayIndexBySourceIndex: [Int] = []
+  private var maxLineNumber: Int = 0
   private var rowOffsets: [CGFloat] = []
   private var fileHeaderRowIndices: [Int] = []
   private var contentWidthsByFileId: [String: CGFloat] = [:]
@@ -1300,31 +1341,91 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     ceil(codeFont.lineHeight)
   }
 
-  private func codeLayoutWidthLimit(font: UIFont) -> CGFloat? {
+  private static func maxLineNumber(in rows: [ReviewDiffNativeRow]) -> Int {
+    var highest = 0
+    for row in rows where row.kind == "line" {
+      if let old = row.oldLineNumber, old > highest { highest = old }
+      if let new = row.newLineNumber, new > highest { highest = new }
+    }
+    return highest
+  }
+
+  private static func splitMetrics(
+    viewportWidth: CGFloat,
+    style: ReviewDiffNativeStyle,
+    lineNumberCharacterWidth: CGFloat,
+    maxLineNumber: Int
+  ) -> ReviewDiffSplitMetrics {
+    let dividerWidth: CGFloat = 1
+    let available = max(0, viewportWidth - dividerWidth)
+    let leftPaneWidth = floor(available / 2)
+    let dividerX = leftPaneWidth
+    let rightPaneX = dividerX + dividerWidth
+    let rightPaneWidth = max(0, viewportWidth - rightPaneX)
+    let minPaneWidth = min(leftPaneWidth, rightPaneWidth)
+    let splitCodePadding = min(style.codePadding, 6)
+    let maxDigits = max(2, maxLineNumber > 0 ? String(maxLineNumber).count : 2)
+    let naturalGutter = max(
+      CGFloat(26),
+      ceil(CGFloat(maxDigits) * lineNumberCharacterWidth) + splitCodePadding + 4
+    )
+    let gutterWidth = min(naturalGutter, max(CGFloat(24), floor(minPaneWidth * 0.32)))
+    return ReviewDiffSplitMetrics(
+      dividerX: dividerX,
+      dividerWidth: dividerWidth,
+      leftPaneWidth: leftPaneWidth,
+      rightPaneX: rightPaneX,
+      rightPaneWidth: rightPaneWidth,
+      changeBarWidth: style.changeBarWidth,
+      gutterWidth: gutterWidth,
+      codePadding: splitCodePadding
+    )
+  }
+
+  private func splitMetrics(for width: CGFloat? = nil, maxLineNumber: Int? = nil) -> ReviewDiffSplitMetrics {
+    Self.splitMetrics(
+      viewportWidth: width ?? max(bounds.width, viewportWidth),
+      style: style,
+      lineNumberCharacterWidth: monospaceCharacterWidth(font: lineNumberFont),
+      maxLineNumber: maxLineNumber ?? self.maxLineNumber
+    )
+  }
+
+  private func codeLayoutWidthLimit(font: UIFont, maxLineNumber: Int? = nil) -> CGFloat? {
     guard style.wordWrap else { return ReviewDiffCodeLayout.unboundedWidth }
-    let width = viewportWidth - codeStartX - style.codePadding
+    let width: CGFloat
+    if style.isSplit {
+      width = splitMetrics(for: viewportWidth, maxLineNumber: maxLineNumber).paneCodeWidth
+    } else {
+      width = viewportWidth - codeStartX - style.codePadding
+    }
     let characterWidth = monospaceCharacterWidth(font: font)
     return characterWidth > 0 && width >= characterWidth ? width : nil
   }
 
   func frameForRow(at index: Int) -> CGRect? {
-    guard rows.indices.contains(index), rowOffsets.indices.contains(index) else {
+    guard displayIndexBySourceIndex.indices.contains(index) else {
+      return nil
+    }
+    let displayIndex = displayIndexBySourceIndex[index]
+    guard displayRows.indices.contains(displayIndex), rowOffsets.indices.contains(displayIndex) else {
       return nil
     }
 
     return CGRect(
       x: 0,
-      y: rowOffsets[index],
+      y: rowOffsets[displayIndex],
       width: max(viewportWidth, 1),
-      height: height(at: index)
+      height: height(at: displayIndex)
     )
   }
 
   // Pixel offsets cannot identify the same code row after wrapping or font changes.
   func viewportRowAnchor() -> ReviewDiffViewportRowAnchor? {
     let top = max(0, verticalOffset + topContentInset)
-    guard let index = rowIndex(at: top) else { return nil }
-    return ReviewDiffViewportRowAnchor(rowIndex: index, intraRowOffset: top - rowOffsets[index])
+    guard let displayIndex = rowIndex(at: top), displayRows.indices.contains(displayIndex) else { return nil }
+    let sourceIndex = displayRows[displayIndex].primarySourceIndex
+    return ReviewDiffViewportRowAnchor(rowIndex: sourceIndex, intraRowOffset: top - rowOffsets[displayIndex])
   }
 
   func offset(for anchor: ReviewDiffViewportRowAnchor) -> CGFloat? {
@@ -1353,7 +1454,8 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     let configuration = geometryConfiguration
     let font = codeFont
     let characterWidth = monospaceCharacterWidth(font: font)
-    let width = codeLayoutWidthLimit(font: font)
+    let nextMaxLine = configuration.style.isSplit ? Self.maxLineNumber(in: rows) : 0
+    let width = codeLayoutWidthLimit(font: font, maxLineNumber: nextMaxLine)
     let hunkFont = self.hunkFont
     let cached = codeLayoutWidth == width && codeLayoutFont == font ? codeLayoutsByRowId : [:]
     let input = ReviewDiffRowGeometryInput(
@@ -1382,7 +1484,8 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
   private func rebuildRowLayout() {
     let font = codeFont
     let characterWidth = monospaceCharacterWidth(font: font)
-    let layoutWidth = codeLayoutWidthLimit(font: font)
+    let nextMaxLine = style.isSplit ? Self.maxLineNumber(in: rows) : 0
+    let layoutWidth = codeLayoutWidthLimit(font: font, maxLineNumber: nextMaxLine)
     let cached = codeLayoutWidth == layoutWidth && codeLayoutFont == font ? codeLayoutsByRowId : [:]
     let input = ReviewDiffRowGeometryInput(
       configuration: geometryConfiguration, font: font, hunkFont: hunkFont,
@@ -1394,50 +1497,159 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     applyRowGeometry(geometry)
   }
 
+  private static func buildDisplayRows(
+    _ rows: [ReviewDiffNativeRow],
+    split: Bool
+  ) -> (displayRows: [ReviewDiffDisplayRow], displayIndexBySourceIndex: [Int]) {
+    if !split {
+      var displayRows: [ReviewDiffDisplayRow] = []
+      displayRows.reserveCapacity(rows.count)
+      var displayIndexBySourceIndex = [Int](repeating: 0, count: rows.count)
+      for index in 0..<rows.count {
+        displayRows.append(.full(rowIndex: index))
+        displayIndexBySourceIndex[index] = index
+      }
+      return (displayRows, displayIndexBySourceIndex)
+    }
+
+    var displayRows: [ReviewDiffDisplayRow] = []
+    displayRows.reserveCapacity(rows.count)
+    var displayIndexBySourceIndex = [Int](repeating: 0, count: rows.count)
+    var i = 0
+    while i < rows.count {
+      let row = rows[i]
+      if row.kind != "line" {
+        displayIndexBySourceIndex[i] = displayRows.count
+        displayRows.append(.full(rowIndex: i))
+        i += 1
+        continue
+      }
+      let change = row.change ?? "context"
+      if change != "delete" && change != "add" {
+        displayIndexBySourceIndex[i] = displayRows.count
+        displayRows.append(.split(leftRowIndex: i, rightRowIndex: i))
+        i += 1
+        continue
+      }
+      let fileId = row.resolvedFileId
+      let deleteStart = i
+      while i < rows.count,
+            rows[i].kind == "line",
+            (rows[i].change ?? "context") == "delete",
+            rows[i].resolvedFileId == fileId {
+        i += 1
+      }
+      let deleteCount = i - deleteStart
+
+      let addStart = i
+      while i < rows.count,
+            rows[i].kind == "line",
+            (rows[i].change ?? "context") == "add",
+            rows[i].resolvedFileId == fileId {
+        i += 1
+      }
+      let addCount = i - addStart
+
+      let pairCount = max(deleteCount, addCount)
+      for offset in 0..<pairCount {
+        let displayIndex = displayRows.count
+        let left: Int? = offset < deleteCount ? (deleteStart + offset) : nil
+        let right: Int? = offset < addCount ? (addStart + offset) : nil
+        if let left { displayIndexBySourceIndex[left] = displayIndex }
+        if let right { displayIndexBySourceIndex[right] = displayIndex }
+        displayRows.append(.split(leftRowIndex: left, rightRowIndex: right))
+      }
+    }
+    return (displayRows, displayIndexBySourceIndex)
+  }
+
   private static func buildRowGeometry(
     _ rows: [ReviewDiffNativeRow],
     input: ReviewDiffRowGeometryInput,
     isCancelled: () -> Bool = { false }
   ) -> ReviewDiffRowGeometry? {
+    let style = input.configuration.style
+    let (nextDisplayRows, nextDisplayIndexBySourceIndex) = buildDisplayRows(rows, split: style.isSplit)
+    let nextMaxLineNumber = style.isSplit ? maxLineNumber(in: rows) : 0
     var nextOffsets: [CGFloat] = []
     var nextFileHeaderRowIndices: [Int] = []
-    nextOffsets.reserveCapacity(rows.count)
+    nextOffsets.reserveCapacity(nextDisplayRows.count)
     var maxWidthsByFileId: [String: CGFloat] = [:]
     var nextCodeLayouts: [String: ReviewDiffCodeLayout] = [:]
     var offset: CGFloat = 0
-    let style = input.configuration.style
     let characterWidth = input.characterWidth
     let wrapColumns = style.wordWrap ? input.layoutWidth.map { Int($0 / characterWidth) } : nil
+    let horizontalPadding = style.isSplit ? min(style.codePadding, 6) : style.codePadding
 
-    for (index, row) in rows.enumerated() {
+    for (displayIndex, displayRow) in nextDisplayRows.enumerated() {
       // Bound obsolete work without locking once per row; never read UIView state here.
-      if index.isMultiple(of: 256), isCancelled() { return nil }
+      if displayIndex.isMultiple(of: 256), isCancelled() { return nil }
       nextOffsets.append(offset)
-      if row.kind == "file" {
-        nextFileHeaderRowIndices.append(index)
-      }
-      var rowHeight = input.configuration.height(for: row)
-      let fileId = row.resolvedFileId
-      switch row.kind {
-      case "line":
-        let width = lineWidth(
-          for: row, input: input, wrapColumns: wrapColumns,
-          height: &rowHeight, layouts: &nextCodeLayouts
-        )
-        maxWidthsByFileId[fileId] = max(maxWidthsByFileId[fileId] ?? 0, width)
-      case "hunk":
-        // Hunk context can hold tabs and draws in its own font.
-        let width = ceil(((row.text ?? "") as NSString).size(withAttributes: [.font: input.hunkFont, .ligature: 0]).width)
-        maxWidthsByFileId[fileId] = max(maxWidthsByFileId[fileId] ?? 0, width)
-      default:
-        break
+      var rowHeight: CGFloat = 0
+      switch displayRow {
+      case .full(let sourceIndex):
+        let row = rows[sourceIndex]
+        if row.kind == "file" {
+          nextFileHeaderRowIndices.append(displayIndex)
+        }
+        rowHeight = input.configuration.height(for: row)
+        let fileId = row.resolvedFileId
+        switch row.kind {
+        case "line":
+          let width = lineWidth(
+            for: row, input: input, wrapColumns: wrapColumns,
+            height: &rowHeight, layouts: &nextCodeLayouts
+          )
+          maxWidthsByFileId[fileId] = max(maxWidthsByFileId[fileId] ?? 0, width)
+        case "hunk":
+          // Hunk context can hold tabs and draws in its own font.
+          let width = ceil(((row.text ?? "") as NSString).size(withAttributes: [.font: input.hunkFont, .ligature: 0]).width)
+          maxWidthsByFileId[fileId] = max(maxWidthsByFileId[fileId] ?? 0, width)
+        default:
+          break
+        }
+      case .split(let leftIndex, let rightIndex):
+        let primaryRow = rows[leftIndex ?? rightIndex!]
+        let fileId = primaryRow.resolvedFileId
+        let baseHeight = input.configuration.height(for: primaryRow)
+        if baseHeight <= 0 {
+          rowHeight = 0
+        } else if let leftIndex, let rightIndex, leftIndex == rightIndex {
+          rowHeight = baseHeight
+          let width = lineWidth(
+            for: primaryRow, input: input, wrapColumns: wrapColumns,
+            height: &rowHeight, layouts: &nextCodeLayouts
+          )
+          maxWidthsByFileId[fileId] = max(maxWidthsByFileId[fileId] ?? 0, width)
+        } else {
+          var leftHeight = baseHeight
+          var rightHeight = baseHeight
+          if let leftIndex {
+            let width = lineWidth(
+              for: rows[leftIndex], input: input, wrapColumns: wrapColumns,
+              height: &leftHeight, layouts: &nextCodeLayouts
+            )
+            maxWidthsByFileId[fileId] = max(maxWidthsByFileId[fileId] ?? 0, width)
+          }
+          if let rightIndex {
+            let width = lineWidth(
+              for: rows[rightIndex], input: input, wrapColumns: wrapColumns,
+              height: &rightHeight, layouts: &nextCodeLayouts
+            )
+            maxWidthsByFileId[fileId] = max(maxWidthsByFileId[fileId] ?? 0, width)
+          }
+          rowHeight = max(leftHeight, rightHeight)
+        }
       }
       offset += rowHeight
     }
     guard !isCancelled() else { return nil }
     return ReviewDiffRowGeometry(
+      displayRows: nextDisplayRows,
+      displayIndexBySourceIndex: nextDisplayIndexBySourceIndex,
+      maxLineNumber: nextMaxLineNumber,
       offsets: nextOffsets, fileHeaderIndices: nextFileHeaderRowIndices,
-      contentWidths: maxWidthsByFileId.mapValues { ceil($0) + style.codePadding * 2 },
+      contentWidths: maxWidthsByFileId.mapValues { ceil($0) + horizontalPadding * 2 },
       nativeLayouts: nextCodeLayouts, height: offset,
       characterWidth: characterWidth, wrapColumns: wrapColumns
     )
@@ -1481,6 +1693,9 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func applyRowGeometry(_ geometry: ReviewDiffRowGeometry) {
+    displayRows = geometry.displayRows
+    displayIndexBySourceIndex = geometry.displayIndexBySourceIndex
+    maxLineNumber = geometry.maxLineNumber
     codeCharacterWidth = geometry.characterWidth
     codeWrapColumns = geometry.wrapColumns
     codeLayoutsByRowId = geometry.nativeLayouts
@@ -1609,34 +1824,45 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       return
     }
 
-    guard let rowIndex = rowIndex(at: verticalOffset + point.y),
-          rows.indices.contains(rowIndex) else {
+    guard let displayIndex = rowIndex(at: verticalOffset + point.y),
+          displayRows.indices.contains(displayIndex) else {
       return
     }
 
-    let row = rows[rowIndex]
-    if row.kind == "comment" {
-      onToggleComment?(row.id)
+    switch displayRows[displayIndex] {
+    case .split(let leftIndex, let rightIndex):
+      if let row = splitTargetRow(leftIndex: leftIndex, rightIndex: rightIndex, at: point.x) {
+        onPressLine?(linePressPayload(for: row, gesture: "tap"))
+      }
       return
-    }
+    case .full(let sourceIndex):
+      guard rows.indices.contains(sourceIndex) else {
+        return
+      }
+      let row = rows[sourceIndex]
+      if row.kind == "comment" {
+        onToggleComment?(row.id)
+        return
+      }
 
-    if row.kind == "notice", row.actionable == true {
-      onPressNotice?(["rowId": row.id, "fileId": resolvedFileId(for: row)])
-      return
-    }
+      if row.kind == "notice", row.actionable == true {
+        onPressNotice?(["rowId": row.id, "fileId": resolvedFileId(for: row)])
+        return
+      }
 
-    if row.kind == "line" {
-      onPressLine?(linePressPayload(for: row, gesture: "tap"))
-      return
-    }
+      if row.kind == "line" {
+        onPressLine?(linePressPayload(for: row, gesture: "tap"))
+        return
+      }
 
-    guard row.kind == "file" else {
-      return
-    }
+      guard row.kind == "file" else {
+        return
+      }
 
-    let rowY = rowOffsets[rowIndex] - verticalOffset
-    let rect = CGRect(x: 0, y: rowY, width: max(bounds.width, viewportWidth), height: height(for: row))
-    handleFileHeaderTap(row: row, rect: rect, point: point)
+      let rowY = rowOffsets[displayIndex] - verticalOffset
+      let rect = CGRect(x: 0, y: rowY, width: max(bounds.width, viewportWidth), height: height(for: row))
+      handleFileHeaderTap(row: row, rect: rect, point: point)
+    }
   }
 
   @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -1649,17 +1875,35 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       return
     }
 
-    guard let rowIndex = rowIndex(at: verticalOffset + point.y),
-          rows.indices.contains(rowIndex) else {
+    guard let displayIndex = rowIndex(at: verticalOffset + point.y),
+          displayRows.indices.contains(displayIndex) else {
       return
     }
 
-    let row = rows[rowIndex]
-    guard row.kind == "line" else {
-      return
+    switch displayRows[displayIndex] {
+    case .split(let leftIndex, let rightIndex):
+      if let row = splitTargetRow(leftIndex: leftIndex, rightIndex: rightIndex, at: point.x) {
+        onPressLine?(linePressPayload(for: row, gesture: "longPress"))
+      }
+    case .full(let sourceIndex):
+      guard rows.indices.contains(sourceIndex) else {
+        return
+      }
+      let row = rows[sourceIndex]
+      guard row.kind == "line" else {
+        return
+      }
+      onPressLine?(linePressPayload(for: row, gesture: "longPress"))
     }
+  }
 
-    onPressLine?(linePressPayload(for: row, gesture: "longPress"))
+  private func splitTargetRow(leftIndex: Int?, rightIndex: Int?, at x: CGFloat) -> ReviewDiffNativeRow? {
+    let metrics = splitMetrics(for: max(bounds.width, viewportWidth))
+    let targetIndex = x < metrics.dividerX ? leftIndex : rightIndex
+    guard let targetIndex, rows.indices.contains(targetIndex) else {
+      return nil
+    }
+    return rows[targetIndex]
   }
 
   private func linePressPayload(for row: ReviewDiffNativeRow, gesture: String) -> [String: Any] {
@@ -1797,7 +2041,8 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       width: max(bounds.width, viewportWidth),
       height: style.fileHeaderHeight
     )
-    return ReviewDiffStickyFileHeaderTarget(rowIndex: rowIndex, row: rows[rowIndex], rect: rect)
+    let sourceIndex = displayRows[rowIndex].primarySourceIndex
+    return ReviewDiffStickyFileHeaderTarget(rowIndex: rowIndex, row: rows[sourceIndex], rect: rect)
   }
 
   private func stickyFileHeaderRowIndex() -> ReviewDiffStickyFileHeaderIndex? {
@@ -1862,38 +2107,46 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       }
     }
 
-    let rowIndex = lowerBound > 0
+    let displayIndex = lowerBound > 0
       ? fileHeaderRowIndices[lowerBound - 1]
       : firstHeaderRowIndex
-    guard rows.indices.contains(rowIndex) else {
+    guard displayRows.indices.contains(displayIndex) else {
       return nil
     }
-    return resolvedFileId(for: rows[rowIndex])
+    let sourceIndex = displayRows[displayIndex].primarySourceIndex
+    guard rows.indices.contains(sourceIndex) else {
+      return nil
+    }
+    return resolvedFileId(for: rows[sourceIndex])
   }
 
   private func fileHeaderRowIndex(forFileId fileId: String) -> Int? {
-    fileHeaderRowIndices.first { rowIndex in
-      rows.indices.contains(rowIndex) && resolvedFileId(for: rows[rowIndex]) == fileId
+    fileHeaderRowIndices.first { displayIndex in
+      guard displayRows.indices.contains(displayIndex) else { return false }
+      let sourceIndex = displayRows[displayIndex].primarySourceIndex
+      return rows.indices.contains(sourceIndex) && resolvedFileId(for: rows[sourceIndex]) == fileId
     }
   }
 
   private func row(at point: CGPoint) -> ReviewDiffNativeRow? {
-    guard let rowIndex = rowIndex(at: verticalOffset + point.y) else {
+    guard let displayIndex = rowIndex(at: verticalOffset + point.y),
+          displayRows.indices.contains(displayIndex) else {
       return nil
     }
-    guard rows.indices.contains(rowIndex) else {
+    let sourceIndex = displayRows[displayIndex].primarySourceIndex
+    guard rows.indices.contains(sourceIndex) else {
       return nil
     }
-    return rows[rowIndex]
+    return rows[sourceIndex]
   }
 
   private func rowIndex(at absoluteY: CGFloat) -> Int? {
-    guard !rows.isEmpty else {
+    guard !displayRows.isEmpty else {
       return nil
     }
 
     var lowerBound = 0
-    var upperBound = rows.count - 1
+    var upperBound = displayRows.count - 1
     while lowerBound <= upperBound {
       let midpoint = (lowerBound + upperBound) / 2
       let rowStart = rowOffsets[midpoint]
@@ -1912,12 +2165,12 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func firstVisibleRowIndex(atOrAfter absoluteY: CGFloat) -> Int? {
-    guard !rows.isEmpty else {
+    guard !displayRows.isEmpty else {
       return nil
     }
 
     var lowerBound = 0
-    var upperBound = rows.count
+    var upperBound = displayRows.count
     while lowerBound < upperBound {
       let midpoint = (lowerBound + upperBound) / 2
       let rowEnd = rowOffsets[midpoint] + height(at: midpoint)
@@ -1929,16 +2182,16 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       }
     }
 
-    return lowerBound < rows.count ? lowerBound : nil
+    return lowerBound < displayRows.count ? lowerBound : nil
   }
 
   private func lastVisibleRowIndex(atOrBefore absoluteY: CGFloat) -> Int? {
-    guard !rows.isEmpty else {
+    guard !displayRows.isEmpty else {
       return nil
     }
 
     var lowerBound = 0
-    var upperBound = rows.count
+    var upperBound = displayRows.count
     while lowerBound < upperBound {
       let midpoint = (lowerBound + upperBound) / 2
       let rowStart = rowOffsets[midpoint]
@@ -1999,11 +2252,17 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
 
   private func maxHorizontalOffset(for target: (fileId: String, kind: ReviewDiffHorizontalPanKind)) -> CGFloat {
     if target.kind == .fileHeaderPath,
-       let rowIndex = fileHeaderRowIndex(forFileId: target.fileId) {
-      return maxHeaderPathOffset(for: rows[rowIndex])
+       let displayIndex = fileHeaderRowIndex(forFileId: target.fileId),
+       displayRows.indices.contains(displayIndex) {
+      return maxHeaderPathOffset(for: rows[displayRows[displayIndex].primarySourceIndex])
     }
     if codeWrapColumns != nil {
       return 0
+    }
+
+    if style.isSplit {
+      let metrics = splitMetrics(for: viewportWidth)
+      return max(0, contentWidth(for: target.fileId) - max(0, metrics.minPaneWidth - metrics.paneCodeStartX))
     }
 
     return max(0, contentWidth(for: target.fileId) - max(0, viewportWidth - codeStartX))
@@ -2014,19 +2273,44 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
   }
 
   func currentVisibleRowRange() -> (firstRowIndex: Int, lastRowIndex: Int)? {
-    guard !rows.isEmpty else {
+    guard !displayRows.isEmpty else {
       return nil
     }
 
     let visibleMinY = verticalOffset
     let visibleMaxY = verticalOffset + max(bounds.height, 1)
-    guard let firstRowIndex = firstVisibleRowIndex(atOrAfter: visibleMinY),
-          let lastRowIndex = lastVisibleRowIndex(atOrBefore: visibleMaxY),
-          firstRowIndex <= lastRowIndex else {
+    guard let firstDisplayIndex = firstVisibleRowIndex(atOrAfter: visibleMinY),
+          let lastDisplayIndex = lastVisibleRowIndex(atOrBefore: visibleMaxY),
+          firstDisplayIndex <= lastDisplayIndex else {
       return nil
     }
 
-    return (firstRowIndex: firstRowIndex, lastRowIndex: lastRowIndex)
+    return sourceRowRange(for: firstDisplayIndex...lastDisplayIndex)
+  }
+
+  private func sourceRowRange(for displayRange: ClosedRange<Int>) -> (firstRowIndex: Int, lastRowIndex: Int)? {
+    var minSourceIndex = Int.max
+    var maxSourceIndex = Int.min
+    for displayIndex in displayRange {
+      switch displayRows[displayIndex] {
+      case .full(let sourceIndex):
+        if sourceIndex < minSourceIndex { minSourceIndex = sourceIndex }
+        if sourceIndex > maxSourceIndex { maxSourceIndex = sourceIndex }
+      case .split(let leftIndex, let rightIndex):
+        if let leftIndex {
+          if leftIndex < minSourceIndex { minSourceIndex = leftIndex }
+          if leftIndex > maxSourceIndex { maxSourceIndex = leftIndex }
+        }
+        if let rightIndex {
+          if rightIndex < minSourceIndex { minSourceIndex = rightIndex }
+          if rightIndex > maxSourceIndex { maxSourceIndex = rightIndex }
+        }
+      }
+    }
+    guard minSourceIndex <= maxSourceIndex else {
+      return nil
+    }
+    return (firstRowIndex: minSourceIndex, lastRowIndex: maxSourceIndex)
   }
 
   private func maxHeaderPathOffset(for row: ReviewDiffNativeRow) -> CGFloat {
@@ -2123,9 +2407,9 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     // The pinned copy replaces the header's natural row, which would otherwise show through the nav bar.
     let stickyHeader = stickyFileHeaderTarget()
     var drawnRowCount = 0
-    for rowIndex in firstRowIndex...lastRowIndex where rowIndex != stickyHeader?.rowIndex {
-      let rowStart = rowOffsets[rowIndex]
-      let rowHeight = height(at: rowIndex)
+    for displayIndex in firstRowIndex...lastRowIndex where displayIndex != stickyHeader?.rowIndex {
+      let rowStart = rowOffsets[displayIndex]
+      let rowHeight = height(at: displayIndex)
       if rowHeight <= 0 {
         continue
       }
@@ -2133,19 +2417,21 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       if rowEnd < visibleMinY || rowStart > visibleMaxY {
         continue
       }
-      drawRow(rows[rowIndex], rowIndex: rowIndex, context: context)
+      drawDisplayRow(displayRows[displayIndex], displayIndex: displayIndex, context: context)
       drawnRowCount += 1
     }
     if let stickyHeader {
       drawFileRow(stickyHeader.row, rect: stickyHeader.rect, context: context)
     }
 
-    maybeEmitDrawMetrics(
-      drawnRowCount: drawnRowCount,
-      durationMs: (CACurrentMediaTime() - drawStartedAt) * 1000,
-      firstRowIndex: firstRowIndex,
-      lastRowIndex: lastRowIndex
-    )
+    if let sourceRange = sourceRowRange(for: firstRowIndex...lastRowIndex) {
+      maybeEmitDrawMetrics(
+        drawnRowCount: drawnRowCount,
+        durationMs: (CACurrentMediaTime() - drawStartedAt) * 1000,
+        firstRowIndex: sourceRange.firstRowIndex,
+        lastRowIndex: sourceRange.lastRowIndex
+      )
+    }
   }
 
   private func maybeEmitDrawMetrics(
@@ -2174,21 +2460,32 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     ])
   }
 
-  private func drawRow(_ row: ReviewDiffNativeRow, rowIndex: Int, context: CGContext) {
-    let rowY = rowOffsets[rowIndex] - verticalOffset
-    let fullRect = CGRect(x: 0, y: rowY, width: max(bounds.width, viewportWidth), height: height(at: rowIndex))
+  private func drawDisplayRow(_ displayRow: ReviewDiffDisplayRow, displayIndex: Int, context: CGContext) {
+    let rowY = rowOffsets[displayIndex] - verticalOffset
+    let fullRect = CGRect(x: 0, y: rowY, width: max(bounds.width, viewportWidth), height: height(at: displayIndex))
 
-    switch row.kind {
-    case "file":
-      drawFileRow(row, rect: fullRect, context: context)
-    case "hunk":
-      drawHunkRow(row, rect: fullRect, context: context)
-    case "notice":
-      drawNoticeRow(row, rect: fullRect, context: context)
-    case "comment":
-      drawCommentRow(row, rect: fullRect, context: context)
-    default:
-      drawCodeRow(row, rect: fullRect, context: context)
+    switch displayRow {
+    case .full(let sourceIndex):
+      let row = rows[sourceIndex]
+      switch row.kind {
+      case "file":
+        drawFileRow(row, rect: fullRect, context: context)
+      case "hunk":
+        drawHunkRow(row, rect: fullRect, context: context)
+      case "notice":
+        drawNoticeRow(row, rect: fullRect, context: context)
+      case "comment":
+        drawCommentRow(row, rect: fullRect, context: context)
+      default:
+        drawCodeRow(row, rect: fullRect, context: context)
+      }
+    case .split(let leftIndex, let rightIndex):
+      drawSplitCodeRow(
+        leftRow: leftIndex.map { rows[$0] },
+        rightRow: rightIndex.map { rows[$0] },
+        rect: fullRect,
+        context: context
+      )
     }
   }
 
@@ -2556,15 +2853,25 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     let fileId = resolvedFileId(for: row)
     let horizontalOffset = horizontalOffset(for: fileId)
     let contentWidth = contentWidth(for: fileId)
+    let hunkStickyWidth: CGFloat
+    let hunkCodeStartX: CGFloat
+    if style.isSplit {
+      let metrics = splitMetrics(for: rect.width)
+      hunkStickyWidth = metrics.paneStickyWidth
+      hunkCodeStartX = metrics.paneCodeStartX
+    } else {
+      hunkStickyWidth = stickyWidth
+      hunkCodeStartX = codeStartX
+    }
     theme.hunkBackground.setFill()
     context.fill(rect)
 
     context.saveGState()
-    context.clip(to: CGRect(x: stickyWidth, y: rect.minY, width: max(0, viewportWidth - stickyWidth), height: style.rowHeight))
+    context.clip(to: CGRect(x: hunkStickyWidth, y: rect.minY, width: max(0, viewportWidth - hunkStickyWidth), height: style.rowHeight))
     drawText(
       row.text ?? "",
       rect: CGRect(
-        x: codeStartX - horizontalOffset,
+        x: hunkCodeStartX - horizontalOffset,
         y: centeredTextY(in: rect, font: hunkFont),
         width: contentWidth,
         height: hunkFont.lineHeight
@@ -2575,41 +2882,124 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     context.restoreGState()
   }
 
-  private func drawCodeRow(_ row: ReviewDiffNativeRow, rect: CGRect, context: CGContext) {
-    let fileId = resolvedFileId(for: row)
+  private func drawSplitCodeRow(
+    leftRow: ReviewDiffNativeRow?,
+    rightRow: ReviewDiffNativeRow?,
+    rect: CGRect,
+    context: CGContext
+  ) {
+    guard let primaryRow = leftRow ?? rightRow else {
+      return
+    }
+    let fileId = resolvedFileId(for: primaryRow)
     let horizontalOffset = horizontalOffset(for: fileId)
     let contentWidth = contentWidth(for: fileId)
+    let metrics = splitMetrics(for: rect.width)
+
+    let leftRect = CGRect(x: 0, y: rect.minY, width: metrics.leftPaneWidth, height: rect.height)
+    drawCodePane(
+      leftRow,
+      paneRect: leftRect,
+      lineNumber: leftRow?.oldLineNumber,
+      changeBarWidth: metrics.changeBarWidth,
+      gutterWidth: metrics.gutterWidth,
+      codePadding: metrics.codePadding,
+      rightClipInset: 2,
+      horizontalOffset: horizontalOffset,
+      contentWidth: contentWidth,
+      context: context
+    )
+
+    theme.border.setFill()
+    context.fill(CGRect(x: metrics.dividerX, y: rect.minY, width: metrics.dividerWidth, height: rect.height))
+
+    let rightRect = CGRect(x: metrics.rightPaneX, y: rect.minY, width: metrics.rightPaneWidth, height: rect.height)
+    drawCodePane(
+      rightRow,
+      paneRect: rightRect,
+      lineNumber: rightRow?.newLineNumber,
+      changeBarWidth: metrics.changeBarWidth,
+      gutterWidth: metrics.gutterWidth,
+      codePadding: metrics.codePadding,
+      rightClipInset: 2,
+      horizontalOffset: horizontalOffset,
+      contentWidth: contentWidth,
+      context: context
+    )
+  }
+
+  private func drawCodeRow(_ row: ReviewDiffNativeRow, rect: CGRect, context: CGContext) {
+    let fileId = resolvedFileId(for: row)
+    drawCodePane(
+      row,
+      paneRect: rect,
+      lineNumber: row.newLineNumber ?? row.oldLineNumber,
+      changeBarWidth: style.changeBarWidth,
+      gutterWidth: style.gutterWidth,
+      codePadding: style.codePadding,
+      rightClipInset: 0,
+      horizontalOffset: horizontalOffset(for: fileId),
+      contentWidth: contentWidth(for: fileId),
+      context: context
+    )
+  }
+
+  private func drawCodePane(
+    _ row: ReviewDiffNativeRow?,
+    paneRect: CGRect,
+    lineNumber: Int?,
+    changeBarWidth: CGFloat,
+    gutterWidth: CGFloat,
+    codePadding: CGFloat,
+    rightClipInset: CGFloat,
+    horizontalOffset: CGFloat,
+    contentWidth: CGFloat,
+    context: CGContext
+  ) {
+    guard let row else {
+      theme.background.setFill()
+      context.fill(paneRect)
+      theme.border.withAlphaComponent(0.22).setFill()
+      context.fill(paneRect)
+      return
+    }
+
     let change = row.change ?? "context"
     let layout = codeLayoutsByRowId[row.id]
     let firstLineHeight = layout?.firstLineHeight
       ?? (row.content != nil && codeLayoutWidth != nil ? codeFont.lineHeight : 0)
     let firstLineRect = CGRect(
-      x: rect.minX, y: rect.minY, width: rect.width,
+      x: paneRect.minX,
+      y: paneRect.minY,
+      width: paneRect.width,
       height: max(style.rowHeight, firstLineHeight)
     )
     rowBackground(for: change).setFill()
-    context.fill(rect)
+    context.fill(paneRect)
 
     if change == "add" {
       theme.addBar.setFill()
-      context.fill(CGRect(x: 0, y: rect.minY, width: style.changeBarWidth, height: rect.height))
+      context.fill(CGRect(x: paneRect.minX, y: paneRect.minY, width: changeBarWidth, height: paneRect.height))
     } else if change == "delete" {
       drawDeleteStripes(
-        rect: CGRect(x: 0, y: rect.minY, width: style.changeBarWidth, height: rect.height),
+        rect: CGRect(x: paneRect.minX, y: paneRect.minY, width: changeBarWidth, height: paneRect.height),
         context: context
       )
     }
 
-    drawSelectionOverlay(row, rect: rect, context: context)
+    if selectedRowIds.contains(row.id) {
+      // Source files hide the change bar (width 0); the selection marker still needs to show.
+      theme.hunkText.withAlphaComponent(0.95).setFill()
+      context.fill(CGRect(x: paneRect.minX, y: paneRect.minY, width: max(changeBarWidth, 4), height: paneRect.height))
+    }
 
-    let lineNumber = row.newLineNumber ?? row.oldLineNumber
     if let lineNumber {
       drawRightAlignedText(
         "\(lineNumber)",
         rect: CGRect(
-          x: style.changeBarWidth,
+          x: paneRect.minX + changeBarWidth,
           y: centeredTextY(in: firstLineRect, font: lineNumberFont),
-          width: style.gutterWidth - style.codePadding,
+          width: max(0, gutterWidth - codePadding),
           height: lineNumberFont.lineHeight
         ),
         color: lineNumberColor(for: change),
@@ -2617,12 +3007,20 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       )
     }
 
+    let paneStickyWidth = changeBarWidth + gutterWidth
+    let paneCodeClipX = paneRect.minX + paneStickyWidth
+    let paneCodeClipWidth = max(0, paneRect.maxX - paneCodeClipX - rightClipInset)
+    guard paneCodeClipWidth > 0 else {
+      return
+    }
+    let paneCodeStartX = paneCodeClipX + codePadding
+
     context.saveGState()
-    context.clip(to: CGRect(x: stickyWidth, y: rect.minY, width: max(0, viewportWidth - stickyWidth), height: rect.height))
+    context.clip(to: CGRect(x: paneCodeClipX, y: paneRect.minY, width: paneCodeClipWidth, height: paneRect.height))
     let codeTextRect = CGRect(
-      x: codeStartX - horizontalOffset,
+      x: paneCodeStartX - horizontalOffset,
       y: centeredTextY(in: firstLineRect, font: codeFont),
-      width: contentWidth,
+      width: max(contentWidth, paneCodeClipWidth),
       height: codeFont.lineHeight
     )
     if let layout, layout.usesNativeLayout {
@@ -2646,7 +3044,7 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
         version: codeDecorationVersion
       )
       layout.draw(
-        at: CGPoint(x: codeStartX - horizontalOffset, y: rect.minY + max(0, (firstLineRect.height - layout.firstLineHeight) / 2)),
+        at: CGPoint(x: paneCodeStartX - horizontalOffset, y: paneRect.minY + max(0, (firstLineRect.height - layout.firstLineHeight) / 2)),
         clip: context.boundingBoxOfClipPath
       )
       context.restoreGState()
@@ -2660,7 +3058,8 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       lineStarts: lineStarts,
       firstLineRect: firstLineRect,
       context: context,
-      horizontalOffset: horizontalOffset
+      horizontalOffset: horizontalOffset,
+      codeOriginX: paneCodeStartX
     )
     if let tokens = tokensByRowId[row.id], !tokens.isEmpty {
       let attributedText = tokenAttributedString(
@@ -2705,26 +3104,13 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     }
   }
 
-  private func drawSelectionOverlay(
-    _ row: ReviewDiffNativeRow,
-    rect: CGRect,
-    context: CGContext
-  ) {
-    guard selectedRowIds.contains(row.id) else {
-      return
-    }
-
-    // Source files hide the change bar (width 0); the selection marker still needs to show.
-    theme.hunkText.withAlphaComponent(0.95).setFill()
-    context.fill(CGRect(x: 0, y: rect.minY, width: max(style.changeBarWidth, 4), height: rect.height))
-  }
-
   private func drawWordDiffRanges(
     _ row: ReviewDiffNativeRow,
     lineStarts: ReviewDiffCodeLineStarts,
     firstLineRect: CGRect,
     context: CGContext,
-    horizontalOffset: CGFloat
+    horizontalOffset: CGFloat,
+    codeOriginX: CGFloat? = nil
   ) {
     guard let ranges = row.wordDiffRanges, !ranges.isEmpty else {
       return
@@ -2743,6 +3129,7 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     }
     let highlightHeight = max(4, min(firstLineRect.height - 4, codeFont.lineHeight))
     let highlightY = firstLineRect.midY - highlightHeight / 2
+    let originX = codeOriginX ?? codeStartX
 
     fillColor.setFill()
     for range in ranges {
@@ -2758,7 +3145,7 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
           continue
         }
         let highlightRect = CGRect(
-          x: codeStartX - horizontalOffset + CGFloat(start - lineStart) * codeCharacterWidth,
+          x: originX - horizontalOffset + CGFloat(start - lineStart) * codeCharacterWidth,
           y: highlightY + CGFloat(line) * codeWrapLineHeight,
           width: max(2, CGFloat(end - start) * codeCharacterWidth),
           height: highlightHeight

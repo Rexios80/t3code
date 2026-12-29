@@ -2,17 +2,48 @@ import * as Notifications from "expo-notifications";
 
 import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
-import { setAndroidThreadOnScreen } from "./androidNotifications";
+import { dismissAndroidThreadAlert, setAndroidThreadOnScreen } from "./androidNotifications";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
-import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
+import {
+  extractAgentNotificationThreadRef,
+  parseThreadDeepLink,
+  routeAgentNotificationResponseOnce,
+  threadDeepLinkOnScreen,
+} from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
 let deepLinkOnScreen: string | null = null;
+
+function dismissPresentedThreadNotifications(environmentId: string, threadId: string): void {
+  dismissAndroidThreadAlert(environmentId, threadId);
+  if (typeof Notifications.getPresentedNotificationsAsync !== "function") {
+    return;
+  }
+  void Notifications.getPresentedNotificationsAsync()
+    .then((notifications) =>
+      Promise.all(
+        notifications.flatMap((notification) => {
+          const ref = extractAgentNotificationThreadRef(notification);
+          if (ref?.environmentId !== environmentId || ref.threadId !== threadId) {
+            return [];
+          }
+          return [Notifications.dismissNotificationAsync(notification.request.identifier)];
+        }),
+      ),
+    )
+    .catch(() => undefined);
+}
 
 /** Called with the workspace pathname on every root navigation state change. */
 export function setAgentNotificationPathname(pathname: string): void {
   deepLinkOnScreen = threadDeepLinkOnScreen(pathname);
   setAndroidThreadOnScreen(deepLinkOnScreen);
+  if (deepLinkOnScreen !== null) {
+    const ref = parseThreadDeepLink(deepLinkOnScreen);
+    if (ref !== null) {
+      dismissPresentedThreadNotifications(ref.environmentId, ref.threadId);
+    }
+  }
 }
 
 /**

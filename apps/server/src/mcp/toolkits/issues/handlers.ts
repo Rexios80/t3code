@@ -1,12 +1,11 @@
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   IssueOperationError,
   threadIssueKeysEqual,
   type IssueDetail,
   type IssueRef,
-  type OrchestrationV2ThreadShell,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/issue";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -14,6 +13,7 @@ import * as Option from "effect/Option";
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
+import { endedNote } from "../../../sourceControl/mergedListPage.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -119,11 +119,16 @@ const make = Effect.gen(function* () {
       return { ...resolved, url: input.url } satisfies ResolvedTarget;
     }
     if (input.key === undefined) return yield* new IssueTargetIncompleteError();
-    const scope = yield* requireProjectScope(input.projectId, { key: input.key });
+    // Every tracker's keys are numbers, shown as #7, or case-insensitive like ENG-7; links store them
+    // canonical.
+    const key = input.key
+      .trim()
+      .replace(/^#(?=\d+$)/, "")
+      .toUpperCase();
+    const scope = yield* requireProjectScope(input.projectId, { key });
     return {
       ...scope,
-      // Every tracker's keys are numbers or case-insensitive like ENG-7; links store them canonical.
-      key: input.key.trim().toUpperCase(),
+      key,
       url: null,
       writable: true,
     } satisfies ResolvedTarget;
@@ -148,7 +153,9 @@ const make = Effect.gen(function* () {
   });
 
   const readIssue = (target: ResolvedTarget) =>
-    target.issue === undefined ? issues.detail(refOf(target)) : Effect.succeed(target.issue);
+    target.issue === undefined
+      ? issues.detail({ ...refOf(target), brief: true })
+      : Effect.succeed(target.issue);
 
   /** A link needs the issue's URL, which a key-only reference does not carry; one read fills it. */
   const linkFailure = <E>(cause: Cause.Cause<E>) =>
@@ -170,6 +177,7 @@ const make = Effect.gen(function* () {
           state: input.state ?? "open",
           ...(input.query === undefined ? {} : { query: input.query }),
           ...(input.limit === undefined ? {} : { limit: input.limit }),
+          cutToLimit: true,
           ...(input.cursors === undefined ? {} : { cursors: input.cursors }),
         });
         return {
@@ -190,10 +198,26 @@ const make = Effect.gen(function* () {
             commentCount: entry.commentCount,
           })),
           nextCursors: result.nextCursors,
-          errors: result.errors.map((error) => ({
-            projectId: error.projectId,
-            message: error.message,
-          })),
+          errors: [
+            ...result.errors.map((error) => ({
+              projectId: error.projectId,
+              message: error.message,
+            })),
+            ...(result.ended ?? []).map(({ projectId, host, scope }) => ({
+              projectId,
+              message: endedNote({
+                name: scope,
+                rows: "issues",
+                cursorField: Object.keys(result.nextCursors).length === 0 ? null : "nextCursors",
+                searches:
+                  result.trackers.find((tracker) => tracker.host === host)?.capabilities?.search ===
+                  true,
+                query: input.query,
+                state: input.state,
+                limit: input.limit,
+              }),
+            })),
+          ],
         };
       }),
     ),
@@ -269,6 +293,92 @@ const make = Effect.gen(function* () {
         return identityOf(target);
       }),
     ),
+    update_issue: McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        if (
+          input.labels !== undefined &&
+          (input.addLabels !== undefined || input.removeLabels !== undefined)
+        ) {
+          return yield* new IssueOperationError({
+            operation: "update",
+            detail: "Pass either `labels` or `addLabels`/`removeLabels`, not both.",
+          });
+        }
+        if (
+          input.assignees !== undefined &&
+          (input.addAssignees !== undefined || input.removeAssignees !== undefined)
+        ) {
+          return yield* new IssueOperationError({
+            operation: "update",
+            detail: "Pass either `assignees` or `addAssignees`/`removeAssignees`, not both.",
+          });
+        }
+        const target = yield* resolveTarget(input);
+        const ref = refOf(target);
+        const needsExisting =
+          input.addLabels !== undefined ||
+          input.removeLabels !== undefined ||
+          input.addAssignees !== undefined ||
+          input.removeAssignees !== undefined;
+        const current = needsExisting ? yield* readIssue(target) : undefined;
+
+        const mergeCaseInsensitive = (
+          existing: ReadonlyArray<string>,
+          add: ReadonlyArray<string> | undefined,
+          remove: ReadonlyArray<string> | undefined,
+        ) => {
+          const removeSet = new Set((remove ?? []).map((value) => value.toLowerCase()));
+          const next = existing.filter((value) => !removeSet.has(value.toLowerCase()));
+          const seen = new Set(next.map((value) => value.toLowerCase()));
+          for (const added of add ?? []) {
+            if (!seen.has(added.toLowerCase())) {
+              seen.add(added.toLowerCase());
+              next.push(added);
+            }
+          }
+          return next;
+        };
+
+        let labels = input.labels;
+        if (
+          current !== undefined &&
+          (input.addLabels !== undefined || input.removeLabels !== undefined)
+        ) {
+          labels = mergeCaseInsensitive(
+            current.labels.map((label) => label.name),
+            input.addLabels,
+            input.removeLabels,
+          );
+        }
+
+        let assignees = input.assignees;
+        if (
+          current !== undefined &&
+          (input.addAssignees !== undefined || input.removeAssignees !== undefined)
+        ) {
+          const rawDelta = [...(input.addAssignees ?? []), ...(input.removeAssignees ?? [])];
+          const viewer = rawDelta.some((login) => login.trim().toLowerCase() === "@me")
+            ? yield* issues.viewerLogin(ref)
+            : undefined;
+          const resolveLogin = (login: string) =>
+            login.trim().toLowerCase() === "@me" && viewer !== undefined ? viewer : login.trim();
+          assignees = mergeCaseInsensitive(
+            current.assignees.map((actor) => actor.login),
+            input.addAssignees?.map(resolveLogin),
+            input.removeAssignees?.map(resolveLogin),
+          );
+        }
+
+        yield* issues.update({
+          ...ref,
+          ...(input.title === undefined ? {} : { title: input.title }),
+          ...(input.body === undefined ? {} : { body: input.body }),
+          ...(labels === undefined ? {} : { labels }),
+          ...(assignees === undefined ? {} : { assignees }),
+        });
+        return identityOf(target);
+      }),
+    ),
     link_issue: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(input.threadId);
@@ -281,6 +391,11 @@ const make = Effect.gen(function* () {
             operation: "link",
             detail: `Project ${projectId} has no ${target.host} issue tracker for ${target.scope}.`,
           });
+        }
+        // The linked row already has its name, and linking again changes nothing.
+        const linked = thread.issues?.find((link) => threadIssueKeysEqual(link, target));
+        if (linked !== undefined) {
+          return { ...identityOf(target), url: target.url ?? linked.url, alreadyLinked: true };
         }
         // Reading the issue proves it exists and names it for the thread's row.
         const issue = target.issue ?? (yield* issues.linkMetadata(refOf(target)));

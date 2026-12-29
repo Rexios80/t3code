@@ -1,3 +1,4 @@
+import { providerUpdateCheckFailed } from "@t3tools/client-runtime/provider-update";
 import { useAtomValue } from "@effect/atom-react";
 import {
   canRemoveRoute,
@@ -13,22 +14,27 @@ import {
   signsInThroughConnect,
 } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   runAtomCommand,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
-import { serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
+import {
+  refusedUpdateReason,
+  serverUpdateFailureText,
+  splitMoreInfoLink,
+} from "@t3tools/client-runtime/state/server";
 import {
   AuthEnvironmentMaintainScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
-  type EnvironmentId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
-import { msg } from "gt-i18n";
+import { msg, part, plural } from "gt-i18n";
 import { useRef, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -47,6 +53,7 @@ import {
   updateOutdatedServer,
   useEnvironmentScope,
 } from "../../state/server.ts";
+import { environmentThreadShells } from "../../state/threads.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -80,6 +87,10 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
   if (entry === undefined) return null;
   const routes = connectionRoutes(entry);
   const ids = routes.map((route) => connectionRouteId(route.target));
+  const armedRoute = routes.find((route) => connectionRouteId(route.target) === armed);
+  if (armed !== null && (armedRoute === undefined || !canRemoveRoute(routes, armedRoute))) {
+    setArmed(null);
+  }
   const connected = presentation?.connection.phase === "connected";
   const activeId =
     connected && Option.isSome(prepared) ? connectionRouteId(prepared.value.target) : null;
@@ -209,6 +220,67 @@ function supportsEnvironmentUpdate(capabilities: {
   );
 }
 
+/** Puts the host machine running this environment to sleep after an inline confirmation. */
+export function PowerSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly connected: boolean;
+}) {
+  const m = useMessages();
+  const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
+  const canSleep = useAtomValue(serverEnvironment.sleepHost.permissionAtom(props.environmentId));
+  const threads = useAtomValue(environmentThreadShells.environmentThreadsAtom(props.environmentId));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  if (!props.connected || !canSleep || config?.environment.capabilities.hostSleep !== true) {
+    return null;
+  }
+  const runningCount = threads.filter(
+    (thread) =>
+      thread.status === "preparing" || thread.status === "starting" || thread.status === "running",
+  ).length;
+  const runSleep = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.sleepHost, {
+      environmentId: props.environmentId,
+      input: {},
+    });
+    setBusy(false);
+    if (result._tag === "Success") setNotice(mNow(msg("Putting this machine to sleep.")));
+    else setError(failureText(result, mNow));
+  };
+  const confirmTitle =
+    runningCount > 0
+      ? m(
+          msg`${plural(
+            { count: runningCount },
+            {
+              one: part`Tap again to put to sleep. ${{ count: runningCount }} agent is running.`,
+              other: part`Tap again to put to sleep. ${{ count: runningCount }} agents are running.`,
+            },
+          )}`,
+        )
+      : m(msg("Tap again to put this machine to sleep."));
+
+  return (
+    <GroupedSection title={m(msg("Power"))}>
+      <ConfirmRow
+        icon="moon"
+        title={busy ? m(msg("Putting to sleep…")) : m(msg("Put to sleep"))}
+        confirmTitle={confirmTitle}
+        destructive={runningCount > 0}
+        disabled={busy}
+        onConfirm={() => void runSleep()}
+      />
+      {notice === null ? null : <TextBlock lines={[notice]} />}
+      {error === null ? null : <TextBlock lines={[error]} tone="danger" />}
+    </GroupedSection>
+  );
+}
+
 /** The T3 Code version on the environment, a release check and the update itself. */
 export function ServerUpdateSection(props: {
   readonly environmentId: EnvironmentId;
@@ -234,6 +306,8 @@ export function ServerUpdateSection(props: {
   const updatesDenial = managedUpdatesDenial(managedPolicy, m);
   const running = state.status === "running";
   const release = check !== null && check.fromVersion === version ? check : null;
+  // A check on an outdated server asks the host itself, so its version is current.
+  const versionIsCurrent = props.connected || (props.outdated && release !== null);
   const canUpdate = props.outdated
     ? true
     : props.connected &&
@@ -299,10 +373,22 @@ export function ServerUpdateSection(props: {
           ? m(msg("You are up to date."))
           : m(msg`Version ${{ version: release.targetVersion }} is available.`);
 
+  const refusal =
+    release?.targetVersion != null ? refusedUpdateReason(config, release.targetVersion) : null;
+  const failureMessage =
+    error ?? (state.status === "failed" ? serverUpdateFailureText(state, m) : refusal);
+  const failure = failureMessage === null ? null : splitMoreInfoLink(failureMessage);
+
   return (
     <GroupedSection title="T3 Code">
       <TextBlock
-        title={version === null ? m(msg("Update required")) : m(msg`Version ${{ version }}`)}
+        title={
+          version === null
+            ? m(msg("Update required"))
+            : versionIsCurrent
+              ? m(msg`Version ${{ version }}`)
+              : m(msg`Last known host version ${{ version }}`)
+        }
         lines={[
           managedPolicy === undefined
             ? undefined
@@ -322,10 +408,12 @@ export function ServerUpdateSection(props: {
           onPress={() => openUrl(supportUrl)}
         />
       )}
-      {error !== null || state.status === "failed" ? (
-        <TextBlock
-          lines={[error ?? (state.status === "failed" ? serverUpdateFailureText(state, m) : null)]}
-          tone="danger"
+      {failure === null ? null : <TextBlock lines={[failure.text]} tone="danger" />}
+      {failure?.moreInfoUrl ? (
+        <ActionRow
+          icon="safari"
+          title={m(msg("More info"))}
+          onPress={() => openUrl(failure.moreInfoUrl!)}
         />
       ) : null}
       {updatesDenial !== undefined ? null : (
@@ -338,7 +426,10 @@ export function ServerUpdateSection(props: {
           onPress={() => void runCheck()}
         />
       )}
-      {release?.targetVersion != null && canUpdate && updatesDenial === undefined ? (
+      {release?.targetVersion != null &&
+      canUpdate &&
+      refusal === null &&
+      updatesDenial === undefined ? (
         <ConfirmRow
           icon="arrow.up.circle"
           title={
@@ -449,8 +540,14 @@ export function ProvidersSection(props: { readonly environmentId: EnvironmentId 
           const name = provider.displayName ?? provider.driver;
           const installed = provider.installed
             ? (provider.version ?? m(msg("Version unknown")))
-            : m(msg("Not installed"));
-          const latest = provider.versionAdvisory?.latestVersion;
+            : provider.driver !== "acpRegistry" && isProviderCheckPending(provider)
+              ? m(msg("Checking…"))
+              : m(msg("Not installed"));
+          const checkFailed = providerUpdateCheckFailed(
+            provider.versionAdvisory,
+            provider.compatibilityAdvisory,
+          );
+          const latest = checkFailed ? null : provider.versionAdvisory?.latestVersion;
           const update = provider.updateState;
           const providerUpdating = updatingProviders.has(provider.instanceId);
           return (
@@ -464,6 +561,7 @@ export function ProvidersSection(props: { readonly environmentId: EnvironmentId 
                   update === undefined || update.status === "idle"
                     ? undefined
                     : (update.message ?? m(PROVIDER_UPDATE_LABELS[update.status])),
+                  checkFailed ? m(msg("Could not check for updates")) : undefined,
                   provider.compatibilityAdvisory?.message,
                   provider.unavailableReason ?? provider.message,
                   provider.versionAdvisory?.status === "behind_latest" &&

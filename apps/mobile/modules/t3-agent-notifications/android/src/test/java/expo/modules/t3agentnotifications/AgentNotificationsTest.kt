@@ -838,4 +838,51 @@ class AgentNotificationsCompletionTest : AgentNotificationsFixture() {
     AgentNotifications.receive(context, update("revoked-permission", true))
     assertEquals(1, manager.activeNotifications.size)
   }
+
+  @Test
+  fun dismissAlertGroupCancelsThreadNotificationAndOrdersAgainstLateDeliveries() {
+    val now = System.currentTimeMillis()
+    val group = """["environment","thread"]"""
+    val base = update("alert-1", false) + mapOf(
+      "alert_group" to group,
+      "updated_at" to now.toString(),
+    )
+    AgentNotifications.receive(context, base)
+    assertEquals(listOf(group), AgentNotifications.activeAlertGroups(context))
+
+    // A stale dismiss older than the delivered alert is ignored.
+    AgentNotifications.receive(
+      context,
+      base.filterKeys { !it.startsWith("alert_") } + mapOf(
+        "updated_at" to (now - 1000).toString(),
+        "dismiss_alert_group" to group,
+      )
+    )
+    assertEquals(listOf(group), AgentNotifications.activeAlertGroups(context))
+
+    // A newer dismiss cancels the alert and prevents an older late alert from resurfacing.
+    AgentNotifications.receive(
+      context,
+      base.filterKeys { !it.startsWith("alert_") } + mapOf(
+        "updated_at" to (now + 1000).toString(),
+        "dismiss_alert_group" to group,
+      )
+    )
+    assertTrue(AgentNotifications.activeAlertGroups(context).isEmpty())
+
+    AgentNotifications.receive(
+      context,
+      base + mapOf("alert_id" to "late-alert", "updated_at" to (now + 500).toString())
+    )
+    assertTrue(AgentNotifications.activeAlertGroups(context).isEmpty())
+
+    // A newer alert after the dismiss posts normally, and dismissThread cancels it directly.
+    AgentNotifications.receive(
+      context,
+      base + mapOf("alert_id" to "fresh-alert", "updated_at" to (now + 2000).toString())
+    )
+    assertEquals(listOf(group), AgentNotifications.activeAlertGroups(context))
+    AgentNotifications.dismissThread(context, group)
+    assertTrue(AgentNotifications.activeAlertGroups(context).isEmpty())
+  }
 }

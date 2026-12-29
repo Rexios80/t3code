@@ -129,7 +129,11 @@ export const ReviewCommentCard = memo(function ReviewCommentCard(props: {
     () => JSON.stringify(nativeReviewDiffTheme),
     [nativeReviewDiffTheme],
   );
-  const nativeStyleJson = JSON.stringify({ ...nativeReviewDiffStyle, wordWrap: false });
+  const nativeStyleJson = JSON.stringify({
+    ...nativeReviewDiffStyle,
+    wordWrap: false,
+    diffLayout: "stacked",
+  });
   const nativeDiffHeight = useMemo(
     () =>
       Math.min(

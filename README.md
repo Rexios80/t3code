@@ -12,7 +12,6 @@
   <a href="https://github.com/Rexios80/t3code/releases"><strong>Download</strong></a> ·
   <a href="https://testflight.apple.com/join/gKedTh5g"><strong>iOS TestFlight</strong></a> ·
   <a href="https://github.com/Rexios80/t3code/issues">Issues</a> ·
-  <a href="./fork/patches.json">Patch List</a> ·
   <a href="https://github.com/pingdotgg/t3code">Upstream T3 Code</a>
 </p>
 
@@ -21,7 +20,7 @@
 
 ## What's added on top of upstream
 
-R5 Code tracks upstream T3 Code nightly releases and applies the patch branches listed in [`fork/patches.json`](./fork/patches.json). Many of the changes smooth out workflows with Antigravity and agentic PR review, alongside desktop and mobile quality-of-life improvements:
+R5 Code tracks upstream T3 Code nightly releases on the `fork` branch. Many of the changes smooth out workflows with Antigravity and agentic PR review, alongside desktop and mobile quality-of-life improvements:
 
 ### Review & PRs
 
@@ -47,8 +46,6 @@ R5 Code tracks upstream T3 Code nightly releases and applies the patch branches 
 - **Improved simulator and device tools:** Prefers already-booted simulators in `device_open`, shuts down idle auto-booted virtual devices, includes never-booted iPad simulators in `device_list`, and adds `device_exec`, `device_detail`, and `device_action` MCP tools.
 - **R5 Code branding:** Separate app name, bundle IDs (`dev.rexios.r5code` / `dev.rexios.r5code.mobile`), Aurora Twilight theme art, splash screens, and app icons.
 
-Patches that have an upstream PR are dropped automatically once merged upstream.
-
 ## Download
 
 Grab the latest build from [GitHub Releases](https://github.com/Rexios80/t3code/releases) or join the [iOS TestFlight](https://testflight.apple.com/join/gKedTh5g). Releases are published as pre-releases and support in-app auto-updates on desktop.
@@ -69,11 +66,11 @@ Grab the latest build from [GitHub Releases](https://github.com/Rexios80/t3code/
 
 ## How nightly builds work
 
-The [`Fork Nightly Release`](./.github/workflows/fork-release.yml) workflow runs every 6 hours (and on manual dispatch), followed automatically by [`Fork Mobile Release`](./.github/workflows/fork-mobile-release.yml):
+The [`Fork Nightly Release`](./.github/workflows/fork-release.yml) workflow runs on pushes to `fork`, on a daily schedule (to merge upstream nightlies), and on manual dispatch, followed automatically by [`Fork Mobile Release`](./.github/workflows/fork-mobile-release.yml):
 
-1. Resolves the latest upstream nightly tag from `pingdotgg/t3code`.
-2. Replays every active branch in [`fork/patches.json`](./fork/patches.json), followed by [`fork/build-desktop-artifact.patch`](./fork/build-desktop-artifact.patch) and [`fork/r5-branding.patch`](./fork/r5-branding.patch).
-3. Skips building if the combined upstream + patch fingerprint already matches the latest release.
+1. On scheduled/manual syncs, merges the latest upstream nightly tag from `pingdotgg/t3code` into `fork` (keeping `.github/workflows/` pinned to `fork`) and updates [`fork/upstream-state.json`](./fork/upstream-state.json).
+2. Skips building if the current `fork` commit already has a published release (unless forced).
+3. Applies build-time copy/config branding via [`fork/scripts/apply-branding.mjs`](./fork/scripts/apply-branding.mjs) and installs R5 icons/assets.
 4. Builds desktop installers for macOS arm64, Windows x64, Linux x64, and Linux arm64, then publishes the release and updates the `update-feed` release for the desktop auto-updater.
 5. Builds the iOS app (uploaded and distributed to TestFlight) and signed Android APK (attached to the GitHub Release).
 

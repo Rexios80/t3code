@@ -6,8 +6,11 @@ import {
   reconcileThreadPullRequestSnapshots,
 } from "@t3tools/client-runtime/state/pull-requests";
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
-import type { EnvironmentId, PullRequestSummary, ThreadPullRequestLink } from "@t3tools/contracts";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestSummary } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useCallback } from "react";
 
 import { appAtomRegistry } from "./registry.ts";
@@ -37,7 +40,7 @@ export function observePullRequestSummary(
   const link = sourceControlClients.parseChangeRequestUrl(summary.url)?.link;
   if (link === undefined) return;
   const key = observationKey(environmentId, link);
-  const { state, isDraft, title, updatedAt } = summary;
+  const { state, isDraft, title, updatedAt, viewerSignedOff } = summary;
   registry.update(pullRequestObservationsAtom, (current) => {
     const previous = current.get(key);
     // A late answer read before a merge must not reopen it.
@@ -46,7 +49,13 @@ export function observePullRequestSummary(
     }
     const next = new Map(current);
     next.delete(key);
-    next.set(key, { state, isDraft, title, updatedAt });
+    next.set(key, {
+      state,
+      isDraft,
+      title,
+      updatedAt,
+      ...(state === "open" && viewerSignedOff === true ? { viewerSignedOff: true } : {}),
+    });
     for (const oldest of next.keys()) {
       if (next.size <= MAX_OBSERVATIONS) break;
       next.delete(oldest);

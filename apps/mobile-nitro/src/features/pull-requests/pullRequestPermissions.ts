@@ -5,13 +5,16 @@ import {
   canEditPullRequestMaintainerEdits,
   canResolvePullRequestThread,
 } from "@t3tools/client-runtime/pull-request-editing";
-import { canReactPullRequestComment } from "@t3tools/client-runtime/pull-request-reactions";
+import {
+  canReactPullRequestComment,
+  canReactPullRequestDescription,
+} from "@t3tools/client-runtime/pull-request-reactions";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   PullRequestComment,
   PullRequestDetail,
   PullRequestReviewThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
 
 import { useMemo } from "react";
 
@@ -43,6 +46,15 @@ export function usePullRequestPermissions(
   const canSetReaction = useAtomValue(pullRequests.setReaction.permissionAtom(environmentId));
   const canRequestReviewers = useAtomValue(
     pullRequests.requestReviewers.permissionAtom(environmentId),
+  );
+  const canSetLocalSignOffPermission = useAtomValue(
+    pullRequests.setLocalSignOff.permissionAtom(environmentId),
+  );
+  const supportsLocalSignOff = useAtomValue(
+    forgeEnvironmentsAtom,
+    (environments) =>
+      environments.find((environment) => environment.environmentId === environmentId)
+        ?.pullRequestLocalSignOff === true,
   );
   return useMemo(
     () => ({
@@ -89,7 +101,7 @@ export function usePullRequestPermissions(
         pr?.capabilities.labels === true &&
         pr.viewerPermissions.labels !== false,
       canSetLabels,
-      canReact: connected && canSetReaction && pr?.capabilities.reactions === true,
+      canReact: connected && canSetReaction && pr !== null && canReactPullRequestDescription(pr),
       canReactComment: (comment: Pick<PullRequestComment, "kind">) =>
         connected && canSetReaction && pr !== null && canReactPullRequestComment(pr, comment),
       canRequestReviewers:
@@ -98,6 +110,8 @@ export function usePullRequestPermissions(
         pr?.state === "open" &&
         pr.capabilities.reviewers.request &&
         pr.viewerPermissions.requestReviewers,
+      supportsLocalSignOff,
+      canSetLocalSignOff: connected && supportsLocalSignOff && canSetLocalSignOffPermission,
       canUpdate,
       verdicts:
         connected && canReview && pr?.state === "open"
@@ -113,11 +127,13 @@ export function usePullRequestPermissions(
       canResolve,
       canReview,
       canSetLabels,
+      canSetLocalSignOffPermission,
       canSetReaction,
       canUpdate,
       canUpdateComment,
       canWrite,
       connected,
+      supportsLocalSignOff,
       pr,
     ],
   );

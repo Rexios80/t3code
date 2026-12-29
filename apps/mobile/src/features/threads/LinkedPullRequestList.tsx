@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { ThreadPullRequestLink } from "@t3tools/contracts";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import {
@@ -82,6 +82,7 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
         )
       : null;
   const watching = open && link.watch !== undefined;
+  const signedOff = open && snapshot?.viewerSignedOff === true;
   const additions = snapshot?.additions ?? 0;
   const deletions = snapshot?.deletions ?? 0;
   const term = changeRequestTermKind(
@@ -126,6 +127,7 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
               ? gt`checks failing`
               : gt`checks pending`,
         review?.accessibleLabel,
+        signedOff ? gt`Signed off locally` : undefined,
       ]
         .filter(Boolean)
         .join(", ")}
@@ -196,6 +198,13 @@ export const LinkedPullRequestRow = memo(function LinkedPullRequestRow(props: {
           ) : null}
           {review ? (
             <SymbolView name={review.icon} size={13} tintColorClassName={review.tint} />
+          ) : null}
+          {signedOff ? (
+            <SymbolView
+              name="hand.thumbsup.fill"
+              size={13}
+              tintColorClassName="accent-adaptive-sky-600-400"
+            />
           ) : null}
           {additions + deletions > 0 || snapshot?.updatedAt ? (
             <View

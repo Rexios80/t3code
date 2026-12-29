@@ -1,18 +1,23 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
 import {
-  WorktreeMcpFailure,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-  VcsListRefsInput,
-  VcsListRefsResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
+  WorktreeMcpExecInput,
+  WorktreeMcpExecResult,
+  WorktreeMcpFailure,
   WorktreeMcpHandoffInput,
   WorktreeMcpHandoffResult,
   WorktreeMcpStatusResult,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeMcp";
 import * as Schema from "effect/Schema";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
@@ -27,7 +32,7 @@ const WorktreeToolFailure = Schema.Union([WorktreeMcpFailure, OrchestratorMcpFai
 
 const WorktreeHandoffTool = Tool.make("t3_worktree_handoff", {
   description:
-    "Move THIS thread into a new git worktree on a new branch. Runs the setup script by default. A separate agent in a worktree: `t3_thread_launch` with `workspaceStrategy`. Call last in your turn. The move ends the live session. `continuationPrompt` resumes work there next turn. Without it, the thread waits. The worktree stays after the thread is deleted. Fails if this thread has a worktree.",
+    "Move THIS thread to a new git worktree and branch; `git worktree add` does not. Call last in your turn; the next resumes the task there. Separate agent: `t3_thread_launch` with `workspaceStrategy`. Already in a worktree: use `git worktree add`. Deleting the thread keeps the worktree.",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,
@@ -84,8 +89,42 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const GitExecTool = Tool.make("t3_git_exec", {
+  description:
+    'Run a non-interactive `git` command in this thread\'s checkout/worktree without shelling out (e.g. `["add", "file.ts"]`, `["commit", "-m", "msg"]`, `["tag", "v1.0.0"]`, `["fetch", "origin", "main"]`, `["rebase", "origin/main"]`, `["rebase", "--continue"]`, `["push", "origin", "v1.0.0"]`, `["push", "--force-with-lease"]`). `GIT_EDITOR=true` is already set, so `["rebase", "--continue"]` runs non-interactively without `-c core.editor=true`. Supports pushes to configured remotes and open contributor-fork PRs with maintainer edits enabled (skipping LFS lock verification on fork pushes). Blocks destructive operations (`reset --hard`, `clean`, `branch -D`, `tag -d/-f`, `push --force`, remote deletes, force/bulk tag pushes), arbitrary remote URLs, and pushes to protected/default branches.',
+  parameters: WorktreeMcpExecInput,
+  success: WorktreeMcpExecResult,
+  failure: WorktreeToolFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Run git command")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const GitStackTool = Tool.make("t3_git_stack", {
+  description:
+    'Run a non-interactive `gh stack` command in this thread\'s checkout/worktree (e.g. `["view", "--json"]`, `["rebase", "--upstack"]`, `["submit", "--auto"]`, `["push"]`, `["sync", "--prune"]`, `["checkout", "<branch>"]`). Excludes `merge` (use `pull_request_merge`) and `--force`.',
+  parameters: WorktreeMcpExecInput,
+  success: WorktreeMcpExecResult,
+  failure: WorktreeToolFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Run gh stack command")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const WorktreeToolkit = Toolkit.make(
   WorktreeHandoffTool,
   WorktreeStatusTool,
   WorktreeListTool,
+  GitExecTool,
+  GitStackTool,
 );

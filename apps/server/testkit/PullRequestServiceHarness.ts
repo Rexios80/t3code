@@ -1,13 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  CommandId,
-  EventId,
-  type OrchestrationProjectShell,
-  type RepositoryIdentity,
-  type ServerSettings,
-  SourceControlProviderKind,
-} from "@t3tools/contracts";
+import { CommandId, EventId } from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { PullRequestProviderApi } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -33,6 +30,7 @@ import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import * as ThreadViewers from "../src/orchestration-v2/ThreadViewers.ts";
 import * as TurnItemPositionStore from "../src/orchestration-v2/TurnItemPositionStore.ts";
 import * as PullRequestFilesViewed from "../src/persistence/PullRequestFilesViewed.ts";
+import * as PullRequestLocalSignOffs from "../src/persistence/PullRequestLocalSignOffs.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ProjectEnrichmentService from "../src/project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../src/project/ProjectFaviconResolver.ts";
@@ -253,6 +251,7 @@ export function makePullRequestServiceHarness(
         ? SourceControlRateLimit.layer
         : Layer.succeed(SourceControlRateLimit.SourceControlRateLimit, input.rateLimits),
       PullRequestFilesViewed.layer.pipe(Layer.provide(layerDatabase)),
+      PullRequestLocalSignOffs.layer.pipe(Layer.provide(layerDatabase)),
     ).pipe(Layer.provideMerge(NodeCrypto.layer));
 
     const layerAll = PullRequestService.layer.pipe(Layer.provideMerge(layerDeps));

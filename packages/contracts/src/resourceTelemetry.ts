@@ -26,7 +26,7 @@ export const HostPressureAgent = Schema.Struct({
 });
 export type HostPressureAgent = typeof HostPressureAgent.Type;
 
-export const HOST_PRESSURE_KINDS = ["memory", "disk", "cpu", "io"] as const;
+export const HOST_PRESSURE_KINDS = ["memory", "disk", "battery", "cpu", "io"] as const;
 export const HostPressureKind = Schema.Literals(HOST_PRESSURE_KINDS);
 export type HostPressureKind = typeof HostPressureKind.Type;
 
@@ -37,10 +37,13 @@ export type HostPressureKind = typeof HostPressureKind.Type;
 export const HostPressureSevereSince = Schema.Struct({
   memory: Schema.optionalKey(NonNegativeInt),
   disk: Schema.optionalKey(NonNegativeInt),
+  battery: Schema.optionalKey(NonNegativeInt),
   cpu: Schema.optionalKey(NonNegativeInt),
   io: Schema.optionalKey(NonNegativeInt),
 });
 export type HostPressureSevereSince = typeof HostPressureSevereSince.Type;
+
+const BatteryPercent = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
 /** Whether work on the machine is stalling, by cause. Busy is not stalling. */
 export const HostPressure = Schema.Struct({
@@ -51,6 +54,10 @@ export const HostPressure = Schema.Struct({
   io: HostPressureLevel,
   /** Free space where T3 keeps its data and worktrees. */
   disk: HostPressureLevel,
+  /** Low battery while discharging; omitted when plugged in, above threshold, or absent. */
+  battery: Schema.optionalKey(HostPressureLevel),
+  /** Battery percentage while under battery pressure; omitted when calm or absent. */
+  batteryPercent: Schema.optionalKey(Schema.NullOr(BatteryPercent)),
   /** Free bytes on the fullest of those volumes, coarsely rounded; null when unreadable. */
   diskFreeBytes: Schema.NullOr(NonNegativeInt),
   /** The largest agents by the resource under pressure; empty while memory and CPU are calm. */
@@ -81,7 +88,13 @@ export const CALM_HOST_PRESSURE: HostPressure = {
 const HOST_PRESSURE_RANK = { none: 0, elevated: 1, severe: 2 } as const;
 
 export function worstHostPressureLevel(pressure: HostPressure): HostPressureLevel {
-  return [pressure.memory, pressure.cpu, pressure.io, pressure.disk].reduce((worst, level) =>
+  return [
+    pressure.memory,
+    pressure.cpu,
+    pressure.io,
+    pressure.disk,
+    pressure.battery ?? "none",
+  ].reduce((worst, level) =>
     HOST_PRESSURE_RANK[level] > HOST_PRESSURE_RANK[worst] ? level : worst,
   );
 }
@@ -129,8 +142,34 @@ export const HostDiskSnapshot = Schema.Struct({
   totalBytes: NonNegativeInt,
   /** True when T3 Code keeps its data or worktrees on this volume. */
   isT3Storage: Schema.optionalKey(Schema.Boolean),
+  /** A Windows drive mounted in WSL can also hold the distro's virtual disk. */
+  isWslDrive: Schema.optionalKey(Schema.Boolean),
 });
 export type HostDiskSnapshot = typeof HostDiskSnapshot.Type;
+
+export const HostBatteryState = Schema.Literals([
+  "charging",
+  "discharging",
+  "full",
+  "not-charging",
+  "unknown",
+]);
+export type HostBatteryState = typeof HostBatteryState.Type;
+
+export const HostBatterySnapshot = Schema.Struct({
+  percent: BatteryPercent,
+  onAcPower: Schema.Boolean,
+  state: HostBatteryState,
+  timeRemainingMinutes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+});
+export type HostBatterySnapshot = typeof HostBatterySnapshot.Type;
+
+export function hostBatteryPressureLevel(battery: HostBatterySnapshot): HostPressureLevel {
+  if (battery.onAcPower || battery.state === "charging" || battery.state === "full") return "none";
+  if (battery.percent <= 10) return "severe";
+  if (battery.percent <= 20) return "elevated";
+  return "none";
+}
 
 export const HostResourcesSnapshot = Schema.Struct({
   sampledAt: NonNegativeInt,
@@ -143,6 +182,8 @@ export const HostResourcesSnapshot = Schema.Struct({
   diskTotalBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** Mounted local storage volumes on the host; absent from older servers or when unreadable. */
   disks: Schema.optionalKey(Schema.Array(HostDiskSnapshot)),
+  /** Host battery reading; absent on machines without a battery or older servers. */
+  battery: Schema.optionalKey(Schema.NullOr(HostBatterySnapshot)),
 });
 export type HostResourcesSnapshot = typeof HostResourcesSnapshot.Type;
 
@@ -477,6 +518,7 @@ export const ShellEnvironmentPatch = Schema.Struct({
   SSL_CERT_DIR: Schema.optionalKey(Schema.NullOr(Schema.String)),
   NODE_EXTRA_CA_CERTS: Schema.optionalKey(Schema.NullOr(Schema.String)),
   T3CODE_TELEMETRY_ENABLED: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  T3CODE_TELEMETRY_TIER: Schema.optionalKey(Schema.NullOr(Schema.String)),
   DO_NOT_TRACK: Schema.optionalKey(Schema.NullOr(Schema.String)),
   T3CODE_FEATURE_FLAGS: Schema.optionalKey(Schema.NullOr(Schema.String)),
   T3CODE_RELEASE_BASE_URL: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -494,17 +536,40 @@ export type ShellEnvironmentPatch = typeof ShellEnvironmentPatch.Type;
 export const DesktopShellEnvironmentSnapshot = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("shellEnvironment"),
+  /** A login shell answered with a PATH. It can be a fallback shell, not the user's own. */
   discovered: Schema.Boolean,
+  /** The user's own login shell answered, so this environment holds its telemetry opt-outs. */
+  profileKnown: Schema.optionalKey(Schema.Boolean),
   platform: Schema.String,
   environment: ShellEnvironmentPatch,
 });
 export type DesktopShellEnvironmentSnapshot = typeof DesktopShellEnvironmentSnapshot.Type;
+
+/** Why Electron reports that the main window's renderer process is gone. */
+export const DESKTOP_RENDERER_GONE_REASONS = [
+  "abnormal-exit",
+  "killed",
+  "crashed",
+  "oom",
+  "launch-failed",
+  "integrity-failure",
+  "memory-eviction",
+] as const;
+
+/** The main window's renderer process died. It carries the reason only. */
+export const DesktopRendererGoneReport = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("desktopRendererGone"),
+  reason: Schema.Literals(DESKTOP_RENDERER_GONE_REASONS),
+});
+export type DesktopRendererGoneReport = typeof DesktopRendererGoneReport.Type;
 
 export const DesktopHostTelemetryMessage = Schema.Union([
   DesktopHostTelemetryHello,
   DesktopShellEnvironmentSnapshot,
   DesktopHostTelemetrySnapshot,
   DesktopUpdateStatusReport,
+  DesktopRendererGoneReport,
 ]);
 export type DesktopHostTelemetryMessage = typeof DesktopHostTelemetryMessage.Type;
 

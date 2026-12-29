@@ -1,4 +1,5 @@
-import type { PullRequestRef, PullRequestStack, ThreadPullRequestLink } from "@t3tools/contracts";
+import type { PullRequestRef, PullRequestStack } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 /** Why a stack cannot merge through a layer; each client words it. */
@@ -31,6 +32,17 @@ export function pullRequestStackMergeScope(stack: PullRequestStack, number: numb
   return { position: position + 1, layers, heads, blocker };
 }
 
+/** The adjacent layer in `stack` relative to `number` (-1 toward base, +1 toward top). */
+export function adjacentPullRequestStackLayer(
+  stack: PullRequestStack,
+  number: number,
+  delta: -1 | 1,
+): PullRequestStack["layers"][number] | null {
+  const index = stack.layers.findIndex((layer) => layer.number === number);
+  if (index < 0) return null;
+  return stack.layers[index + delta] ?? null;
+}
+
 /** Saved membership supplies navigation while offline, never revisions for a merge. */
 export function savedPullRequestStack(
   links: readonly ThreadPullRequestLink[],
@@ -38,6 +50,7 @@ export function savedPullRequestStack(
 ): PullRequestStack | null {
   const matches = links.filter(
     (link) =>
+      link.source !== "stack-dismissed" &&
       link.host.toLowerCase() === reference.host?.toLowerCase() &&
       link.repository.toLowerCase() === reference.repository.toLowerCase(),
   );
@@ -66,7 +79,15 @@ export function savedPullRequestStack(
         number: layer.number,
         headBranch: layer.headBranch,
         state: layer.state,
-        ...(snapshot ? { title: snapshot.title, isDraft: snapshot.isDraft } : {}),
+        ...(snapshot
+          ? {
+              title: snapshot.title,
+              isDraft: snapshot.isDraft,
+              ...(snapshot.state === "open" && snapshot.viewerSignedOff === true
+                ? { viewerSignedOff: true }
+                : {}),
+            }
+          : {}),
       };
     }),
   };

@@ -13,7 +13,7 @@ import {
 import type { ImageLoader } from "nitro-ui-renderer/hybrids";
 
 import { sourceControlMarks } from "../features/settings/sourceControlIcons/index.ts";
-import { fileIcons, glyphIcons } from "./icons/index.ts";
+import { androidGlyphIcons, fileIcons, glyphIcons } from "./icons/index.ts";
 import { PIERRE_ICON_PAD, pierreSymbolIcons } from "./icons/pierreSymbols.ts";
 import { preloadSymbols } from "./uikit.ts";
 
@@ -183,7 +183,10 @@ function IconView(props: {
       />
     );
   }
-  const customImage: ImageLoader | undefined = mark?.image ?? glyphIcons[name];
+  const customImage: ImageLoader | undefined =
+    mark?.image ??
+    glyphIcons[name] ??
+    (Platform.OS === "android" ? androidGlyphIcons[name] : undefined);
   if (customImage === undefined) {
     return (
       <NativeSymbolIcon

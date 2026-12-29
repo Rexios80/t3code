@@ -6,8 +6,11 @@ import {
   type ObservedPullRequestStatus,
 } from "@t3tools/client-runtime/state/pull-requests";
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
-import type { EnvironmentId, PullRequestSummary, ThreadPullRequestLink } from "@t3tools/contracts";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestSummary } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { rememberBounded } from "./thread-pr-presentation";
 
@@ -32,13 +35,24 @@ export function observePullRequestSummary(
   const link = sourceControlClients.parseChangeRequestUrl(summary.url)?.link;
   if (link === undefined) return;
   const key = observationKey(environmentId, link);
-  const { state, isDraft, title, updatedAt } = summary;
+  const { state, isDraft, title, updatedAt, viewerSignedOff } = summary;
   registry.update(pullRequestObservationsAtom, (current) => {
     const previous = current.get(key);
     // A late answer read before a merge must not reopen it.
     return previous !== undefined && comparePullRequestSummaries(previous, summary) < 0
       ? current
-      : rememberBounded(current, key, { state, isDraft, title, updatedAt }, MAX_OBSERVATIONS);
+      : rememberBounded(
+          current,
+          key,
+          {
+            state,
+            isDraft,
+            title,
+            updatedAt,
+            ...(state === "open" && viewerSignedOff === true ? { viewerSignedOff: true } : {}),
+          },
+          MAX_OBSERVATIONS,
+        );
   });
 }
 

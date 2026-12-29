@@ -1,6 +1,24 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { isStaleProcessSignalMessage } from "@t3tools/client-runtime/process-signal";
 import { ProcessSignalActions } from "./ProcessSignalActions";
-import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
+import { AuthEnvironmentMaintainScope } from "@t3tools/contracts/auth";
+import type { BackgroundBooleanState } from "@t3tools/contracts/background";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  hostBatteryPressureLevel,
+  type HostBatterySnapshot,
+  type HostResourcesSnapshot,
+  type ResourceAttributionEntry,
+  type ResourceTelemetryAggregate,
+  type ResourceTelemetryHistoryBucket,
+  type ResourceTelemetryIoSemantics,
+  type ResourceTelemetryProcess,
+  type ResourceTelemetryProcessCategory,
+  type ResourceTelemetryProcessSummary,
+  type ResourceTelemetrySourceHealth,
+  type ResourceTelemetrySourceStatus,
+} from "@t3tools/contracts/resourceTelemetry";
+import type { ServerProcessSignal } from "@t3tools/contracts/server";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
   ActivityIcon,
@@ -14,23 +32,11 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
 } from "lucide-react";
-import type {
-  BackgroundBooleanState,
-  EnvironmentId,
-  ResourceAttributionEntry,
-  ResourceTelemetryAggregate,
-  ResourceTelemetryHistoryBucket,
-  ResourceTelemetryIoSemantics,
-  ResourceTelemetryProcess,
-  ResourceTelemetryProcessCategory,
-  ResourceTelemetryProcessSummary,
-  ResourceTelemetrySourceHealth,
-  ResourceTelemetrySourceStatus,
-  ServerProcessSignal,
-} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { RegistryContext } from "@effect/atom-react";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import {
   isAtomCommandInterrupted,
@@ -44,7 +50,7 @@ import {
   useResourceTelemetryHistory,
 } from "../../lib/resourceTelemetryState";
 import { cn } from "../../lib/utils";
-import { formatBytes } from "../../lib/formatBytes";
+import { formatBytes, formatFixed } from "../../lib/formatBytes";
 import { ensureLocalApi } from "../../localApi";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -76,6 +82,51 @@ const HISTORY_WINDOWS = [
   { windowMs: 30 * 60_000, bucketMs: 60_000 },
   { windowMs: 60 * 60_000, bucketMs: 2 * 60_000 },
 ] as const;
+
+const IDLE_HOST_RESOURCES_ATOM = Atom.make(
+  AsyncResult.initial<HostResourcesSnapshot, never>(),
+).pipe(Atom.withLabel("diagnostics:host-resources:idle"));
+
+function formatDiagnosticsBatteryMinutes(gt: ReturnType<typeof useGT>, minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hours > 0 && mins > 0) return gt`${{ hours }}h ${{ minutes: mins }}m`;
+  if (hours > 0) return gt`${{ hours }}h`;
+  return gt`${{ minutes: mins }}m`;
+}
+
+function formatDiagnosticsBattery(
+  gt: ReturnType<typeof useGT>,
+  battery: HostBatterySnapshot,
+): string {
+  const remaining =
+    battery.timeRemainingMinutes != null && battery.timeRemainingMinutes > 0
+      ? formatDiagnosticsBatteryMinutes(gt, battery.timeRemainingMinutes)
+      : null;
+  switch (battery.state) {
+    case "charging":
+      return remaining !== null
+        ? gt`${{ percent: battery.percent }}% · Charging · ${{ time: remaining }} left`
+        : gt`${{ percent: battery.percent }}% · Charging`;
+    case "full":
+      return gt`${{ percent: battery.percent }}% · Charged`;
+    case "not-charging":
+      return gt`${{ percent: battery.percent }}% · Not charging`;
+    case "discharging":
+      return remaining !== null
+        ? gt`${{ percent: battery.percent }}% · Discharging · ${{ time: remaining }} left`
+        : gt`${{ percent: battery.percent }}% · Discharging`;
+    case "unknown":
+      return `${battery.percent}%`;
+  }
+}
+
+function diagnosticsBatteryToneClass(battery: HostBatterySnapshot): string | undefined {
+  const level = hostBatteryPressureLevel(battery);
+  if (level === "severe") return "text-destructive";
+  if (level === "elevated") return "text-warning-foreground";
+  return undefined;
+}
 
 function formatRate(value: number): string {
   return `${formatBytes(value)}/s`;
@@ -244,7 +295,7 @@ function IconStat({
         <span className="text-muted-foreground/55 transition-colors group-hover:text-foreground/65">
           {icon}
         </span>
-        <span className="truncate">{label}</span>
+        <span className="min-w-0 break-words">{label}</span>
       </div>
       <div
         className={cn(
@@ -510,7 +561,11 @@ function ProcessTreeName({
       )}
       <span className={cn("size-1.5 rounded-full", categoryDotClass(process.category))} />
       <SharedTooltipTrigger
-        render={<span className="min-w-0 truncate font-medium text-foreground">{name}</span>}
+        render={
+          <span dir="ltr" className="min-w-0 truncate font-medium text-foreground">
+            {name}
+          </span>
+        }
         label={process.command || process.name}
         variant="code"
       />
@@ -702,7 +757,7 @@ function ProcessTable({
 function HistoryProcessTable({
   processes,
 }: {
-  processes: ReadonlyArray<ResourceTelemetryProcessSummary>;
+  processes: ReadonlyArray<ResourceTelemetryProcessSummary> | null;
 }) {
   const messages = useMessages();
   return (
@@ -757,19 +812,19 @@ function HistoryProcessTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-border/50">
-            {processes.length === 0 ? (
+            {processes !== null && processes.length === 0 ? (
               <tr>
                 <td colSpan={9} className="px-4 py-5 text-xs text-muted-foreground sm:px-5">
                   <T>No retained process samples in this window.</T>
                 </td>
               </tr>
             ) : null}
-            {processes.map((process) => (
+            {processes?.map((process) => (
               <tr key={processIdentityKey(process)} className="hover:bg-muted/20">
                 <td className="px-4 py-2 sm:pl-5">
                   <SharedTooltipTrigger
                     render={
-                      <span className="block truncate font-medium text-foreground">
+                      <span dir="ltr" className="block truncate font-medium text-foreground">
                         {process.name || process.command}
                       </span>
                     }
@@ -810,7 +865,11 @@ function HistoryProcessTable({
   );
 }
 
-function AttributionTable({ entries }: { entries: ReadonlyArray<ResourceAttributionEntry> }) {
+function AttributionTable({
+  entries,
+}: {
+  entries: ReadonlyArray<ResourceAttributionEntry> | null;
+}) {
   return (
     <div className="overflow-x-auto border-t border-border/60">
       <table className="w-full min-w-[720px] table-fixed text-left text-xs">
@@ -845,14 +904,14 @@ function AttributionTable({ entries }: { entries: ReadonlyArray<ResourceAttribut
           </tr>
         </thead>
         <tbody className="divide-y divide-border/50">
-          {entries.length === 0 ? (
+          {entries !== null && entries.length === 0 ? (
             <tr>
               <td colSpan={6} className="px-4 py-5 text-xs text-muted-foreground sm:px-5">
                 <T>No instrumented application I/O has been recorded yet.</T>
               </td>
             </tr>
           ) : null}
-          {entries.map((entry) => (
+          {entries?.map((entry) => (
             <tr key={`${entry.component}:${entry.operation}`} className="hover:bg-muted/20">
               <td className="truncate px-4 py-2 font-medium text-foreground sm:pl-5">
                 {entry.component}
@@ -916,6 +975,13 @@ function ResourceTelemetryDiagnosticsBody({
   const [isRetrying, setIsRetrying] = useState(false);
   const snapshot = telemetry.data;
   const allT3 = snapshot?.groups.allT3;
+  const hostResourcesResult = useAtomValue(
+    environmentId !== null
+      ? serverEnvironment.liveHostResources({ environmentId, input: {} })
+      : IDLE_HOST_RESOURCES_ATOM,
+  );
+  const hostBattery =
+    hostResourcesResult._tag === "Success" ? (hostResourcesResult.value.battery ?? null) : null;
 
   const signalProcess = async (process: ResourceTelemetryProcess, signal: ServerProcessSignal) => {
     const targetEnvironmentId = environmentId;
@@ -978,13 +1044,22 @@ function ResourceTelemetryDiagnosticsBody({
           throw squashAtomCommandFailure(result);
         }
         if (result.value.signaled) return;
+        const message = Option.getOrUndefined(result.value.message);
+        if (isStaleProcessSignalMessage(message)) {
+          telemetry.refresh();
+          toastManager.add({
+            type: "info",
+            title: gt`Process already exited`,
+            description: gt`The process is not a child of the T3 Server. It might already have exited.`,
+          });
+          return;
+        }
         toastManager.add({
           type: "error",
           title: gt`Could not send ${{ signal }}`,
-          description: Option.getOrElse(
-            result.value.message,
-            () => gt`Failed to send ${{ signal }} to process ${{ pid: process.identity.pid }}.`,
-          ),
+          description:
+            message ??
+            gt`Failed to send ${{ signal }} to process ${{ pid: process.identity.pid }}.`,
         });
       })
       .catch((error: unknown) => {
@@ -1109,7 +1184,7 @@ function ResourceTelemetryDiagnosticsBody({
                 : gt`Sampling every ...`}
             </div>
           </div>
-          <div className="grid grid-cols-2 divide-x divide-y divide-border/55 md:grid-cols-3">
+          <div className="grid grid-cols-1 *:border-border/55 *:not-first:border-t sm:grid-cols-2 sm:*:nth-[-n+2]:border-t-0 sm:*:even:border-s lg:grid-cols-3 lg:*:nth-[-n+3]:border-t-0 lg:*:border-s lg:*:nth-[3n+1]:border-s-0">
             <IconStat
               icon={<CpuIcon className="size-3.5" />}
               label={gt`Current CPU`}
@@ -1177,7 +1252,11 @@ function ResourceTelemetryDiagnosticsBody({
               icon={<GaugeIcon className="size-3.5" />}
               label={gt`CPU speed limit`}
               value={
-                snapshot ? (speedLimit === null ? gt`Unknown` : `${speedLimit.toFixed(0)}%`) : "..."
+                snapshot
+                  ? speedLimit === null
+                    ? gt`Unknown`
+                    : `${formatFixed(speedLimit, 0)}%`
+                  : "..."
               }
               detail={
                 snapshot
@@ -1239,12 +1318,27 @@ function ResourceTelemetryDiagnosticsBody({
               <>
                 <DetailRow
                   label={gt`Power source`}
-                  value={booleanStateLabel(
-                    snapshot.power.onBattery,
-                    { true: gt`Battery`, false: gt`External power` },
-                    messages,
-                  )}
+                  value={
+                    snapshot.power.onBattery !== "unknown"
+                      ? booleanStateLabel(
+                          snapshot.power.onBattery,
+                          { true: gt`Battery`, false: gt`External power` },
+                          messages,
+                        )
+                      : hostBattery !== null
+                        ? hostBattery.onAcPower
+                          ? gt`External power`
+                          : gt`Battery`
+                        : gt`Unknown`
+                  }
                 />
+                {hostBattery !== null ? (
+                  <DetailRow
+                    label={gt({ context: "host power state" })`Battery`}
+                    value={formatDiagnosticsBattery(gt, hostBattery)}
+                    valueClassName={diagnosticsBatteryToneClass(hostBattery)}
+                  />
+                ) : null}
                 <DetailRow
                   label={gt`Low power mode`}
                   value={booleanStateLabel(
@@ -1290,6 +1384,23 @@ function ResourceTelemetryDiagnosticsBody({
                       : undefined
                   }
                 />
+              </>
+            ) : hostBattery !== null ? (
+              <>
+                <DetailRow
+                  label={gt`Power source`}
+                  value={hostBattery.onAcPower ? gt`External power` : gt`Battery`}
+                />
+                <DetailRow
+                  label={gt({ context: "host power state" })`Battery`}
+                  value={formatDiagnosticsBattery(gt, hostBattery)}
+                  valueClassName={diagnosticsBatteryToneClass(hostBattery)}
+                />
+                <p className="mt-3 text-2xs leading-relaxed text-muted-foreground/70">
+                  <T>
+                    Idle, lock, and thermal state are supplied by the desktop host when connected.
+                  </T>
+                </p>
               </>
             ) : (
               <div className="rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-5">
@@ -1381,7 +1492,7 @@ function ResourceTelemetryDiagnosticsBody({
             </div>
           ) : null}
           <ResourceHistoryChart buckets={history.data?.buckets ?? []} />
-          <HistoryProcessTable processes={history.data?.topProcesses ?? []} />
+          <HistoryProcessTable processes={history.data?.topProcesses ?? null} />
         </div>
       </SettingsSection>
 
@@ -1425,7 +1536,7 @@ function ResourceTelemetryDiagnosticsBody({
               specific persistence and logging paths.
             </T>
           </div>
-          <AttributionTable entries={snapshot?.attribution.entries ?? []} />
+          <AttributionTable entries={snapshot?.attribution.entries ?? null} />
         </div>
       </SettingsSection>
     </>

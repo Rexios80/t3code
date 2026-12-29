@@ -1,18 +1,17 @@
+import { CommandId, MessageId, type ProjectId, type RunId } from "@t3tools/contracts/baseSchemas";
+import type { GitCommandError, VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
+import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import {
-  CommandId,
-  type GitCommandError,
-  type TaskFolderError,
-  MessageId,
-  type ProjectId,
   WorktreeMcpFailure,
   type WorktreeMcpContinuationStatus,
+  type WorktreeMcpExecInput,
+  type WorktreeMcpExecResult,
   type WorktreeMcpHandoffInput,
   type WorktreeMcpHandoffResult,
   type WorktreeMcpSetupScriptStatus,
   type WorktreeMcpStatusResult,
-  type VcsListRefsInput,
-  type VcsListRefsResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeMcp";
+import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -21,17 +20,39 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import {
+  threadPullRequestsOf,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
+import { dispatchFailure, unavailable } from "./threadAccess.ts";
+import {
+  type AllowedForkPushTarget,
+  extractGitFileFlagPaths,
+  extractGitPushTarget,
+  extractGitSubcommand,
+  isMutatingGitStackSubcommand,
+  isMutatingGitSubcommand,
+  parseRemoteRepositoryKey,
+  requiresPullRequestCapabilityForStack,
+  resolvePushRefspecDestination,
+  validateGitExecArgs,
+  validateGitStackArgs,
+} from "./worktreeGitExec.ts";
 
 export class WorktreeMcpService extends Context.Service<
   WorktreeMcpService,
@@ -39,6 +60,7 @@ export class WorktreeMcpService extends Context.Service<
     readonly handoff: (
       scope: McpInvocationScope,
       input: WorktreeMcpHandoffInput,
+      activeRunId: RunId | null,
     ) => Effect.Effect<WorktreeMcpHandoffResult, WorktreeMcpFailure>;
     readonly status: (
       scope: McpInvocationScope,
@@ -49,6 +71,14 @@ export class WorktreeMcpService extends Context.Service<
         readonly workspaceRoot: string;
       },
     ) => Effect.Effect<VcsListRefsResult, GitCommandError | PlatformError.PlatformError>;
+    readonly gitExec: (
+      scope: McpInvocationScope,
+      input: WorktreeMcpExecInput,
+    ) => Effect.Effect<WorktreeMcpExecResult, WorktreeMcpFailure>;
+    readonly gitStack: (
+      scope: McpInvocationScope,
+      input: WorktreeMcpExecInput,
+    ) => Effect.Effect<WorktreeMcpExecResult, WorktreeMcpFailure>;
   }
 >()("t3/mcp/WorktreeMcpService") {}
 
@@ -72,6 +102,8 @@ const asOperationFailed = (prefix: string) =>
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const processRunner = yield* ProcessRunner.ProcessRunner;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -79,6 +111,9 @@ const make = Effect.gen(function* () {
   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const pullRequests = Option.getOrUndefined(
+    yield* Effect.serviceOption(PullRequestService.PullRequestService),
+  );
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
@@ -162,6 +197,7 @@ const make = Effect.gen(function* () {
   const performHandoff = Effect.fn("WorktreeMcpService.performHandoff")(function* (
     scope: McpThreadInvocationScope,
     input: WorktreeMcpHandoffInput,
+    resumeRunId: RunId | null,
   ) {
     const alreadyInWorktree = (worktreePath: string) =>
       failure(
@@ -202,18 +238,21 @@ const make = Effect.gen(function* () {
     );
 
     // A project that tracks repositories moves into a task folder: its own folder, which need
-    // not be a repository, and a worktree of each tracked one.
+    // not be a repository, and a worktree of each tracked one. The agent cannot pick repositories.
     const taskPlan = yield* taskFolders
-      .plan({ projectId: project.id })
+      .plan({ projectId: project.id, uncapped: true })
       .pipe(asOperationFailed("Unable to read the project's repositories"));
     yield* TaskFolders.requireSomeRepository(taskPlan).pipe(
       Effect.mapError((error) => failure("invalid_request", error.detail)),
     );
     const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
-    const localStatus = yield* gitWorkflow
-      .localStatus({ cwd: projectCwd })
-      .pipe(asOperationFailed("Unable to read git status"));
-    if (projectIsRepository && !localStatus.isRepo) {
+    // Not the full status, which scans the whole checkout.
+    if (
+      projectIsRepository &&
+      (yield* gitWorkflow
+        .repositoryRoot(projectCwd)
+        .pipe(asOperationFailed("Unable to read the project's repository"))) === null
+    ) {
       return yield* failure(
         "invalid_request",
         `Project workspace '${projectCwd}' is not a git repository.`,
@@ -245,18 +284,37 @@ const make = Effect.gen(function* () {
       );
     }
 
+    // Task folders can flatten temporary names or let the project's layout choose the checkout.
+    if (
+      taskPlan === null ||
+      (!taskPlan.laysOutFolder && !isTemporaryWorktreeBranch(input.branch))
+    ) {
+      const conflict = localBranchNames.find(
+        (name) => name.startsWith(`${input.branch}/`) || input.branch.startsWith(`${name}/`),
+      );
+      if (conflict !== undefined) {
+        return yield* failure(
+          "invalid_request",
+          `Branch '${input.branch}' conflicts with existing branch '${conflict}'. Choose a different branch name.`,
+        );
+      }
+    }
+
     let baseRef = input.baseRef;
     if (baseRef === undefined && !projectIsRepository) {
       // Each repository starts from its own default branch.
       baseRef = "HEAD";
     } else if (baseRef === undefined) {
-      if (localStatus.refName === null) {
+      const currentBranch = yield* gitWorkflow
+        .currentBranch(projectCwd)
+        .pipe(asOperationFailed("Unable to read the current branch"));
+      if (currentBranch === null) {
         return yield* failure(
           "invalid_request",
           "Could not determine the current branch of the project workspace (detached HEAD?). Pass baseRef explicitly.",
         );
       }
-      baseRef = localStatus.refName;
+      baseRef = currentBranch;
     }
 
     const startFromOrigin =
@@ -267,7 +325,13 @@ const make = Effect.gen(function* () {
     let startedFromOrigin = false;
     // Set when a repository the project only contains could not get its worktree.
     let leftOutDetail: string | undefined;
+    let preparedCheckout: GitVcsDriver.CreateWorktreeOptions["preparedCheckout"];
     if (startFromOrigin && projectIsRepository) {
+      if (taskPlan === null) {
+        preparedCheckout = yield* gitWorkflow
+          .prepareWorktreeCheckout(projectCwd, baseRef)
+          .pipe(withRepositoryHooksNow);
+      }
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
         .pipe(
@@ -298,13 +362,16 @@ const make = Effect.gen(function* () {
             > =>
               taskPlan === null
                 ? gitWorkflow
-                    .createWorktree({
-                      cwd: projectCwd,
-                      refName: worktreeBaseRef,
-                      newRefName: input.branch,
-                      baseRefName,
-                      path: null,
-                    })
+                    .createWorktree(
+                      {
+                        cwd: projectCwd,
+                        refName: worktreeBaseRef,
+                        newRefName: input.branch,
+                        baseRefName,
+                        path: null,
+                      },
+                      { preparedCheckout },
+                    )
                     .pipe(Effect.map((created) => ({ ...created.worktree, taskFolder: null })))
                 : taskFolders
                     .create({
@@ -392,26 +459,26 @@ const make = Effect.gen(function* () {
               worktreePath,
               expectedWorktreePath: null,
               // Binding detaches the session and ends the caller; a later send could lose the race.
-              ...(input.continuationPrompt === undefined
+              ...(resumeRunId === null
                 ? {}
-                : {
-                    continuation: {
-                      messageId: ids.continuationMessageId,
-                      text: input.continuationPrompt,
-                    },
-                  }),
+                : { continuation: { messageId: ids.continuationMessageId, resumeRunId } }),
             })
             .pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.failCause(cause as Cause.Cause<never>)
-                  : Effect.fail(
-                      failure(
-                        "operation_failed",
-                        `Unable to re-point the thread at the worktree: ${errorMessage(Cause.squash(cause))}`,
-                      ),
-                    ),
-              ),
+              Effect.catchCause((cause) => {
+                if (Cause.hasInterruptsOnly(cause)) {
+                  return Effect.failCause(cause as Cause.Cause<never>);
+                }
+                const error = Cause.findErrorOption(cause);
+                const reason = Option.isSome(error)
+                  ? dispatchFailure(error.value).message
+                  : unavailable().message;
+                return Effect.fail(
+                  failure(
+                    "operation_failed",
+                    `Unable to re-point the thread at the worktree: ${reason}`,
+                  ),
+                );
+              }),
             );
         }).pipe(
           // Do not remove on interruption alone; the thread binding may already have committed.
@@ -421,17 +488,18 @@ const make = Effect.gen(function* () {
         );
 
         const bound = yield* recheckAndBind;
+        const continuationRun = bound.storedEvents.find(
+          ({ event }) =>
+            event.type === "run.created" &&
+            event.payload.userMessageId === ids.continuationMessageId,
+        )?.event;
         const continuation: WorktreeMcpContinuationStatus =
-          input.continuationPrompt === undefined
-            ? { status: "skipped" }
-            : {
+          continuationRun?.type === "run.created"
+            ? {
                 status: "scheduled",
-                delivery: bound.storedEvents.some(
-                  ({ event }) => event.type === "run.created" && event.payload.status !== "queued",
-                )
-                  ? "started"
-                  : "queued",
-              };
+                delivery: continuationRun.payload.status === "queued" ? "queued" : "started",
+              }
+            : { status: "skipped" };
 
         yield* vcsStatusBroadcaster
           .refreshStatus(worktreePath)
@@ -480,8 +548,8 @@ const make = Effect.gen(function* () {
           continuation,
           note: `${
             continuation.status === "scheduled"
-              ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn inside the worktree with the conversation preserved. The worktree is not removed automatically when the thread is deleted."
-              : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
+              ? "Handoff recorded. Changing the workspace ends this provider turn. The follow-up runs in the worktree and picks up the conversation. The worktree stays after the thread is deleted."
+              : "Handoff recorded. The next message runs in the worktree. The worktree stays after the thread is deleted."
           }${
             setupPermission === "agent-below-full-access"
               ? " Project setup scripts do not run for a handoff from a thread below Full access."
@@ -491,10 +559,10 @@ const make = Effect.gen(function* () {
         return result;
       }),
     );
-  });
+  }, Effect.scoped);
 
   const handoff: WorktreeMcpService["Service"]["handoff"] = Effect.fn("WorktreeMcpService.handoff")(
-    function* (callerScope, input) {
+    function* (callerScope, input, activeRunId) {
       yield* requireCapability(callerScope);
       const scope = yield* requireThreadScope(callerScope);
       // Acquire and register cleanup atomically so cancellation cannot strand the guard until restart.
@@ -509,7 +577,7 @@ const make = Effect.gen(function* () {
             );
           }
           handoffThreadsInFlight.add(scope.thread.threadId);
-          return restore(performHandoff(scope, input)).pipe(
+          return restore(performHandoff(scope, input, activeRunId)).pipe(
             Effect.ensuring(
               Effect.sync(() => handoffThreadsInFlight.delete(scope.thread.threadId)),
             ),
@@ -556,15 +624,434 @@ const make = Effect.gen(function* () {
   const listRefs: WorktreeMcpService["Service"]["listRefs"] = Effect.fn(
     "WorktreeMcpService.listRefs",
   )(function* ({ worktreePath, workspaceRoot, ...refs }) {
-    // Storage cleanup removes a worktree but keeps its path on the thread.
-    const cwd =
-      worktreePath !== null && (yield* fileSystem.exists(worktreePath))
-        ? worktreePath
-        : workspaceRoot;
-    return yield* gitWorkflow.listRefs({ ...refs, cwd });
+    // Storage cleanup removes a worktree but keeps its path on the thread; leftovers can keep the folder.
+    if (
+      worktreePath !== null &&
+      worktreePath !== workspaceRoot &&
+      (yield* fileSystem.exists(worktreePath))
+    ) {
+      const worktreeRefs = yield* gitWorkflow.listRefs({ ...refs, cwd: worktreePath });
+      if (worktreeRefs.isRepo) {
+        return worktreeRefs;
+      }
+    }
+    return yield* gitWorkflow.listRefs({ ...refs, cwd: workspaceRoot });
   });
 
-  return WorktreeMcpService.of({ handoff, status, listRefs });
+  const isWithinCheckout = (candidate: string, root: string): boolean => {
+    const relative = path.relative(root, candidate);
+    return (
+      relative === "" ||
+      (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+    );
+  };
+
+  const resolveCheckoutContext = Effect.fn("WorktreeMcpService.resolveCheckoutContext")(function* (
+    scope: McpThreadInvocationScope,
+    requestedCwd?: string | undefined,
+  ) {
+    const projection = yield* loadThread(scope);
+    const project = yield* loadProject(scope, projection.thread.projectId);
+    const { worktreePath } = projection.thread;
+    const baseCwd =
+      worktreePath !== null &&
+      (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)))
+        ? worktreePath
+        : project.workspaceRoot;
+    const resolvedBase = yield* fileSystem
+      .realPath(baseCwd)
+      .pipe(Effect.orElseSucceed(() => path.resolve(baseCwd)));
+    if (requestedCwd === undefined) {
+      return { cwd: resolvedBase, resolvedBase, thread: projection.thread };
+    }
+    const candidateTarget = path.resolve(resolvedBase, requestedCwd);
+    const resolvedTarget = yield* fileSystem
+      .realPath(candidateTarget)
+      .pipe(
+        Effect.mapError(() =>
+          failure(
+            "invalid_request",
+            `Requested cwd '${requestedCwd}' does not exist inside this thread's checkout.`,
+          ),
+        ),
+      );
+    if (!isWithinCheckout(resolvedTarget, resolvedBase)) {
+      return yield* failure(
+        "invalid_request",
+        `Requested cwd '${requestedCwd}' is outside this thread's checkout ('${resolvedBase}').`,
+      );
+    }
+    return { cwd: resolvedTarget, resolvedBase, thread: projection.thread };
+  });
+
+  const buildSafeGitEnv = (
+    extra: Record<string, string>,
+    allowHooks: boolean,
+    options?: { readonly skipLfsLockVerification?: boolean },
+  ): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+    delete env.GIT_EXTERNAL_DIFF;
+    const existingCount = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10);
+    let count = Number.isFinite(existingCount) && existingCount > 0 ? existingCount : 0;
+    const appendConfig = (key: string, value: string) => {
+      env[`GIT_CONFIG_KEY_${count}`] = key;
+      env[`GIT_CONFIG_VALUE_${count}`] = value;
+      count++;
+    };
+    appendConfig("protocol.ext.allow", "never");
+    if (!allowHooks) {
+      appendConfig("core.hooksPath", "/dev/null");
+    }
+    if (options?.skipLfsLockVerification === true) {
+      env.GIT_LFS_SKIP_LOCK_VERIFICATION = "1";
+      appendConfig("lfs.locksverify", "false");
+    }
+    env.GIT_CONFIG_COUNT = String(count);
+    return env;
+  };
+
+  const readGitOutputLines = (cwd: string, args: ReadonlyArray<string>) =>
+    processRunner
+      .run({
+        command: "git",
+        args,
+        cwd,
+        env: buildSafeGitEnv({ GIT_TERMINAL_PROMPT: "0" }, false),
+        timeout: "10 seconds",
+        timeoutBehavior: "timedOutResult",
+        maxOutputBytes: 64 * 1024,
+        outputMode: "truncate",
+      })
+      .pipe(
+        Effect.map((result) =>
+          result.code === 0 && !result.timedOut
+            ? result.stdout
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .filter((line) => line.length > 0)
+            : [],
+        ),
+        Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+      );
+
+  const readGitSafetyContext = Effect.fn("WorktreeMcpService.readGitSafetyContext")(function* (
+    cwd: string,
+    includePushContext: boolean,
+  ) {
+    const [currentBranch, remotes, remoteHeads, upstreamLines, localTagLines, remoteVerboseLines] =
+      yield* Effect.all([
+        gitWorkflow.currentBranch(cwd).pipe(Effect.orElseSucceed(() => null)),
+        readGitOutputLines(cwd, ["remote"]),
+        readGitOutputLines(cwd, [
+          "for-each-ref",
+          "--format=%(symref:short)",
+          "refs/remotes/*/HEAD",
+        ]),
+        readGitOutputLines(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]),
+        includePushContext
+          ? readGitOutputLines(cwd, ["for-each-ref", "--format=%(refname:short)", "refs/tags"])
+          : Effect.succeed([] as ReadonlyArray<string>),
+        includePushContext
+          ? readGitOutputLines(cwd, ["remote", "-v"])
+          : Effect.succeed([] as ReadonlyArray<string>),
+      ]);
+    const configuredRemotes = new Set(remotes);
+    const remoteKeysByName = new Map<string, string>();
+    for (const line of remoteVerboseLines) {
+      const match = /^(\S+)\s+(\S+)\s+\((fetch|push)\)$/.exec(line);
+      if (match === null) continue;
+      const [, name, url, kind] = match;
+      const key = parseRemoteRepositoryKey(url!);
+      if (key !== null && (kind === "push" || !remoteKeysByName.has(name!))) {
+        remoteKeysByName.set(name!, key);
+      }
+    }
+    const [branchPushRemoteLines, branchRemoteLines] =
+      includePushContext && currentBranch !== null
+        ? yield* Effect.all([
+            readGitOutputLines(cwd, ["config", "--get", `branch.${currentBranch}.pushRemote`]),
+            readGitOutputLines(cwd, ["config", "--get", `branch.${currentBranch}.remote`]),
+          ])
+        : [[], []];
+    const stripRemotePrefix = (ref: string): string => {
+      const slash = ref.indexOf("/");
+      return slash > 0 && configuredRemotes.has(ref.slice(0, slash)) ? ref.slice(slash + 1) : ref;
+    };
+    const protectedBranches = new Set<string>(["main", "master"]);
+    for (const head of remoteHeads) {
+      const branch = stripRemotePrefix(head);
+      if (branch.length > 0) protectedBranches.add(branch);
+    }
+    const rawUpstream = upstreamLines[0];
+    const upstreamBranch = rawUpstream === undefined ? null : stripRemotePrefix(rawUpstream);
+    return {
+      currentBranch,
+      upstreamBranch,
+      configuredRemotes,
+      protectedBranches,
+      remoteKeysByName,
+      branchPushRemote: branchPushRemoteLines[0] ?? branchRemoteLines[0] ?? null,
+      ...(includePushContext ? { localTags: new Set(localTagLines) } : {}),
+    };
+  });
+
+  const resolveAllowedForkPushTargets = Effect.fn(
+    "WorktreeMcpService.resolveAllowedForkPushTargets",
+  )(function* (
+    scope: McpThreadInvocationScope,
+    remoteKey: string,
+    refspecs: ReadonlyArray<string>,
+    currentBranch: string | null,
+  ): Effect.fn.Return<ReadonlyArray<AllowedForkPushTarget>> {
+    if (pullRequests === undefined) return [];
+    const projection = yield* loadThread(scope).pipe(Effect.option);
+    if (Option.isNone(projection)) return [];
+    const { thread } = projection.value;
+    const candidates = new Map<
+      string,
+      { readonly host: string; readonly repository: string; readonly number: number }
+    >();
+    const addCandidate = (candidate: {
+      readonly host: string;
+      readonly repository: string;
+      readonly number: number;
+    }) => {
+      const key = `${candidate.host.toLowerCase()}/${candidate.repository.toLowerCase()}#${candidate.number}`;
+      if (!candidates.has(key)) candidates.set(key, candidate);
+    };
+    if (thread.branchPullRequest != null) {
+      const parsed = sourceControlDefinitions.parseChangeRequestUrl(thread.branchPullRequest.url);
+      if (parsed !== null) {
+        addCandidate({
+          host: parsed.link.host,
+          repository: parsed.link.repository,
+          number: parsed.link.number,
+        });
+      }
+    }
+    for (const link of visibleThreadPullRequests(threadPullRequestsOf(thread))) {
+      if (link.snapshot?.state === "closed" || link.snapshot?.state === "merged") continue;
+      addCandidate({ host: link.host, repository: link.repository, number: link.number });
+    }
+    const targetBranches = new Set(
+      refspecs
+        .map((refspec) => resolvePushRefspecDestination(refspec, currentBranch))
+        .filter((branch): branch is string => branch !== null),
+    );
+    if (targetBranches.size > 0) {
+      const listed = yield* pullRequests
+        .list({ projectId: thread.projectId, state: "open", limit: 100, brief: true })
+        .pipe(Effect.option);
+      if (Option.isSome(listed)) {
+        for (const entry of listed.value.entries) {
+          if (targetBranches.has(entry.headBranch)) {
+            addCandidate({
+              host: entry.host,
+              repository: entry.repository,
+              number: entry.number,
+            });
+          }
+        }
+      }
+    }
+    const allowed: Array<AllowedForkPushTarget> = [];
+    for (const candidate of [...candidates.values()].slice(0, 10)) {
+      const detail = yield* pullRequests
+        .detail({
+          projectId: thread.projectId,
+          host: candidate.host,
+          repository: candidate.repository,
+          number: candidate.number,
+        })
+        .pipe(Effect.option);
+      if (Option.isNone(detail)) continue;
+      const pr = detail.value;
+      if (
+        pr.state !== "open" ||
+        pr.maintainerCanModify !== true ||
+        pr.headRepositoryNameWithOwner == null
+      ) {
+        continue;
+      }
+      const headRemoteKey = `${candidate.host.toLowerCase()}/${pr.headRepositoryNameWithOwner.toLowerCase()}`;
+      if (headRemoteKey === remoteKey) {
+        allowed.push({ remoteKey, headBranch: pr.headBranch });
+      }
+    }
+    return allowed;
+  });
+
+  const runWorktreeCommand = Effect.fn("WorktreeMcpService.runWorktreeCommand")(function* (input: {
+    readonly command: string;
+    readonly args: ReadonlyArray<string>;
+    readonly cwd: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly timeoutMs: number;
+    readonly mutating: boolean;
+  }): Effect.fn.Return<WorktreeMcpExecResult, WorktreeMcpFailure> {
+    const result = yield* processRunner
+      .run({
+        command: input.command,
+        args: input.args,
+        cwd: input.cwd,
+        env: input.env,
+        timeout: `${input.timeoutMs} millis`,
+        timeoutBehavior: "timedOutResult",
+        maxOutputBytes: 512 * 1024,
+        outputMode: "truncate",
+      })
+      .pipe(asOperationFailed(`Failed running ${input.command}`));
+    if (input.mutating) {
+      yield* gitWorkflow.invalidateStatus(input.cwd);
+      yield* vcsStatusBroadcaster.refreshAfterCheckout(input.cwd).pipe(Effect.ignore);
+    }
+    return {
+      cwd: input.cwd,
+      exitCode: result.code === null ? null : Number(result.code),
+      timedOut: result.timedOut,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      stdoutTruncated: result.stdoutTruncated,
+      stderrTruncated: result.stderrTruncated,
+    };
+  });
+
+  const gitExec: WorktreeMcpService["Service"]["gitExec"] = Effect.fn("WorktreeMcpService.gitExec")(
+    function* (callerScope, input) {
+      yield* requireCapability(callerScope);
+      const scope = yield* requireThreadScope(callerScope);
+      const { cwd, resolvedBase, thread } = yield* resolveCheckoutContext(scope, input.cwd);
+      const { subcommand, normalizedArgs } = extractGitSubcommand(input.args);
+      const mutating = isMutatingGitSubcommand(subcommand);
+      if (mutating && thread.interactionMode === "plan") {
+        return yield* failure(
+          "invalid_request",
+          "Mutating `t3_git_exec` commands are blocked while this thread is in plan mode.",
+        );
+      }
+      const safetyContext = yield* readGitSafetyContext(cwd, subcommand === "push");
+      const pushTarget = extractGitPushTarget(input.args);
+      const rawPushRemoteKey =
+        pushTarget?.remote !== undefined && !safetyContext.configuredRemotes.has(pushTarget.remote)
+          ? parseRemoteRepositoryKey(pushTarget.remote)
+          : null;
+      const allowedForkPushTargets =
+        rawPushRemoteKey !== null && pushTarget !== null
+          ? yield* resolveAllowedForkPushTargets(
+              scope,
+              rawPushRemoteKey,
+              pushTarget.refspecs,
+              safetyContext.currentBranch,
+            )
+          : undefined;
+      const invalid = validateGitExecArgs(input.args, {
+        ...safetyContext,
+        ...(allowedForkPushTargets === undefined ? {} : { allowedForkPushTargets }),
+      });
+      if (invalid !== undefined) {
+        return yield* failure("invalid_request", invalid);
+      }
+      for (const filePath of extractGitFileFlagPaths(input.args)) {
+        const candidatePath = path.resolve(cwd, filePath);
+        const resolvedPath = yield* fileSystem
+          .realPath(candidatePath)
+          .pipe(
+            Effect.mapError(() =>
+              failure(
+                "invalid_request",
+                `File path '${filePath}' for \`-F\` / \`--file\` does not exist inside this thread's checkout.`,
+              ),
+            ),
+          );
+        if (!isWithinCheckout(resolvedPath, resolvedBase)) {
+          return yield* failure(
+            "invalid_request",
+            `File path '${filePath}' for \`-F\` / \`--file\` is outside this thread's checkout ('${resolvedBase}').`,
+          );
+        }
+      }
+      const allowHooks =
+        TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+        "permitted";
+      const isForkPush = (() => {
+        if (pushTarget === null) return false;
+        if (rawPushRemoteKey !== null) return true;
+        const effectiveRemote = pushTarget.remote ?? safetyContext.branchPushRemote;
+        if (effectiveRemote === null || effectiveRemote === undefined) return false;
+        if (!safetyContext.configuredRemotes.has(effectiveRemote)) {
+          return parseRemoteRepositoryKey(effectiveRemote) !== null;
+        }
+        if (effectiveRemote === "origin" || effectiveRemote === "upstream") return false;
+        const originKey = safetyContext.remoteKeysByName.get("origin");
+        const targetKey = safetyContext.remoteKeysByName.get(effectiveRemote);
+        return targetKey !== undefined && targetKey !== originKey;
+      })();
+      return yield* runWorktreeCommand({
+        command: "git",
+        args: normalizedArgs,
+        cwd,
+        env: buildSafeGitEnv(
+          {
+            GIT_TERMINAL_PROMPT: "0",
+            GIT_EDITOR: "true",
+          },
+          allowHooks,
+          isForkPush ? { skipLfsLockVerification: true } : undefined,
+        ),
+        timeoutMs: input.timeoutMs ?? 120_000,
+        mutating,
+      });
+    },
+  );
+
+  const gitStack: WorktreeMcpService["Service"]["gitStack"] = Effect.fn(
+    "WorktreeMcpService.gitStack",
+  )(function* (callerScope, input) {
+    yield* requireCapability(callerScope);
+    const scope = yield* requireThreadScope(callerScope);
+    const invalid = validateGitStackArgs(input.args);
+    if (invalid !== undefined) {
+      return yield* failure("invalid_request", invalid);
+    }
+    if (
+      requiresPullRequestCapabilityForStack(input.args) &&
+      !callerScope.capabilities.has("pull-requests")
+    ) {
+      return yield* failure(
+        "capability_denied",
+        "This MCP credential does not grant pull-request capabilities required for remote `gh stack` mutations.",
+      );
+    }
+    const { cwd, thread } = yield* resolveCheckoutContext(scope, input.cwd);
+    const mutating = isMutatingGitStackSubcommand(input.args);
+    if (mutating && thread.interactionMode === "plan") {
+      return yield* failure(
+        "invalid_request",
+        "Mutating `t3_git_stack` commands are blocked while this thread is in plan mode.",
+      );
+    }
+    const allowHooks =
+      TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+      "permitted";
+    return yield* runWorktreeCommand({
+      command: "gh",
+      args: ["stack", ...input.args],
+      cwd,
+      env: buildSafeGitEnv(
+        {
+          GH_PROMPT_DISABLED: "1",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_EDITOR: "true",
+          NO_COLOR: "1",
+        },
+        allowHooks,
+      ),
+      timeoutMs: input.timeoutMs ?? 120_000,
+      mutating,
+    });
+  });
+
+  return WorktreeMcpService.of({ handoff, status, listRefs, gitExec, gitStack });
 });
 
 export const layer: Layer.Layer<
@@ -572,6 +1059,8 @@ export const layer: Layer.Layer<
   never,
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
+  | Path.Path
+  | ProcessRunner.ProcessRunner
   | ThreadManagementService.ThreadManagementService
   | ProjectService.ProjectService
   | ServerSettings.ServerSettingsService

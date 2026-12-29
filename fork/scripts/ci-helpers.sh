@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-checkout_upstream_mirror() {
-  local upstream_repo="$1"
-  local upstream_sha="$2"
+checkout_repo_mirror() {
+  local repo="$1"
+  local commit_sha="$2"
   local target_dir="${3:-$PWD}"
   local mirror="$HOME/.cache/r5-fork-git/repo.git"
 
@@ -16,20 +16,26 @@ checkout_upstream_mirror() {
   rm -rf "$mirror/worktrees"
   git -C "$mirror" worktree prune
   git -C "$mirror" config extensions.worktreeConfig true
-  git -C "$mirror" remote set-url upstream "https://github.com/${upstream_repo}.git" 2>/dev/null || \
-    git -C "$mirror" remote add upstream "https://github.com/${upstream_repo}.git"
+  git -C "$mirror" remote set-url origin "https://github.com/${repo}.git" 2>/dev/null || \
+    git -C "$mirror" remote add origin "https://github.com/${repo}.git"
 
-  if ! git -C "$mirror" --no-lazy-fetch cat-file -e "${upstream_sha}^{commit}" 2>/dev/null; then
-    git -C "$mirror" fetch --filter=blob:none --no-tags upstream \
-      "+${upstream_sha}:refs/r5/latest-upstream"
+  if ! git -C "$mirror" --no-lazy-fetch cat-file -e "${commit_sha}^{commit}" 2>/dev/null; then
+    local auth_args=()
+    if [[ -n "${GH_TOKEN:-}" ]]; then
+      local auth_header
+      auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+      auth_args=(-c "http.https://github.com/.extraheader=${auth_header}")
+    fi
+    git -C "$mirror" "${auth_args[@]}" fetch --filter=blob:none --no-tags origin \
+      "+${commit_sha}:refs/r5/latest-build"
   fi
 
   find "$target_dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-  git -C "$mirror" worktree add --detach --no-checkout "$target_dir" "$upstream_sha"
+  git -C "$mirror" worktree add --detach --no-checkout "$target_dir" "$commit_sha"
   git -C "$target_dir" config --worktree core.bare false
   git -C "$target_dir" sparse-checkout set --no-cone '/*' '!/.repos/'
-  git -C "$target_dir" -c checkout.workers=0 checkout --detach "$upstream_sha"
-  test "$(git -C "$target_dir" rev-parse HEAD)" = "$upstream_sha"
+  git -C "$target_dir" -c checkout.workers=0 checkout --detach "$commit_sha"
+  test "$(git -C "$target_dir" rev-parse HEAD)" = "$commit_sha"
 }
 
 install_brand_assets() {

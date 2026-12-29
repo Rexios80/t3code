@@ -1,8 +1,8 @@
-import type { PullRequestStack } from "@t3tools/contracts";
+import type { PullRequestStack } from "@t3tools/contracts/pullRequest";
 import { useMessages } from "gt-react";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
-import { resolvePullRequestState } from "./pullRequestPresentation";
+import { PullRequestLocalSignOffGlyph, resolvePullRequestState } from "./pullRequestPresentation";
 
 export function PullRequestStackLayerContent({
   layer,
@@ -26,11 +26,14 @@ export function PullRequestStackLayerContent({
         <span className="block truncate" dir={layer.title ? textDirection(layer.title) : undefined}>
           {layer.title || layer.headBranch}
         </span>
-        <span className="block truncate text-xs font-normal text-muted-foreground">
+        <span dir="ltr" className="block truncate text-xs font-normal text-muted-foreground">
           #{layer.number} · {compact ? null : `${layer.headBranch} · `}
           {state.label}
         </span>
       </span>
+      {layer.state === "open" && layer.viewerSignedOff === true ? (
+        <PullRequestLocalSignOffGlyph />
+      ) : null}
     </>
   );
 }

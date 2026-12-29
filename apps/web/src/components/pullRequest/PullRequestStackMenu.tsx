@@ -1,17 +1,26 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   PullRequestRef,
   PullRequestStack,
   PullRequestMergeMethod,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import { adjacentPullRequestStackLayer } from "@t3tools/client-runtime/pull-request-stack";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { ClockIcon, RefreshCwIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  RefreshCwIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "lucide-react";
 import { useMessages, msg, T, useGT, Var, plural, part, select } from "gt-react";
 import { useState } from "react";
 
 import { useAtomCommand } from "~/state/use-atom-command";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { Button } from "../ui/button";
+import { Group } from "../ui/group";
 import { Menu, MenuPopup, MenuTrigger, MenuItem, MenuGroup, MenuSeparator } from "../ui/menu";
 import {
   Dialog,
@@ -31,7 +40,92 @@ import { PullRequestGlyph } from "./pullRequestIcons";
 import { mergeHeadPin, readableFailure } from "./pullRequestDetail.logic";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { usePullRequestIntentPrefetch } from "./usePullRequestIntentPrefetch";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+function StackStepButton({
+  direction,
+  layer,
+  disabled,
+  tooltipDisabled,
+  shortcutLabel,
+  onSelect,
+  onIntent,
+}: {
+  direction: "previous" | "next";
+  layer: PullRequestStack["layers"][number] | null;
+  disabled: boolean;
+  tooltipDisabled: boolean;
+  shortcutLabel?: string | null | undefined;
+  onSelect: (layerNumber: number) => void;
+  onIntent: (layerNumber: number | null) => void;
+}) {
+  const gt = useGT();
+  const title = layer ? layer.title || layer.headBranch : null;
+  const label =
+    direction === "previous"
+      ? layer && title
+        ? shortcutLabel
+          ? gt`Previous stack layer: #${{ number: layer.number }} ${{ title }} (${{ shortcut: shortcutLabel }})`
+          : gt`Previous stack layer: #${{ number: layer.number }} ${{ title }}`
+        : gt`Previous stack layer`
+      : layer && title
+        ? shortcutLabel
+          ? gt`Next stack layer: #${{ number: layer.number }} ${{ title }} (${{ shortcut: shortcutLabel }})`
+          : gt`Next stack layer: #${{ number: layer.number }} ${{ title }}`
+        : gt`Next stack layer`;
+  const ariaLabel =
+    direction === "previous"
+      ? layer
+        ? gt`Previous stack layer, #${{ number: layer.number }}`
+        : gt`Previous stack layer`
+      : layer
+        ? gt`Next stack layer, #${{ number: layer.number }}`
+        : gt`Next stack layer`;
+  const Icon = direction === "previous" ? ChevronLeftIcon : ChevronRightIcon;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          disabled={disabled || layer === null}
+          aria-label={ariaLabel}
+          onClick={
+            layer
+              ? () => {
+                  onIntent(null);
+                  onSelect(layer.number);
+                }
+              : undefined
+          }
+          onPointerEnter={layer ? () => onIntent(layer.number) : undefined}
+          onPointerLeave={
+            layer
+              ? (event) => {
+                  if (event.currentTarget !== event.currentTarget.ownerDocument.activeElement) {
+                    onIntent(null);
+                  }
+                }
+              : undefined
+          }
+          onFocus={layer ? () => onIntent(layer.number) : undefined}
+          onBlur={
+            layer
+              ? (event) => {
+                  if (!event.currentTarget.matches(":hover")) onIntent(null);
+                }
+              : undefined
+          }
+        >
+          <Icon aria-hidden className="size-3.5" />
+        </Button>
+      }
+      label={label}
+      disabled={tooltipDisabled || disabled || layer === null}
+    />
+  );
+}
 
 export function PullRequestStackMenu({
   hostLabel,
@@ -52,11 +146,15 @@ export function PullRequestStackMenu({
   onActed,
   notice,
   onRetry,
+  previousShortcutLabel,
+  nextShortcutLabel,
 }: {
   hostLabel: string;
   terminology: ChangeRequestTerminology;
   notice?: string | null;
   onRetry?: (() => void) | undefined;
+  previousShortcutLabel?: string | null | undefined;
+  nextShortcutLabel?: string | null | undefined;
   stack: PullRequestStack;
   reference: PullRequestRef;
   environmentId: EnvironmentId;
@@ -84,6 +182,9 @@ export function PullRequestStackMenu({
   >(null);
   const [pending, setPending] = useState(false);
   const runAction = useAtomCommand(pullRequestEnvironment.runAction, { reportFailure: false });
+  const setLayerIntent = usePullRequestIntentPrefetch((target) =>
+    stack.layers.some((layer) => layer.number === target.number),
+  );
   const top = stack.layers.at(-1);
   const unmerged = stack.layers.filter((layer) => layer.state !== "merged");
   const hasClosed = unmerged.some((layer) => layer.state !== "open");
@@ -214,103 +315,154 @@ export function PullRequestStackMenu({
   };
   const confirmationLayers = confirmation === "update-branch" ? unmerged : mergeLayers;
   const leadsWithAutoMerge = canAutoMerge && preferAutoMerge;
-  return (
-    <>
-      <Menu open={open} onOpenChange={setOpen}>
-        <SharedTooltipTrigger
-          render={
-            <MenuTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  aria-label={gt`Stack ${{ number: stack.number }}, layer ${{ position }} of ${{ size: stack.layers.length }}`}
-                />
-              }
-            >
-              <PullRequestGlyph.stack aria-hidden className="size-3.5" /> {position}/
-              {stack.layers.length}
-              {onRetry ? <TriangleAlertIcon aria-hidden className="size-3 text-warning" /> : null}
-            </MenuTrigger>
-          }
-          label={
-            <>
-              <T>
-                View stack #<Var>{stack.number}</Var>, layer <Var>{position}</Var> of{" "}
-                <Var>{stack.layers.length}</Var>
-              </T>
-              {notice ? ` · ${notice}` : null}
-            </>
-          }
-        />
-        <MenuPopup align="start">
-          <MenuGroup>
-            <PullRequestStackHeader number={stack.number} notice={notice} stale={!!onRetry} />
-            {onRetry ? (
-              <MenuItem onClick={onRetry}>
-                <T>Retry stack refresh</T>
+  const previousLayer = adjacentPullRequestStackLayer(stack, reference.number, -1);
+  const nextLayer = adjacentPullRequestStackLayer(stack, reference.number, 1);
+  const showStepper = Boolean(onSelect) && stack.layers.length > 1;
+  const prefetchLayer = (layerNumber: number | null) => {
+    if (layerNumber === null || !reference.host) {
+      setLayerIntent(null);
+      return;
+    }
+    setLayerIntent({
+      environmentId,
+      projectId: reference.projectId,
+      host: reference.host,
+      repository: reference.repository,
+      number: layerNumber,
+    });
+  };
+  const stackMenu = (
+    <Menu
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (!nextOpen) setLayerIntent(null);
+      }}
+    >
+      <SharedTooltipTrigger
+        render={
+          <MenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-label={gt`Stack ${{ number: stack.number }}, layer ${{ position }} of ${{ size: stack.layers.length }}`}
+              />
+            }
+          >
+            <PullRequestGlyph.stack aria-hidden className="size-3.5" />
+            <span className="tabular-nums">
+              {position}/{stack.layers.length}
+            </span>
+            {onRetry ? <TriangleAlertIcon aria-hidden className="size-3 text-warning" /> : null}
+          </MenuTrigger>
+        }
+        label={
+          <>
+            <T>
+              View stack #<Var>{stack.number}</Var>, layer <Var>{position}</Var> of{" "}
+              <Var>{stack.layers.length}</Var>
+            </T>
+            {notice ? ` · ${notice}` : null}
+          </>
+        }
+        disabled={open}
+      />
+      <MenuPopup align="start">
+        <MenuGroup>
+          <PullRequestStackHeader number={stack.number} notice={notice} stale={!!onRetry} />
+          {onRetry ? (
+            <MenuItem onClick={onRetry}>
+              <T>Retry stack refresh</T>
+            </MenuItem>
+          ) : null}
+          <PullRequestStackLayers
+            stack={stack}
+            reference={reference}
+            pending={pending}
+            onIntent={prefetchLayer}
+            onSelect={
+              onSelect
+                ? (target) => {
+                    setOpen(false);
+                    setLayerIntent(null);
+                    onSelect(target);
+                  }
+                : undefined
+            }
+          />
+        </MenuGroup>
+        {canMerge || canRebase || canAutoMerge || canCancelAutoMerge ? (
+          <>
+            <MenuSeparator />
+            {canMerge && !autoMergeArmed ? (
+              <MenuItem disabled={mergeDisabled} onClick={() => setConfirmation("merge")}>
+                <PullRequestGlyph.merged aria-hidden />
+                <T>
+                  Merge stack (<Var>{mergeLayers.length}</Var>)
+                </T>
               </MenuItem>
             ) : null}
-            <PullRequestStackLayers
-              stack={stack}
-              reference={reference}
-              pending={pending}
-              onSelect={
-                onSelect
-                  ? (target) => {
-                      setOpen(false);
-                      onSelect(target);
-                    }
-                  : undefined
-              }
-            />
-          </MenuGroup>
-          {canMerge || canRebase || canAutoMerge || canCancelAutoMerge ? (
-            <>
-              <MenuSeparator />
-              {canMerge && !autoMergeArmed ? (
-                <MenuItem disabled={mergeDisabled} onClick={() => setConfirmation("merge")}>
-                  <PullRequestGlyph.merged aria-hidden />
-                  <T>
-                    Merge stack (<Var>{mergeLayers.length}</Var>)
-                  </T>
-                </MenuItem>
-              ) : null}
-              {canAutoMerge && !autoMergeArmed ? (
-                <MenuItem
-                  disabled={mergeDisabled}
-                  onClick={() => setConfirmation("enable-auto-merge")}
-                >
-                  <ClockIcon aria-hidden />
-                  <T>
-                    Auto-merge stack (<Var>{mergeLayers.length}</Var>)
-                  </T>
-                </MenuItem>
-              ) : null}
-              {autoMergeArmed && canCancelAutoMerge ? (
-                <MenuItem disabled={pending} onClick={() => void cancelAutoMerge()}>
-                  <XIcon aria-hidden />
-                  <T>Cancel stack auto-merge</T>
-                </MenuItem>
-              ) : null}
-              {canRebase ? (
-                <MenuItem
-                  disabled={rebaseDisabled}
-                  onClick={() => setConfirmation("update-branch")}
-                >
-                  <RefreshCwIcon aria-hidden />
-                  <T>Rebase stack</T>
-                </MenuItem>
-              ) : null}
-              {mergeHasClosed || mergeLayers.some((layer) => layer.isDraft) ? (
-                <p className="px-2 py-1 text-xs text-muted-foreground">
-                  <T>Every layer being merged must be open and ready for review.</T>
-                </p>
-              ) : null}
-            </>
-          ) : null}
-        </MenuPopup>
-      </Menu>
+            {canAutoMerge && !autoMergeArmed ? (
+              <MenuItem
+                disabled={mergeDisabled}
+                onClick={() => setConfirmation("enable-auto-merge")}
+              >
+                <ClockIcon aria-hidden />
+                <T>
+                  Auto-merge stack (<Var>{mergeLayers.length}</Var>)
+                </T>
+              </MenuItem>
+            ) : null}
+            {autoMergeArmed && canCancelAutoMerge ? (
+              <MenuItem disabled={pending} onClick={() => void cancelAutoMerge()}>
+                <XIcon aria-hidden />
+                <T>Cancel stack auto-merge</T>
+              </MenuItem>
+            ) : null}
+            {canRebase ? (
+              <MenuItem disabled={rebaseDisabled} onClick={() => setConfirmation("update-branch")}>
+                <RefreshCwIcon aria-hidden />
+                <T>Rebase stack</T>
+              </MenuItem>
+            ) : null}
+            {mergeHasClosed || mergeLayers.some((layer) => layer.isDraft) ? (
+              <p className="px-2 py-1 text-xs text-muted-foreground">
+                <T>Every layer being merged must be open and ready for review.</T>
+              </p>
+            ) : null}
+          </>
+        ) : null}
+      </MenuPopup>
+    </Menu>
+  );
+  return (
+    <>
+      {showStepper ? (
+        <Group aria-label={gt`Stack navigation`}>
+          <StackStepButton
+            direction="previous"
+            layer={previousLayer}
+            disabled={pending}
+            tooltipDisabled={open}
+            shortcutLabel={previousShortcutLabel}
+            onSelect={(number) => onSelect?.({ ...reference, number })}
+            onIntent={prefetchLayer}
+          />
+          {stackMenu}
+          <StackStepButton
+            direction="next"
+            layer={nextLayer}
+            disabled={pending}
+            tooltipDisabled={open}
+            shortcutLabel={nextShortcutLabel}
+            onSelect={(number) => onSelect?.({ ...reference, number })}
+            onIntent={prefetchLayer}
+          />
+        </Group>
+      ) : (
+        stackMenu
+      )}
       {(leadsWithAutoMerge || canMerge) && !autoMergeArmed && selectedLayer?.state === "open" ? (
         <SharedTooltipTrigger
           render={

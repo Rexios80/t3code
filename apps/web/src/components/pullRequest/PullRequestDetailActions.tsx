@@ -1,10 +1,11 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   PullRequestAction,
   PullRequestMergeMethod,
   PullRequestRef,
   PullRequestUpdateMethod,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   CheckIcon,
@@ -13,6 +14,7 @@ import {
   GitBranchIcon,
   MessageSquareIcon,
   PlayIcon,
+  ThumbsUpIcon,
 } from "lucide-react";
 import { useMessages, msg, Select, T, useGT } from "gt-react";
 import { useId, useState, type ReactNode } from "react";
@@ -84,7 +86,9 @@ export function ActOnEnvironmentPicker({
                 kind={environment.machine ?? "server"}
                 className="size-3.5 shrink-0"
               />
-              <span className="truncate">{environment.label}</span>
+              <span dir="auto" className="truncate">
+                {environment.label}
+              </span>
             </span>
           </MenuRadioItem>
         ))}
@@ -652,6 +656,84 @@ export function PullRequestApproveAction({
         </span>
       }
       label={tooltip(label)}
+    />
+  );
+}
+
+export function PullRequestLocalSignOffAction({
+  environmentId,
+  reference,
+  headSha,
+  signedOff,
+}: {
+  environmentId: EnvironmentId;
+  reference: PullRequestRef;
+  headSha: string;
+  signedOff: boolean;
+}) {
+  const m = useMessages();
+  const gt = useGT();
+  const canSetLocalSignOff = useAtomValue(
+    pullRequestEnvironment.setLocalSignOff.permissionAtom(environmentId),
+  );
+  const setLocalSignOff = useAtomCommand(pullRequestEnvironment.setLocalSignOff, {
+    reportFailure: false,
+  });
+  const [pending, setPending] = useState(false);
+
+  if (!canSetLocalSignOff) return null;
+
+  const toggle = async () => {
+    if (pending) return;
+    setPending(true);
+    const result = await setLocalSignOff({
+      environmentId,
+      input: {
+        ...reference,
+        headSha: signedOff ? null : headSha,
+      },
+    });
+    setPending(false);
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: signedOff ? m(msg("Could not clear sign-off")) : m(msg("Could not save sign-off")),
+        description: readableFailure(
+          squashAtomCommandFailure(result),
+          m(msg("Something went wrong. Try again.")),
+        ),
+      });
+    }
+  };
+
+  const label = signedOff
+    ? gt({ context: "local pull request sign-off state" })`Signed off`
+    : gt({ context: "verb, local pull request sign-off" })`Sign off`;
+  const tooltip = signedOff
+    ? gt`Signed off locally in T3 Code. Click to clear.`
+    : gt`Sign off locally in T3 Code. Resets if new commits are pushed.`;
+
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span className="inline-flex shrink-0">
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={pending}
+            aria-pressed={signedOff}
+            aria-label={label}
+            onClick={() => void toggle()}
+          >
+            <ThumbsUpIcon
+              aria-hidden
+              className={cn("size-3.5", signedOff && "text-info-foreground")}
+            />
+            <span className="@max-[30rem]/pr-header:hidden">{label}</span>
+          </Button>
+        </span>
+      }
+      label={tooltip}
     />
   );
 }

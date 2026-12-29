@@ -1,4 +1,7 @@
 {
-  "platforms": ["android"],
+  "platforms": ["apple", "android"],
+  "apple": {
+    "appDelegateSubscribers": ["T3AgentNotificationsSubscriber"]
+  },
   "android": { "modules": ["expo.modules.t3agentnotifications.T3AgentNotificationsModule"] }
 }

@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthEnvironmentMaintainScope, sessionGrantsScope } from "@t3tools/contracts";
+import { AuthEnvironmentMaintainScope, sessionGrantsScope } from "@t3tools/contracts/auth";
 import { sessionPermissionsUnavailableMessage } from "@t3tools/shared/authScopeOptions";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
@@ -12,10 +12,18 @@ import { useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { environmentSession } from "../../state/server.ts";
-import { GroupedSection } from "../../ui/Grouped.tsx";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { Note, SettingsPage, ToggleRow } from "./controls.tsx";
-import { ProvidersSection, RoutesSection, ServerUpdateSection } from "./EnvironmentSections.tsx";
+import { selectOnlySettingsEnvironment } from "./EnvironmentPicker.tsx";
+import {
+  PowerSection,
+  ProvidersSection,
+  RoutesSection,
+  ServerUpdateSection,
+} from "./EnvironmentSections.tsx";
+import { SharedThreadsSection } from "./SharedThreadsSection.tsx";
+import { EnvironmentBatterySection } from "./EnvironmentBattery.tsx";
 import { ConnectionEnvironmentRow, setEnvironmentPinned } from "./EnvironmentRows.tsx";
 
 /** apps/mobile's environment detail page: connection, routes, T3 Code updates and providers. */
@@ -71,7 +79,9 @@ export function EnvironmentScreen() {
           presentation={presentation}
           expanded={expanded}
           onToggle={() => setExpanded((value) => !value)}
-          onRemoved={() => navigation.goBack()}
+          onRemoved={() => {
+            if (navigation.isFocused()) navigation.goBack();
+          }}
         />
         <ToggleRow
           title={m(msg({ context: "verb, keep the environment at the top" })`Pin`)}
@@ -80,11 +90,28 @@ export function EnvironmentScreen() {
           onChange={(pinned) => setEnvironmentPinned(environmentId, pinned)}
         />
       </GroupedSection>
+      {connected ? <EnvironmentBatterySection environmentId={environmentId} /> : null}
       <RoutesSection environmentId={environmentId} />
+      <GroupedSection>
+        <GroupedRow
+          icon="person.2"
+          title={m(msg("Sharing & access"))}
+          subtitle={m(msg("Clients and pairing links"))}
+          chevron
+          onPress={() => {
+            selectOnlySettingsEnvironment(environmentId);
+            navigation.push("Access");
+          }}
+        />
+      </GroupedSection>
+      {connected ? <SharedThreadsSection environmentId={environmentId} /> : null}
       {outdated ? (
         <ServerUpdateSection environmentId={environmentId} connected={connected} outdated />
       ) : null}
       {permissionNotice === null ? null : <Note>{permissionNotice}</Note>}
+      {presentation.serverConfig !== null && !outdated ? (
+        <PowerSection environmentId={environmentId} connected={connected} />
+      ) : null}
       {presentation.serverConfig !== null && !outdated ? (
         <ServerUpdateSection environmentId={environmentId} connected={connected} outdated={false} />
       ) : null}

@@ -6,6 +6,8 @@ interface AndroidAgentNotifications {
   configure(deviceId: string, userId: string, scheme: string, ongoingEnabled: boolean): void;
   clear(): void;
   setThreadOnScreen?(path: string | null): void;
+  activeAlertGroups?(): ReadonlyArray<string>;
+  dismissThread?(group: string): void;
   openLiveUpdateSettings?(): boolean;
   showShowcaseActivity?(scheme: string, data: Record<string, string>): void;
 }
@@ -44,6 +46,14 @@ export function clearAndroidAgentNotifications(): void {
 
 export function setAndroidThreadOnScreen(path: string | null): void {
   native?.setThreadOnScreen?.(path);
+}
+
+export function getActiveAndroidAlertGroups(): ReadonlyArray<string> {
+  return native?.activeAlertGroups?.() ?? [];
+}
+
+export function dismissAndroidThreadAlert(environmentId: string, threadId: string): void {
+  native?.dismissThread?.(JSON.stringify([environmentId, threadId]));
 }
 
 export function supportsAndroidLiveUpdateSettings(): boolean {
