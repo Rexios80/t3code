@@ -92,6 +92,10 @@
     {
       "branch": "t3/add-pull_request_upload_asset-mcp-tool",
       "description": "Add pull_request_upload_asset MCP tool for GitHub user-attachments"
+    },
+    {
+      "branch": "t3/prompt-suggestions-loading-ui",
+      "description": "Show generating shimmer placeholder while next prompt suggestions are being produced"
     }
   ]
 }
