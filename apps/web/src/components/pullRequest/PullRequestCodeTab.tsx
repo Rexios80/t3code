@@ -111,6 +111,7 @@ import {
   resolveDiffReviewAnchor,
   type ReviewCommentContext,
 } from "~/reviewCommentContext";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -119,6 +120,14 @@ import { ChatMarkdownAssetImage } from "../chat/ChatMarkdownMedia";
 import { DiffPanelLoadingState } from "../DiffPanelShell";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "../DiffWorkerPoolProvider";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
+import {
+  canPreviewMarkdownDiffFile,
+  DiffMarkdownPreview,
+  DiffMarkdownPreviewToggle,
+  markdownPreviewAnnotationSide,
+  toMarkdownPreviewFileDiff,
+  useMarkdownPreviewPaths,
+} from "../diffs/DiffMarkdownPreview";
 import { DiffFileTree } from "../diffs/DiffFileTree";
 import { getDiffHeaderFileKey } from "../diffs/diffHeaderClick";
 import { FileExplorerPane } from "../files/FileExplorerPane";
@@ -150,6 +159,7 @@ import {
   ReviewThreadCard,
   toViewerSide,
 } from "./PullRequestReviewAnnotation";
+import { PullRequestMarkdownPanelContext } from "./PullRequestMarkdown";
 import { pullRequestCompletionScope } from "./PullRequestMarkdownTextarea";
 import { getFileViewedRange, isLineInFileDiff } from "./pullRequestDiff.logic";
 import { PullRequestDiffStat, PullRequestMetaLine } from "./pullRequestPresentation";
@@ -176,14 +186,19 @@ interface ReviewAnnotationGroup {
   readonly draft: DraftAnchor | null;
   readonly image?: { readonly url: string; readonly path: string };
   readonly withheld?: { readonly path: string; readonly status: WithheldFileStatus };
+  readonly markdownPreview?: FileDiffMetadata;
 }
 
 /** Carries what a file's header shows, so a review action leaves the other files' items alone. */
 interface ReviewDiffItem extends CodeViewDiffItem<ReviewAnnotationGroup> {
+  readonly path: string;
+  readonly foldKey: string;
   readonly viewed: boolean;
   readonly stale: boolean;
   readonly additions: number;
   readonly deletions: number;
+  readonly canPreviewMarkdown: boolean;
+  readonly markdownPreview: boolean;
 }
 
 function isReviewDiffItem(item: CodeViewItem<ReviewAnnotationGroup>): item is ReviewDiffItem {
@@ -350,28 +365,46 @@ const FileCollapseToggle = memo(function FileCollapseToggle({
 
 const FileHeaderMetadata = memo(function FileHeaderMetadata({
   fileKey,
+  path,
+  foldKey,
   enabled,
   viewed,
   stale,
   additions,
   deletions,
+  canPreviewMarkdown,
+  markdownPreview,
   onViewedChange,
+  onToggleMarkdownPreview,
 }: {
   readonly fileKey: string;
+  readonly path: string;
+  readonly foldKey: string;
   readonly enabled: boolean;
   readonly viewed: boolean;
   readonly stale: boolean;
   readonly additions: number;
   readonly deletions: number;
+  readonly canPreviewMarkdown: boolean;
+  readonly markdownPreview: boolean;
   readonly onViewedChange: (fileKey: string, viewed: boolean, extendRange: boolean) => void;
+  readonly onToggleMarkdownPreview: (path: string, foldKey: string) => void;
 }) {
   const gt = useGT();
   const stat = (
-    <PullRequestDiffStat
-      additions={additions}
-      deletions={deletions}
-      className="font-mono text-2xs"
-    />
+    <span className="flex items-center gap-2">
+      {canPreviewMarkdown ? (
+        <DiffMarkdownPreviewToggle
+          active={markdownPreview}
+          onToggle={() => onToggleMarkdownPreview(path, foldKey)}
+        />
+      ) : null}
+      <PullRequestDiffStat
+        additions={additions}
+        deletions={deletions}
+        className="font-mono text-2xs"
+      />
+    </span>
   );
   if (!enabled) return stat;
   return (
@@ -921,9 +954,35 @@ function PullRequestCodeTab({
       ? rawFileUrl({ repositoryUrl, sha: imageRevision, path })
       : null;
 
+  const { paths: markdownPreviewPaths, setActive: setMarkdownPreviewActive } =
+    useMarkdownPreviewPaths(scopeKey);
+  const listPanelRef = useContext(PullRequestMarkdownPanelContext);
+
   const annotatedFiles = files.map((fileDiff) => {
     const fileKey = buildFileDiffRenderKey(fileDiff);
     const path = resolveFileDiffPath(fileDiff);
+    const markdownPreview =
+      markdownPreviewPaths.has(path) && canPreviewMarkdownDiffFile(fileDiff, true);
+    if (markdownPreview) {
+      const annotations: ReviewAnnotation[] = [
+        {
+          side: markdownPreviewAnnotationSide(fileDiff),
+          lineNumber: 0,
+          metadata: { threads: [], pending: [], draft: null, markdownPreview: fileDiff },
+        },
+      ];
+      return {
+        fileKey,
+        foldKey: buildFileDiffFoldKey(fileDiff),
+        path,
+        fileDiff,
+        markdownPreview: true,
+        annotations,
+        annotationsVersion: fnv1a32(
+          `md:${fileDiff.type}:${resolveFileDiffPreviousPath(fileDiff)}:${path}:${detail.updatedAt}:${commit ?? "all"}`,
+        ),
+      };
+    }
     const groups = new Map<string, MutableAnnotationGroup>();
     // Stacked view draws a context row once, so its old side shares the new side's annotation.
     const contextNewLines = new Map<number, number>();
@@ -997,6 +1056,7 @@ function PullRequestCodeTab({
       foldKey: buildFileDiffFoldKey(fileDiff),
       path,
       fileDiff,
+      markdownPreview: false,
       annotations,
       // The viewer redraws annotations only when their version changes.
       annotationsVersion: fnv1a32(
@@ -1063,7 +1123,7 @@ function PullRequestCodeTab({
   const foldsAsViewed = (path: string) =>
     filesViewedEnabled && isFileViewed(path) && !isFileViewedStale(path);
   const items: ReviewDiffItem[] = annotatedFiles.map(
-    ({ fileKey, foldKey, path, fileDiff, annotations, annotationsVersion }) => {
+    ({ fileKey, foldKey, path, fileDiff, markdownPreview, annotations, annotationsVersion }) => {
       const group = foldGroup(path);
       const collapsed = isFileDiffCollapsed(
         foldKey,
@@ -1079,18 +1139,23 @@ function PullRequestCodeTab({
         if (withheld) ({ additions, deletions } = withheld);
       }
       const viewedMark = filesViewedEnabled ? `e${viewed ? "v" : ""}${stale ? "s" : ""}` : "";
+      const canPreviewMarkdown = canPreviewMarkdownDiffFile(fileDiff, true);
       return {
         id: fileKey,
         type: "diff" as const,
-        fileDiff,
+        fileDiff: markdownPreview ? toMarkdownPreviewFileDiff(fileDiff) : fileDiff,
         annotations,
         collapsed,
+        path,
+        foldKey,
         viewed,
         stale,
         additions,
         deletions,
+        canPreviewMarkdown,
+        markdownPreview,
         version: fnv1a32(
-          `${collapsed ? "1" : "0"}:${viewedMark}:${additions}:${deletions}:${annotationsVersion}`,
+          `${collapsed ? "1" : "0"}:${markdownPreview ? "md" : ""}:${viewedMark}:${additions}:${deletions}:${annotationsVersion}`,
         ),
       };
     },
@@ -1163,10 +1228,23 @@ function PullRequestCodeTab({
     },
   );
 
+  const toggleMarkdownPreview = (path: string, foldKey: string) => {
+    const nextActive = !markdownPreviewPaths.has(path);
+    setMarkdownPreviewActive(path, nextActive);
+    if (nextActive) {
+      setFoldChoices(path, (current) => withFileDiffFold(current, foldKey, false));
+      if (draft?.path === path) {
+        setDraft(null);
+        setSelectedLines(null);
+      }
+    }
+  };
+
   const revealFile = (path: string, range?: SelectedLineRange) => {
     const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path);
     if (item === undefined) return;
     codeViewScroll.discard();
+    if (range) setMarkdownPreviewActive(path, false);
     // Record the unfold even when already open, so a Viewed mark that loads later cannot fold it.
     setFoldChoices(path, (current) =>
       withFileDiffFold(current, buildFileDiffFoldKey(item.fileDiff), false),
@@ -1280,17 +1358,24 @@ function PullRequestCodeTab({
     />
   );
 
+  const toggleMarkdownPreviewStable = useStableCallback(toggleMarkdownPreview);
+
   const renderHeaderMetadata = (item: CodeViewItem<ReviewAnnotationGroup>) => {
     if (!isReviewDiffItem(item)) return null;
     return (
       <FileHeaderMetadata
         fileKey={item.id}
+        path={item.path}
+        foldKey={item.foldKey}
         enabled={filesViewedEnabled}
         viewed={item.viewed}
         stale={item.stale}
         additions={item.additions}
         deletions={item.deletions}
+        canPreviewMarkdown={item.canPreviewMarkdown}
+        markdownPreview={item.markdownPreview}
         onViewedChange={setFileViewed}
+        onToggleMarkdownPreview={toggleMarkdownPreviewStable}
       />
     );
   };
@@ -1434,7 +1519,44 @@ function PullRequestCodeTab({
   // Derived below the last hook: a value used on both sides of one would keep the compiler from
   // caching this renderer, and a new one redraws every file's conversations.
   const reviewKey = pullRequestReviewKey(reference);
+  const renderMarkdownPreview = (fileDiff: FileDiffMetadata) => {
+    const path = resolveFileDiffPath(fileDiff);
+    const oldPath = resolveFileDiffPreviousPath(fileDiff);
+    return (
+      <DiffMarkdownPreview
+        cacheKey={`pull-request:${referenceKey}:${detail.updatedAt}:${commit ?? "all"}:${fileDiff.type}:${oldPath}:${path}`}
+        filePath={path}
+        deleted={fileDiff.type === "deleted"}
+        loadText={async () => {
+          const result = await getDiffFileContents({
+            environmentId,
+            input: {
+              ...reference,
+              ...(commit === null ? {} : { commit }),
+              changeType: fileDiff.type,
+              oldPath,
+              newPath: path,
+            },
+          });
+          if (result._tag !== "Success") {
+            throw squashAtomCommandFailure(result);
+          }
+          return fileDiff.type === "deleted" ? result.value.oldContents : result.value.newContents;
+        }}
+        cwd={detail.workspaceRoot}
+        environmentId={environmentId}
+        threadRef={threadRef ?? undefined}
+        pullRequestPanelRef={threadRef ?? listPanelRef}
+        sourceControlContent
+        sourceControlMediaRepository={detail.repository}
+      />
+    );
+  };
+
   const renderAnnotation = (...[annotation]: CodeViewAnnotationArgs<ReviewAnnotationGroup>) => {
+    if (annotation.metadata.markdownPreview !== undefined) {
+      return renderMarkdownPreview(annotation.metadata.markdownPreview);
+    }
     const { draft } = annotation.metadata;
     return (
       // Folded resolved conversations alone add no row, so the code reads straight through.

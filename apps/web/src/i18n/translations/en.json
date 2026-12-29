@@ -12718,5 +12718,10 @@
   "7bf8fec3e3532a9d": ["Previous stack layer, #", ["number"]],
   "3e237a13b8305c37": ["Next stack layer, #", ["number"]],
   "f3dff5fbac2c6437": "Pull Request: Previous Stack Layer",
-  "00c15ca309181d30": "Pull Request: Next Stack Layer"
+  "00c15ca309181d30": "Pull Request: Next Stack Layer",
+  "a9f50960db3b73b2": "Show diff",
+  "52017fa8bdbb332d": "Preview Markdown",
+  "0154dd4c0790dc7a": "Markdown preview could not be loaded.",
+  "7961664bb9c94004": "Showing previous version of deleted file.",
+  "9212372dca975209": "Loading preview..."
 }

@@ -14125,5 +14125,10 @@
   "7bf8fec3e3532a9d": ["Poprzednia warstwa stacka, #", ["number"]],
   "3e237a13b8305c37": ["Następna warstwa stacka, #", ["number"]],
   "f3dff5fbac2c6437": "Pull request: Poprzednia warstwa stacka",
-  "00c15ca309181d30": "Pull request: Następna warstwa stacka"
+  "00c15ca309181d30": "Pull request: Następna warstwa stacka",
+  "a9f50960db3b73b2": "Pokaż diff",
+  "52017fa8bdbb332d": "Podgląd Markdown",
+  "0154dd4c0790dc7a": "Nie udało się wczytać podglądu Markdown.",
+  "7961664bb9c94004": "Wyświetlanie poprzedniej wersji usuniętego pliku.",
+  "9212372dca975209": "Wczytywanie podglądu..."
 }

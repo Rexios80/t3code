@@ -13212,5 +13212,10 @@
   "7bf8fec3e3532a9d": ["Camada anterior da pilha, #", ["number"]],
   "3e237a13b8305c37": ["Próxima camada da pilha, #", ["number"]],
   "f3dff5fbac2c6437": "Pull request: camada anterior da pilha",
-  "00c15ca309181d30": "Pull request: próxima camada da pilha"
+  "00c15ca309181d30": "Pull request: próxima camada da pilha",
+  "a9f50960db3b73b2": "Mostrar diff",
+  "52017fa8bdbb332d": "Visualizar Markdown",
+  "0154dd4c0790dc7a": "Não foi possível carregar a visualização do Markdown.",
+  "7961664bb9c94004": "Mostrando a versão anterior do arquivo excluído.",
+  "9212372dca975209": "Carregando visualização..."
 }

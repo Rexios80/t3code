@@ -13506,5 +13506,10 @@
   "7bf8fec3e3532a9d": ["Vorherige Stack-Ebene, #", ["number"]],
   "3e237a13b8305c37": ["Nächste Stack-Ebene, #", ["number"]],
   "f3dff5fbac2c6437": "Pull Request: Vorherige Stack-Ebene",
-  "00c15ca309181d30": "Pull Request: Nächste Stack-Ebene"
+  "00c15ca309181d30": "Pull Request: Nächste Stack-Ebene",
+  "a9f50960db3b73b2": "Diff anzeigen",
+  "52017fa8bdbb332d": "Markdown-Vorschau",
+  "0154dd4c0790dc7a": "Markdown-Vorschau konnte nicht geladen werden.",
+  "7961664bb9c94004": "Vorherige Version der gelöschten Datei wird angezeigt.",
+  "9212372dca975209": "Vorschau wird geladen..."
 }

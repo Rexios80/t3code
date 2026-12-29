@@ -13311,5 +13311,10 @@
   "7bf8fec3e3532a9d": ["Couche précédente de la pile, #", ["number"]],
   "3e237a13b8305c37": ["Couche suivante de la pile, #", ["number"]],
   "f3dff5fbac2c6437": "Pull request : couche précédente de la pile",
-  "00c15ca309181d30": "Pull request : couche suivante de la pile"
+  "00c15ca309181d30": "Pull request : couche suivante de la pile",
+  "a9f50960db3b73b2": "Afficher le diff",
+  "52017fa8bdbb332d": "Aperçu Markdown",
+  "0154dd4c0790dc7a": "Impossible de charger l’aperçu Markdown.",
+  "7961664bb9c94004": "Affichage de la version précédente du fichier supprimé.",
+  "9212372dca975209": "Chargement de l’aperçu..."
 }

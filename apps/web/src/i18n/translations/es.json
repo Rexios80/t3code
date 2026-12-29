@@ -13258,5 +13258,10 @@
   "7bf8fec3e3532a9d": ["Capa anterior de la pila, #", ["number"]],
   "3e237a13b8305c37": ["Capa siguiente de la pila, #", ["number"]],
   "f3dff5fbac2c6437": "Pull request: capa anterior de la pila",
-  "00c15ca309181d30": "Pull request: capa siguiente de la pila"
+  "00c15ca309181d30": "Pull request: capa siguiente de la pila",
+  "a9f50960db3b73b2": "Mostrar diff",
+  "52017fa8bdbb332d": "Vista previa de Markdown",
+  "0154dd4c0790dc7a": "No se pudo cargar la vista previa de Markdown.",
+  "7961664bb9c94004": "Mostrando la versión anterior del archivo eliminado.",
+  "9212372dca975209": "Cargando vista previa..."
 }

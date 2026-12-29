@@ -12992,5 +12992,10 @@
   "7bf8fec3e3532a9d": ["Föregående stacklager, #", ["number"]],
   "3e237a13b8305c37": ["Nästa stacklager, #", ["number"]],
   "f3dff5fbac2c6437": "Pull request: föregående stacklager",
-  "00c15ca309181d30": "Pull request: nästa stacklager"
+  "00c15ca309181d30": "Pull request: nästa stacklager",
+  "a9f50960db3b73b2": "Visa diff",
+  "52017fa8bdbb332d": "Förhandsgranska Markdown",
+  "0154dd4c0790dc7a": "Markdown-förhandsgranskningen kunde inte läsas in.",
+  "7961664bb9c94004": "Visar föregående version av borttagen fil.",
+  "9212372dca975209": "Läser in förhandsgranskning..."
 }
