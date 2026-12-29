@@ -11,6 +11,10 @@ import { ComposerHandleContext } from "../composerHandleContext";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import type { CommandPaletteReturnContext } from "./CommandPalette.logic";
+import {
+  SleepEnvironmentDialog,
+  type SleepEnvironmentTarget,
+} from "./settings/SleepEnvironmentDialog";
 import { CommandDialog } from "./ui/command";
 
 const LazyCommandPaletteDialog = lazy(() =>
@@ -31,6 +35,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
     dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
   const submenuEscapeRef = useRef<(() => boolean) | null>(null);
+  const [sleepTarget, setSleepTarget] = useState<SleepEnvironmentTarget | null>(null);
 
   return (
     <ComposerHandleContext value={composerHandleRef}>
@@ -83,10 +88,17 @@ export function CommandPalette({ children }: { children: ReactNode }) {
               openChildSearch={openChildSearch}
               initialContext={state.restoredSearch}
               submenuEscapeRef={submenuEscapeRef}
+              onRequestSleep={setSleepTarget}
             />
           </Suspense>
         ) : null}
       </CommandDialog>
+      <SleepEnvironmentDialog
+        target={sleepTarget}
+        onOpenChange={(open) => {
+          if (!open) setSleepTarget(null);
+        }}
+      />
     </ComposerHandleContext>
   );
 }

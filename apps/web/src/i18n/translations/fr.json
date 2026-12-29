@@ -13242,5 +13242,24 @@
   "57b6da999c6ba69d": "Supprime les fichiers non suivis et ignorés, y compris .env.",
   "9a3b1725b04145eb": "Désactivé",
   "5558452323257b22": "Immédiatement",
-  "69753ecd20aba656": [["count", "plural", { "one": ["Après ", ["count"], " jour"], "other": ["Après ", ["count"], " jours"] }]]
+  "69753ecd20aba656": [["count", "plural", { "one": ["Après ", ["count"], " jour"], "other": ["Après ", ["count"], " jours"] }]],
+  "dda5718376b2abbc": "Put environment to sleep",
+  "a202bbd9729de762": ["Put ", ["label"], " to sleep"],
+  "934ab97c5ea1aada": "Put to sleep",
+  "60355515bacb601b": "Put to sleep…",
+  "91843d6f49a8bee3": ["Putting ", ["environment"], " to sleep"],
+  "08f8dba1bedcd325": ["Could not put ", ["environment"], " to sleep"],
+  "37a062b41ade7a5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent is currently running on ", ["environment"], ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."],
+        "other": [["count"], " agents are currently running on ", ["environment"], ". Putting this machine to sleep will pause running agents and disconnect T3 Code until it wakes."]
+      }
+    ]
+  ],
+  "fc4987c0ef497231": [["environment"], " will go to sleep and T3 Code will disconnect until the machine wakes."],
+  "0e6bcf4772ac2638": "Putting to sleep…",
+  "45b194352d31cfe3": ["Put ", { "i": 1, "v": "v" }, " to sleep?"]
 }
