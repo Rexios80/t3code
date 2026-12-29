@@ -1736,14 +1736,17 @@ export const layer: Layer.Layer<
           if (
             runCompleted &&
             Option.isSome(providerSessions) &&
-            input.session.supportsNativePromptSuggestions !== true &&
-            input.resume !== true
+            input.session.supportsNativePromptSuggestions !== true
           ) {
             yield* providerSessions.value.schedulePromptSuggestion({
               providerSessionId: input.providerSessionId,
               appThread: input.appThread,
               runId: input.run.id,
               message: input.message,
+              ...(input.resume === undefined ? {} : { resume: input.resume }),
+              ...(input.run.restartContinuationOfRunId === undefined
+                ? {}
+                : { restartContinuationOfRunId: input.run.restartContinuationOfRunId }),
             });
           }
           if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {

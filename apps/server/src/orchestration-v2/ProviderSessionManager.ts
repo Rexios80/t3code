@@ -14,8 +14,6 @@ import {
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  isCompactionCommandMessage,
-  isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
@@ -108,6 +106,7 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
+  canSuggestPrompt,
   formatPromptSuggestionContext,
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
@@ -415,6 +414,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly appThread: OrchestrationV2AppThread;
     readonly runId: RunId;
     readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
+    readonly resume?: boolean;
+    readonly restartContinuationOfRunId?: RunId;
   }) => Effect.Effect<void>;
 }
 
@@ -4889,9 +4890,7 @@ export const layerWithOptions = (
             if (
               Option.isNone(textGeneration) ||
               Option.isNone(serverSettings) ||
-              isDelegatedAppThread(input.appThread) ||
-              isCompactionCommandMessage({ ...input.message, role: "user" }) ||
-              (input.message.createdBy === "agent" && input.message.creationSource === "provider")
+              !canSuggestPrompt(input)
             ) {
               return;
             }

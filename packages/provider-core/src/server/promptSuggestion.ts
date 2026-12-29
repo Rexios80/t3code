@@ -101,6 +101,11 @@ const MAX_SUGGESTION_MESSAGE = 3_000;
 const MAX_SUGGESTION_MESSAGES = 12;
 const EARLIER_MESSAGES_OMITTED = "[Earlier messages omitted]\n\n";
 
+const isAutomatedWakeMessage = (message: ThreadTitleMessage) =>
+  message.role === "user" &&
+  message.createdBy === "agent" &&
+  (message.creationSource === "provider" || message.creationSource === "server");
+
 /** Formats the recent user/assistant exchange for text-generation prompt prediction. */
 export function formatPromptSuggestionContext(messages: ReadonlyArray<ThreadTitleMessage>): string {
   const kept: Array<string> = [];
@@ -113,6 +118,7 @@ export function formatPromptSuggestionContext(messages: ReadonlyArray<ThreadTitl
       message.role === "system" ||
       message.role === "reasoning" ||
       isCompactionCommandMessage(message) ||
+      isAutomatedWakeMessage(message) ||
       (!message.text.trim() && !message.attachments?.length)
     ) {
       continue;
