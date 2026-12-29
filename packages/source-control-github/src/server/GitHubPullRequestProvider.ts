@@ -152,6 +152,18 @@ function gitHubProviderFailure(
       };
     case "GitHubApiNotFoundError":
       return { reason: "not-found", accessHint: error.accessHint };
+    case "GitHubAssetUploadError":
+      return {
+        reason:
+          error.reason === "user-token-required" ||
+          (error.reason === "upload-http-error" && (error.status === 401 || error.status === 404))
+            ? "unauthenticated"
+            : error.reason === "upload-http-error" && error.status === 403
+              ? "forbidden"
+              : error.reason === "upload-http-error" && error.status === 429
+                ? "rate-limited"
+                : "failed",
+      };
     default:
       return { reason: "failed" };
   }
@@ -951,6 +963,8 @@ export const make = Effect.gen(function* () {
           resolved: input.resolved,
         })
         .pipe(Effect.mapError(fail("setThreadResolution"))),
+
+    uploadAssets: (input) => cli.uploadAssets(input).pipe(Effect.mapError(fail("uploadAssets"))),
   } satisfies PullRequestProviderApi;
 
   // Batched callers group by credentialScope, so every repository shares the first one's account.
@@ -1015,6 +1029,7 @@ export const make = Effect.gen(function* () {
     replyToThread: inRepository(provider.replyToThread),
     setReaction: inRepository(provider.setReaction),
     setThreadResolution: inRepository(provider.setThreadResolution),
+    uploadAssets: inRepository(provider.uploadAssets),
   };
   return scoped;
 });

@@ -64,6 +64,7 @@ import {
 } from "@t3tools/contracts/pullRequest";
 
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
+import { GitHubAssetUploadError, makeGitHubAssetUpload } from "./gitHubAssetUpload.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
@@ -183,6 +184,7 @@ import {
   type ProviderCheckReference,
   type ProviderCheckRerun,
   type ProviderListCursor,
+  type ProviderUploadedAsset,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 export class GitHubPullRequestReadError extends Schema.TaggedError<GitHubPullRequestReadError>()(
@@ -406,7 +408,8 @@ export type GitHubPullRequestApiError =
   | GitHubWorkflowApprovalHeadUnavailableError
   | GitHubWorkflowApprovalHeadChangedError
   | SourceControlRateLimit.SourceControlRateLimitPausedError
-  | GitHubViewerLoginUnavailableError;
+  | GitHubViewerLoginUnavailableError
+  | GitHubAssetUploadError;
 
 const isGraphQlClientError = (error: unknown): error is GraphQLClientError.GraphQLClientError =>
   GraphQLClientError.isGraphQLClientError(error);
@@ -1098,6 +1101,13 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly kind: "issue-comment" | "review-comment";
       readonly body: string;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
+
+    readonly uploadAssets: (input: {
+      readonly cwd: string;
+      readonly host: string;
+      readonly repository: string;
+      readonly paths: ReadonlyArray<string>;
+    }) => Effect.Effect<ReadonlyArray<ProviderUploadedAsset>, GitHubPullRequestApiError>;
   }
 >()("@t3tools/source-control-github/server/GitHubPullRequestApi") {}
 
@@ -1368,6 +1378,7 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
   const fileSystem = yield* FileSystem.FileSystem;
+  const uploadAssets = yield* makeGitHubAssetUpload;
   const revalidateChecks = yield* makeChecksRevalidator;
   const client = yield* GraphQLClient.make(PullRequestGraphQLGroup).pipe(
     Effect.provide(GitHubGraphQlClient.layer),
@@ -4605,6 +4616,8 @@ export const make = Effect.gen(function* () {
         }),
       );
     }),
+
+    uploadAssets,
   });
 });
 

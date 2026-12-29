@@ -242,6 +242,14 @@ export interface ProviderCheckRerun {
   readonly detail: string | null;
 }
 
+export interface ProviderUploadedAsset {
+  readonly path: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly url: string;
+  readonly markdown: string;
+}
+
 /** The job id of a GitHub Actions check run, from its run link or its job link. */
 export function gitHubActionsJobId(url: string | null): string | null {
   if (url === null) return null;
@@ -833,4 +841,9 @@ export interface PullRequestProviderApi {
       readonly resolved: boolean;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
+
+  /** Uploads local media files to the host's user-attachments endpoint for PR/issue markdown. */
+  readonly uploadAssets?: (
+    input: ProviderRepositoryRef & { readonly paths: ReadonlyArray<string> },
+  ) => Effect.Effect<ReadonlyArray<ProviderUploadedAsset>, PullRequestProviderError>;
 }

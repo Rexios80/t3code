@@ -89,6 +89,7 @@ export type T3McpToolSummaryAction =
   | "respond-pr"
   | "merge-pr"
   | "review-pr"
+  | "upload-pr-asset"
   | "ci-logs"
   | "ci-rerun"
   | "browser"
@@ -230,6 +231,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
   pull_request_merge: tool(
     ["Merge", "Merging", "Merged", "a pull request"],
     "merge-pr",
+    "pull-request",
+  ),
+  pull_request_upload_asset: tool(
+    ["Upload", "Uploading", "Uploaded", "pull request assets"],
+    "upload-pr-asset",
     "pull-request",
   ),
   orchestrator_capabilities: tool(

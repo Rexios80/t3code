@@ -48,6 +48,7 @@ import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullReques
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import {
+  PullRequestHostRequiredError as PullRequestUploadHostRequiredError,
   namesPullRequest,
   PullRequestHostRequiredError,
   PullRequestTargetIncompleteError,
@@ -1939,6 +1940,48 @@ const make = Effect.gen(function* () {
             }),
           }),
         );
+      }),
+    ),
+    pull_request_upload_asset: McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        const thread = yield* requireThread(PullRequestForgeError, undefined, false);
+        const project = yield* projectOf(thread, PullRequestForgeError);
+        if (project === undefined) {
+          return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
+        }
+        const projectHost =
+          project.repositoryIdentity == null
+            ? undefined
+            : (sourceControlDefinitions
+                .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
+                ?.toLowerCase() ?? undefined);
+        const host = input.host?.trim().toLowerCase() ?? projectHost;
+        if (host === undefined) {
+          return yield* new PullRequestUploadHostRequiredError({});
+        }
+        const onProjectHost =
+          input.host === undefined || projectHost === undefined || host === projectHost;
+        const projectRepository =
+          project.repositoryIdentity != null && onProjectHost
+            ? (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined)
+            : undefined;
+        const repository = input.repository?.trim() ?? projectRepository;
+        if (repository === undefined) {
+          return yield* new PullRequestForgeError({
+            detail:
+              "Could not determine target repository from this project. Pass repository as owner/repo.",
+          });
+        }
+        const assets = yield* pullRequests
+          .uploadAssets({
+            projectId: project.id,
+            host,
+            repository,
+            cwd: thread.worktreePath ?? project.workspaceRoot,
+            paths: input.paths,
+          })
+          .pipe(Effect.mapError(forgeFailure));
+        return { host, repository, assets };
       }),
     ),
     ci_logs: McpToolAccess.reads((input) =>

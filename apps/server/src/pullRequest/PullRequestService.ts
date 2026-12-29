@@ -110,6 +110,7 @@ import {
   type ProviderRemarkCursor,
   type ProviderCheckLog,
   type ProviderCheckRerun,
+  type ProviderUploadedAsset,
   type ProviderDiffFilePaths,
   type ProviderFilterOptionPage,
   type ProviderListCursor,
@@ -375,6 +376,14 @@ export class PullRequestService extends Context.Service<
     readonly submitReview: (
       input: PullRequestSubmitReviewInput,
     ) => Effect.Effect<void, PullRequestError>;
+    /** Uploads local media files to GitHub user-attachments for PR/issue markdown. */
+    readonly uploadAssets: (input: {
+      readonly projectId: ProjectId;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly cwd?: string | undefined;
+      readonly paths: ReadonlyArray<string>;
+    }) => Effect.Effect<ReadonlyArray<ProviderUploadedAsset>, PullRequestError>;
     readonly replyToThread: (
       input: PullRequestThreadReplyInput,
     ) => Effect.Effect<void, PullRequestError>;
@@ -889,6 +898,9 @@ function withRateLimitBackoff(
     replyToThread: interactive("replyToThread", api.replyToThread),
     setReaction: interactive("setReaction", api.setReaction),
     setThreadResolution: interactive("setThreadResolution", api.setThreadResolution),
+    ...(api.uploadAssets === undefined
+      ? {}
+      : { uploadAssets: interactive("uploadAssets", api.uploadAssets) }),
   };
   // Optional provider methods must be forwarded too; returning the interface alone permits omissions.
   return wrapped satisfies PullRequestProviderApi &
@@ -1504,7 +1516,9 @@ const make = Effect.gen(function* () {
   });
 
   // Azure derives organization from the checkout; require the matching repository.
-  const requireProject = (ref: PullRequestRef): Effect.Effect<SupportedProject, PullRequestError> =>
+  const requireProject = (
+    ref: Omit<PullRequestRef, "number">,
+  ): Effect.Effect<SupportedProject, PullRequestError> =>
     listWorkspaceProjects({ projectId: ref.projectId }).pipe(
       Effect.flatMap(({ supported }): Effect.Effect<SupportedProject, PullRequestError> => {
         const own = supported[0];
@@ -5739,6 +5753,32 @@ const make = Effect.gen(function* () {
     return input.replyWithSummary === true ? summary : undefined;
   });
 
+  const uploadAssets: PullRequestService["Service"]["uploadAssets"] = Effect.fn(
+    "PullRequestService.uploadAssets",
+  )(function* (input) {
+    const requestedHost = input.host?.trim().toLowerCase();
+    if (requestedHost !== undefined && requestedHost !== "github.com") {
+      return yield* new PullRequestOperationError({
+        operation: "uploadAssets",
+        detail: `GitHub user-attachments upload is only supported on github.com (got ${requestedHost}).`,
+      });
+    }
+    const project = yield* requireProject(input);
+    const upload = project.api.uploadAssets;
+    if (upload === undefined) {
+      return yield* new PullRequestOperationError({
+        operation: "uploadAssets",
+        detail: `GitHub user-attachments upload is only supported on github.com (got ${project.host}).`,
+      });
+    }
+    return yield* upload({
+      cwd: input.cwd ?? project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      paths: input.paths,
+    }).pipe(Effect.mapError(toPullRequestError("uploadAssets")));
+  });
+
   const credentialCached =
     <I extends PullRequestRef, Args extends ReadonlyArray<unknown>, A, E>(
       read: (input: I, ...args: Args) => Effect.Effect<A, E>,
@@ -6029,6 +6069,7 @@ const make = Effect.gen(function* () {
     ),
     notifyLinkedThreadsChanged,
     refreshAfterTurn,
+    uploadAssets,
     detail: credentialCached(detail),
     checks: credentialCached((input) => Cache.get(checksCache, refCacheKey(input))),
     pollsChecks: (kind) =>

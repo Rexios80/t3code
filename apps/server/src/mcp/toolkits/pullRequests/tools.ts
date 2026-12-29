@@ -1018,6 +1018,44 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
+const UploadedPullRequestAsset = Schema.Struct({
+  path: Schema.String,
+  name: Schema.String,
+  mimeType: Schema.String,
+  url: Schema.String,
+  markdown: Schema.String,
+});
+
+const UploadPullRequestAssetResult = Schema.Struct({
+  host: Schema.String,
+  repository: Schema.String,
+  assets: Schema.Array(UploadedPullRequestAsset),
+});
+
+const UploadPullRequestAssetTool = Tool.make("pull_request_upload_asset", {
+  description:
+    "Upload local image or video files to GitHub user-attachments (github.com only) for embedding in PR or issue markdown.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    paths: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1)),
+    repository: Schema.optional(TrimmedNonEmptyString),
+    host: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description: "Default: this project's host.",
+      }),
+    ),
+  }),
+  success: UploadPullRequestAssetResult,
+  failure: PullRequestToolError,
+  dependencies: forgeDependencies,
+})
+  .annotate(Tool.Title, "Upload pull request asset")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+
 export const CheckLogsResult = Schema.Struct({
   ...PullRequestIdentity,
   checks: Schema.Array(
@@ -1136,6 +1174,7 @@ export const PullRequestsToolkit = Toolkit.make(
   ListPullRequestsTool,
   CreatePullRequestTool,
   UpdatePullRequestTool,
+  UploadPullRequestAssetTool,
   RespondToPullRequestTool,
   ReviewPullRequestTool,
   MergePullRequestTool,

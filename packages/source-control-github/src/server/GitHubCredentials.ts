@@ -185,6 +185,7 @@ export class GitHubCredentials extends Context.Service<
     readonly get: (
       host: string,
       repository?: string | null,
+      options?: { readonly ignoreAppTokens?: boolean },
     ) => Effect.Effect<GitHubCredential, GitHubCredentialUnavailableError>;
     /** The token saved in Settings for `host`, which outranks every other source. */
     readonly saved: (
@@ -215,6 +216,7 @@ export function isGitHubDotCom(host: string): boolean {
 export function environmentToken(
   host: string,
   env: Readonly<Record<string, string | undefined>>,
+  options?: { readonly ignoreAppTokens?: boolean },
 ): string | null {
   if (!isGitHubHost(host)) return null;
   const names = isGitHubDotCom(host)
@@ -224,7 +226,7 @@ export function environmentToken(
       : [];
   for (const name of names) {
     const value = env[name]?.trim();
-    if (value) return value;
+    if (value && !(options?.ignoreAppTokens === true && value.startsWith("ghs_"))) return value;
   }
   return null;
 }
@@ -243,7 +245,7 @@ export const make = Effect.gen(function* () {
       Effect.orDie,
     );
 
-  const fromGh = (host: string, account: string | undefined) =>
+  const fromGh = (host: string, account: string | undefined, ignoreEnvTokens = false) =>
     process
       .run({
         operation: "GitHubCredentials.get",
@@ -263,6 +265,7 @@ export const make = Effect.gen(function* () {
           GH_PROMPT_DISABLED: "1",
           GH_ENTERPRISE_TOKEN: "",
           GITHUB_ENTERPRISE_TOKEN: "",
+          ...(ignoreEnvTokens ? { GH_TOKEN: "", GITHUB_TOKEN: "" } : {}),
         },
         timeoutMs: 10_000,
         concurrency: GH_PROCESS_CONCURRENCY,
@@ -313,9 +316,12 @@ export const make = Effect.gen(function* () {
 
   // A named lookup can stall on a locked keyring. Let gh check its config first and
   // drop the account label if the active login changes during the lookup.
-  const fromActive = Effect.fn("GitHubCredentials.fromActive")(function* (host: string) {
+  const fromActive = Effect.fn("GitHubCredentials.fromActive")(function* (
+    host: string,
+    ignoreEnvTokens = false,
+  ) {
     const login = yield* activeAccount(host);
-    const token = yield* fromGh(host, undefined);
+    const token = yield* fromGh(host, undefined, ignoreEnvTokens);
     const account =
       LOGIN.test(login) && login !== token && (yield* activeAccount(host)) === login
         ? login
@@ -348,26 +354,28 @@ export const make = Effect.gen(function* () {
       Effect.map((token) => token.trim() || null),
     );
 
-  const cacheKey = (host: string, accounts: ReadonlyArray<string>) =>
-    [host, ...accounts].join("\u0000");
+  const cacheKey = (host: string, accounts: ReadonlyArray<string>, ignoreAppTokens = false) =>
+    [host, ...(ignoreAppTokens ? ["\u0001user"] : []), ...accounts].join("\u0000");
 
   const lookup = Effect.fn("GitHubCredentials.lookup")(function* (key: string) {
-    const [host = key, ...accounts] = key.split("\u0000");
-    const fromEnv = environmentToken(host, environment);
+    const [host = key, ...rest] = key.split("\u0000");
+    const ignoreAppTokens = rest[0] === "\u0001user";
+    const accounts = ignoreAppTokens ? rest.slice(1) : rest;
+    const fromEnv = environmentToken(host, environment, { ignoreAppTokens });
     let selected: { readonly token: string; readonly account: string | undefined } | null =
       fromEnv === null ? null : { token: fromEnv, account: undefined };
     for (const choice of accounts) {
       if (selected !== null) break;
-      selected = yield* fromGh(host, choice).pipe(
+      selected = yield* fromGh(host, choice, ignoreAppTokens).pipe(
         Effect.map((token) => ({ token, account: choice as string | undefined })),
         Effect.catchTags({
           GitHubNotSignedInError: () => Effect.succeed(null),
           // Older versions of gh can read the active login but cannot select one with --user.
-          GitHubCliOutdatedError: () => fromActive(host),
+          GitHubCliOutdatedError: () => fromActive(host, ignoreAppTokens),
         }),
       );
     }
-    const { token, account } = selected ?? (yield* fromActive(host));
+    const { token, account } = selected ?? (yield* fromActive(host, ignoreAppTokens));
     return {
       host,
       token: Redacted.make(token),
@@ -408,15 +416,27 @@ export const make = Effect.gen(function* () {
   });
 
   return GitHubCredentials.of({
-    get: Effect.fn("GitHubCredentials.get")(function* (rawHost, repository) {
+    get: Effect.fn("GitHubCredentials.get")(function* (rawHost, repository, options) {
+      const ignoreAppTokens = options?.ignoreAppTokens === true;
       const host = normalizeHost(rawHost);
       const fromSettings = yield* saved(host);
-      if (Option.isSome(fromSettings)) return fromSettings.value;
+      if (
+        Option.isSome(fromSettings) &&
+        !(ignoreAppTokens && Redacted.value(fromSettings.value.token).startsWith("ghs_"))
+      ) {
+        return fromSettings.value;
+      }
       const choice = yield* hostChoice(host);
       const credential = yield* Cache.get(
         cache,
-        cacheKey(host, hostAccountsFor(choice, repository)),
+        cacheKey(host, hostAccountsFor(choice, repository), ignoreAppTokens),
       );
+      if (ignoreAppTokens && Redacted.value(credential.token).startsWith("ghs_")) {
+        return yield* new GitHubNotSignedInError({
+          host,
+          ...(credential.account === undefined ? {} : { account: credential.account }),
+        });
+      }
       const { account: _hostAccount, ...rules } = choice ?? {};
       return credential.source === "gh" &&
         credential.account !== undefined &&

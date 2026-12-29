@@ -2752,6 +2752,17 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "upload-pr-asset": {
+      const count = selected.length;
+      label = done
+        ? count === 1
+          ? "Uploaded pull request assets"
+          : `Uploaded pull request assets ${count} times`
+        : count === 1
+          ? "Tried to upload pull request assets"
+          : `Tried to upload pull request assets ${count} times`;
+      break;
+    }
   }
   return { label, failedCount };
 }
