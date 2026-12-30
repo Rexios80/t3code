@@ -3178,7 +3178,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       },
       protocols: [
         {
-          name: "T3 Code",
+          name: usageAppName,
           schemes: ["t3code", "t3code-dev"],
         },
         {
@@ -4498,6 +4498,22 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.platform === "win"
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
+  const stageBrandOverrides = yield* Config.all({
+    productName: Config.String("T3CODE_DESKTOP_PRODUCT_NAME").pipe(Config.option),
+    updateRepository: Config.String("T3CODE_DESKTOP_UPDATE_REPOSITORY").pipe(Config.option),
+    maintainer: Config.String("T3CODE_DESKTOP_MAINTAINER").pipe(Config.option),
+  });
+  const stageProductName = resolveDesktopProductName(
+    appVersion,
+    Option.getOrUndefined(stageBrandOverrides.productName),
+  );
+  const stageAppName = stageProductName.replace(/\s*\([^)]*\)$/, "").trim() || "T3 Code";
+  const stageUpdateRepository = Option.getOrUndefined(stageBrandOverrides.updateRepository)?.trim();
+  const stageAuthor =
+    Option.getOrUndefined(stageBrandOverrides.maintainer)
+      ?.trim()
+      .replace(/\s*<[^>]*>$/, "")
+      .trim() || "T3 Tools";
   const stagePackageJson: StagePackageJson = {
     name: "t3code",
     version: appVersion,
@@ -4507,11 +4523,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,
     packageManager: rootPackageJson.packageManager,
-    description:
-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+    description: `${stageAppName} is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.`,
     license: "MIT",
-    homepage: "https://t3.codes",
-    author: "T3 Tools",
+    homepage: stageUpdateRepository
+      ? `https://github.com/${stageUpdateRepository}`
+      : "https://t3.codes",
+    author: stageAuthor,
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,
@@ -4704,12 +4721,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   }
 
   if (options.platform === "win") {
-    const productNameOverride = yield* Config.String("T3CODE_DESKTOP_PRODUCT_NAME").pipe(
-      Config.option,
-    );
     yield* validateWindowsPackagedPayload({
       stageDistDir,
-      appExecutableName: `${resolveDesktopProductName(appVersion, Option.getOrUndefined(productNameOverride))}.exe`,
+      appExecutableName: `${stageProductName}.exe`,
       targetArch: options.arch,
       expectWslRuntime: bundlesWslRuntime({
         platform: options.platform,
