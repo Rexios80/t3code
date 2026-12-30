@@ -637,6 +637,9 @@ export const make = Effect.gen(function* () {
     ]).pipe(Effect.orElseSucceed(() => [null, null] as const));
     const remotes = remotesResult?.exitCode === 0 ? remotesResult.stdout : "";
     const resolved = resolvedResult?.exitCode === 0 ? resolvedResult.stdout : "";
+    // `git config` exits 1 when no remote is marked.
+    const complete =
+      remotesResult?.exitCode === 0 && resolvedResult !== null && resolvedResult.exitCode <= 1;
     let preferOrigin = false;
     if (resolved.trim().length === 0) {
       const remoteNames = new Set(parseFetchRemotes(remotes).map((remote) => remote.name));
@@ -692,7 +695,17 @@ export const make = Effect.gen(function* () {
         }
       }
     }
-    return { remotes, resolved, preferOrigin };
+    return { remotes, resolved, preferOrigin, complete };
+  });
+
+  type Remotes = Effect.Success<ReturnType<typeof readRemotes>>;
+  const remotesByLookup = new WeakMap<object, Remotes>();
+  /** Only the first listing takes them: a later one follows a request, and git may have changed. */
+  const takeLookupRemotes = Effect.map(SourceControlProvider.BranchLookup, (lookup) => {
+    if (lookup === null) return undefined;
+    const remotes = remotesByLookup.get(lookup);
+    remotesByLookup.delete(lookup);
+    return remotes;
   });
 
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
@@ -700,6 +713,7 @@ export const make = Effect.gen(function* () {
       readonly cwd: string;
       readonly host?: string | undefined;
       readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
+      readonly remotes?: Remotes | undefined;
     }) {
       const envRepository = environment.GH_REPO?.trim();
       const hostHint = input.host ?? contextHost(input.context);
@@ -709,7 +723,7 @@ export const make = Effect.gen(function* () {
         if (locator !== null) return locator;
       }
       const { host, locator } = resolveGitHubRepository({
-        ...(yield* readRemotes(input.cwd)),
+        ...(input.remotes ?? (yield* readRemotes(input.cwd))),
         hostHint,
         defaultHost,
       });
@@ -782,6 +796,7 @@ export const make = Effect.gen(function* () {
     readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
     readonly host?: string | undefined;
     readonly repository?: string | undefined;
+    readonly remotes?: Remotes | undefined;
     readonly allowReserve: boolean;
   }) {
     const base = yield* resolveRepository(input);
@@ -1247,8 +1262,14 @@ export const make = Effect.gen(function* () {
           const selected = `${owner}/${name}`.toLowerCase();
           return selected === target || (yield* sameRepository(host, selected, target));
         }
+        const remotes = yield* readRemotes(cwd);
+        const lookup = yield* SourceControlProvider.BranchLookup;
+        if (lookup !== null) {
+          if (remotes.complete) remotesByLookup.set(lookup, remotes);
+          else remotesByLookup.delete(lookup);
+        }
         const { locator } = resolveGitHubRepository({
-          ...(yield* readRemotes(cwd)),
+          ...remotes,
           hostHint: host ?? undefined,
           defaultHost: host ?? "github.com",
         });
@@ -1286,8 +1307,8 @@ export const make = Effect.gen(function* () {
     listChangeRequests: Effect.fn("GitHubSourceControlProvider.listChangeRequests")(
       function (input) {
         // Background branch refreshes also look up open PRs. Only user actions may use the reserve.
-        return SourceControlRateLimit.Interactive.pipe(
-          Effect.flatMap((allowReserve) =>
+        return Effect.all([SourceControlRateLimit.Interactive, takeLookupRemotes]).pipe(
+          Effect.flatMap(([allowReserve, remotes]) =>
             listByHead({
               cwd: input.cwd,
               headSelector: input.headSelector,
@@ -1296,6 +1317,7 @@ export const make = Effect.gen(function* () {
               host: contextHost(input.context),
               context: input.context,
               repository: input.repository,
+              remotes,
               allowReserve,
             }),
           ),
