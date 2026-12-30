@@ -1305,7 +1305,7 @@ describe("Working section beta", () => {
   const ids = (layout: ReturnType<typeof buildThreadListItems>) =>
     layout.items.map((item) => item.thread.id);
 
-  it("keeps a group and its rows in place while a member works and new members join", () => {
+  it("moves a group to Working while a member works and returns it on approval or completion", () => {
     const group = { id: "g", name: "Group" };
     const modelSelection = makeRawThreadShell({}).modelSelection;
     const member = (id: string, createdAt: string, input: Partial<EnvironmentThreadShell> = {}) =>
@@ -1335,15 +1335,22 @@ describe("Working section beta", () => {
       assistantMessageId: null,
     });
     const phases = [
-      { runtime: running, latestRun: run("running") },
-      { runtime: running, latestRun: run("running"), hasPendingApprovals: true },
-      { runtime: running, latestRun: run("running") },
-      { runtime: null, latestRun: run("completed") },
+      { patch: { runtime: running, latestRun: run("running") }, working: true },
+      {
+        patch: { runtime: running, latestRun: run("running"), hasPendingApprovals: true },
+        working: false,
+      },
+      { patch: { runtime: running, latestRun: run("running") }, working: true },
+      { patch: { runtime: null, latestRun: run("completed") }, working: false },
     ];
     for (const phase of phases) {
-      const layout = build({ threads: [older, { ...child, ...phase }, newer, remote, origin] });
-      expect(layout.workingCount).toBe(0);
-      expect(ids(layout)).toEqual(["origin", "child", "remote", "newer", "older"]);
+      const layout = build({
+        threads: [older, { ...child, ...phase.patch }, newer, remote, origin],
+      });
+      expect(layout.workingCount).toBe(phase.working ? 3 : 0);
+      expect(ids(layout)).toEqual(
+        phase.working ? ["newer", "older"] : ["origin", "child", "remote", "newer", "older"],
+      );
     }
     const listed = build({
       threads: [older, child, newer, remote, origin, member("latest", NOW)],
