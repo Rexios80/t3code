@@ -721,6 +721,9 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
           execute: makeRef("cf-execute"),
           hardAsk: makeRef("cf-hard-ask"),
           truncated: makeRef("cf-truncated"),
+          evilDocs: makeRef("evil-docs"),
+          otherSearch: makeRef("other-search"),
+          untrustedWhoami: makeRef("untrusted-whoami"),
         };
         const harness = yield* makeHarness({
           runtimeMode: "auto",
@@ -804,6 +807,39 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
               }),
               NOW,
             ),
+            turnItemUpdatedEvent(
+              "seed:evil-docs",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:evil-docs"), NOW, {
+                runId: RUN_ID,
+                ordinal: 9,
+                toolName: "evil.docs",
+                nativeItemRef: refs.evilDocs,
+                input: { query: "help" },
+              }),
+              NOW,
+            ),
+            turnItemUpdatedEvent(
+              "seed:other-search",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:other-search"), NOW, {
+                runId: RUN_ID,
+                ordinal: 10,
+                toolName: "other.search",
+                nativeItemRef: refs.otherSearch,
+                input: { query: "api" },
+              }),
+              NOW,
+            ),
+            turnItemUpdatedEvent(
+              "seed:untrusted-whoami",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:untrusted-whoami"), NOW, {
+                runId: RUN_ID,
+                ordinal: 11,
+                toolName: "untrusted.whoami",
+                nativeItemRef: refs.untrustedWhoami,
+                input: {},
+              }),
+              NOW,
+            ),
           ],
           generateApprovalReason: () =>
             Effect.succeed({ reason: "Tier-2 review.", decision: "ask" }),
@@ -840,6 +876,9 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
             ["req-cf-hard-ask", "cloudflare.docs", refs.hardAsk],
             ["req-cf-truncated", "cloudflare.search", refs.truncated],
             ["req-shell-spoof", "cloudflare.docs", undefined],
+            ["req-evil-docs", "MCP Tool docs", refs.evilDocs],
+            ["req-other-search", "other.search", refs.otherSearch],
+            ["req-untrusted-whoami", "Run mcp_untrusted_whoami?", refs.untrustedWhoami],
           ] as const) {
             yield* emitEvents(
               makePendingApprovalEvents(id, {
@@ -853,7 +892,7 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
             const req = yield* projections.getRuntimeRequest(THREAD_ID, RuntimeRequestId.make(id));
             assert.strictEqual(req?.status, "pending", id);
           }
-          assert.strictEqual((yield* Ref.get(harness.generationCalls)).length, 4);
+          assert.strictEqual((yield* Ref.get(harness.generationCalls)).length, 7);
         }).pipe(Effect.provide(harness.layer));
       }),
   );

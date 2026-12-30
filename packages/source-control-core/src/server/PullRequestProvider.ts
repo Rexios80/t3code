@@ -270,6 +270,14 @@ export interface ProviderWorkflowRunJob {
   readonly url: string | null;
 }
 
+export interface ProviderPendingWorkflowRun {
+  readonly id: number;
+  readonly name: string;
+  readonly headSha: string;
+  readonly contributor: string | null;
+  readonly url: string | null;
+}
+
 export interface ProviderApprovedWorkflowRun {
   readonly id: number;
   readonly name: string | null;
@@ -766,12 +774,29 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<ReadonlyArray<ProviderWorkflowRunJob>, PullRequestProviderError>;
 
-  /** Approves a pending workflow run by ID or all pending runs on a pull request's head SHA. */
-  readonly approveWorkflowRuns?: (
+  /** Lists pending action_required workflow run(s) that would be approved, with head SHA and contributor. */
+  readonly inspectWorkflowRunsForApproval?: (
     input: ProviderRepositoryRef &
       (
         | { readonly runId: number; readonly number?: undefined }
         | { readonly number: number; readonly runId?: undefined }
+      ),
+  ) => Effect.Effect<ReadonlyArray<ProviderPendingWorkflowRun>, PullRequestProviderError>;
+
+  /** Approves a pending workflow run by ID or all pending runs on a pull request's head SHA. */
+  readonly approveWorkflowRuns?: (
+    input: ProviderRepositoryRef &
+      (
+        | {
+            readonly runId: number;
+            readonly expectedHeadSha?: string | undefined;
+            readonly number?: undefined;
+          }
+        | {
+            readonly number: number;
+            readonly expectedHeadSha?: string | undefined;
+            readonly runId?: undefined;
+          }
       ),
   ) => Effect.Effect<ReadonlyArray<ProviderApprovedWorkflowRun>, PullRequestProviderError>;
 

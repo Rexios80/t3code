@@ -176,6 +176,7 @@ import {
   tailLogLines,
   type ProviderAcrossListCursor,
   type ProviderApprovedWorkflowRun,
+  type ProviderPendingWorkflowRun,
   type ProviderChangeRequestActivity,
   type ProviderRemarkCursor,
   type ProviderChangeRequestSummary,
@@ -337,6 +338,30 @@ export class GitHubWorkflowApprovalHeadChangedError extends Schema.TaggedError<G
   }
 }
 
+export class GitHubWorkflowApprovalRunRefusedError extends Schema.TaggedError<GitHubWorkflowApprovalRunRefusedError>()(
+  "GitHubWorkflowApprovalRunRefusedError",
+  {
+    cwd: Schema.String,
+    runId: Schema.Int,
+    reason: Schema.Literals(["head-unavailable", "head-changed", "not-action-required"]),
+    expectedHeadSha: Schema.optional(Schema.String),
+    actualHeadSha: Schema.optional(Schema.String),
+    status: Schema.optional(Schema.NullOr(Schema.String)),
+    conclusion: Schema.optional(Schema.NullOr(Schema.String)),
+  },
+) {
+  override get message(): string {
+    if (this.reason === "head-unavailable") {
+      return `GitHub did not report a head revision for workflow run #${this.runId}.`;
+    }
+    if (this.reason === "head-changed") {
+      return `The head revision of workflow run #${this.runId} changed before it could be approved (expected ${this.expectedHeadSha ?? "unknown"}, found ${this.actualHeadSha ?? "unknown"}).`;
+    }
+    const state = [this.status, this.conclusion].filter(Boolean).join("/") || "unknown";
+    return `Workflow run #${this.runId} is not awaiting approval (${state}).`;
+  }
+}
+
 export class GitHubBranchDeletionRefusedError extends Schema.TaggedError<GitHubBranchDeletionRefusedError>()(
   "GitHubBranchDeletionRefusedError",
   {
@@ -412,6 +437,7 @@ export type GitHubPullRequestApiError =
   | GitHubWorkflowApprovalRefusedError
   | GitHubWorkflowApprovalHeadUnavailableError
   | GitHubWorkflowApprovalHeadChangedError
+  | GitHubWorkflowApprovalRunRefusedError
   | SourceControlRateLimit.SourceControlRateLimitPausedError
   | GitHubViewerLoginUnavailableError
   | GitHubAssetUploadError;
@@ -1029,7 +1055,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly runId: number;
     }) => Effect.Effect<ReadonlyArray<ProviderWorkflowRunJob>, GitHubPullRequestApiError>;
-    readonly approveWorkflowRuns: (
+    readonly inspectWorkflowRunsForApproval: (
       input: {
         readonly cwd: string;
         readonly host: string;
@@ -1037,6 +1063,24 @@ export class GitHubPullRequestApi extends Context.Service<
       } & (
         | { readonly runId: number; readonly number?: undefined }
         | { readonly number: number; readonly runId?: undefined }
+      ),
+    ) => Effect.Effect<ReadonlyArray<ProviderPendingWorkflowRun>, GitHubPullRequestApiError>;
+    readonly approveWorkflowRuns: (
+      input: {
+        readonly cwd: string;
+        readonly host: string;
+        readonly repository: string;
+      } & (
+        | {
+            readonly runId: number;
+            readonly expectedHeadSha?: string | undefined;
+            readonly number?: undefined;
+          }
+        | {
+            readonly number: number;
+            readonly expectedHeadSha?: string | undefined;
+            readonly runId?: undefined;
+          }
       ),
     ) => Effect.Effect<ReadonlyArray<ProviderApprovedWorkflowRun>, GitHubPullRequestApiError>;
     readonly dispatchWorkflow: (input: {
@@ -1201,6 +1245,46 @@ const decodeWorkflowRunListResult = decodeJsonResult(
     ),
   }),
 );
+const decodeWorkflowRunDetailResult = decodeJsonResult(
+  Schema.Struct({
+    id: Schema.Number,
+    name: Schema.optional(Schema.NullOr(Schema.String)),
+    status: Schema.optional(Schema.NullOr(Schema.String)),
+    conclusion: Schema.optional(Schema.NullOr(Schema.String)),
+    head_sha: Schema.optional(Schema.NullOr(Schema.String)),
+    html_url: Schema.optional(Schema.NullOr(Schema.String)),
+    actor: Schema.optional(
+      Schema.NullOr(Schema.Struct({ login: Schema.optional(Schema.NullOr(Schema.String)) })),
+    ),
+    triggering_actor: Schema.optional(
+      Schema.NullOr(Schema.Struct({ login: Schema.optional(Schema.NullOr(Schema.String)) })),
+    ),
+    head_repository: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct({
+          owner: Schema.optional(
+            Schema.NullOr(Schema.Struct({ login: Schema.optional(Schema.NullOr(Schema.String)) })),
+          ),
+        }),
+      ),
+    ),
+  }),
+);
+const isWorkflowRunActionRequired = (run: {
+  readonly status?: string | null | undefined;
+  readonly conclusion?: string | null | undefined;
+}): boolean => run.status === "action_required" || run.conclusion === "action_required";
+const workflowRunContributor = (
+  actor: string | null | undefined,
+  forkOwner: string | null | undefined,
+): string | null => {
+  const actorLogin = actor?.trim() || null;
+  const ownerLogin = forkOwner?.trim() || null;
+  if (actorLogin && ownerLogin && actorLogin.toLowerCase() !== ownerLogin.toLowerCase()) {
+    return `${actorLogin} (fork ${ownerLogin})`;
+  }
+  return actorLogin ?? ownerLogin;
+};
 const decodeDispatchRunDetails = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -2634,11 +2718,18 @@ export const make = Effect.gen(function* () {
     readonly host: string;
     readonly repository: string;
     readonly number: number;
+    readonly expectedHeadSha?: string | undefined;
   }) {
     const { owner, name } = parseRepositorySelector(input.repository);
     const detail = yield* getPullRequestDetail(input);
     if (detail.headSha == null || detail.headRepositoryOwner == null) {
       return yield* new GitHubWorkflowApprovalHeadUnavailableError({
+        cwd: input.cwd,
+        number: input.number,
+      });
+    }
+    if (input.expectedHeadSha !== undefined && detail.headSha !== input.expectedHeadSha) {
+      return yield* new GitHubWorkflowApprovalHeadChangedError({
         cwd: input.cwd,
         number: input.number,
       });
@@ -4684,9 +4775,111 @@ export const make = Effect.gen(function* () {
       }));
     }),
 
+    inspectWorkflowRunsForApproval: Effect.fn(
+      "GitHubPullRequestApi.inspectWorkflowRunsForApproval",
+    )(function* (input) {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      if (input.runId !== undefined) {
+        const run = yield* restRead({
+          cwd: input.cwd,
+          host: input.host,
+          operation: "inspectWorkflowRunsForApproval",
+          path: `repos/${owner}/${name}/actions/runs/${input.runId}`,
+          decode: decodeWorkflowRunDetailResult,
+        });
+        if (!isWorkflowRunActionRequired(run)) {
+          return yield* new GitHubWorkflowApprovalRunRefusedError({
+            cwd: input.cwd,
+            runId: input.runId,
+            reason: "not-action-required",
+            status: run.status ?? null,
+            conclusion: run.conclusion ?? null,
+          });
+        }
+        const headSha = run.head_sha?.trim();
+        if (!headSha) {
+          return yield* new GitHubWorkflowApprovalRunRefusedError({
+            cwd: input.cwd,
+            runId: input.runId,
+            reason: "head-unavailable",
+          });
+        }
+        return [
+          {
+            id: run.id,
+            name: run.name?.trim() || `Workflow run ${run.id}`,
+            headSha,
+            contributor: workflowRunContributor(
+              run.triggering_actor?.login ?? run.actor?.login,
+              run.head_repository?.owner?.login,
+            ),
+            url:
+              run.html_url?.trim() ||
+              `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${run.id}`,
+          },
+        ];
+      }
+      const detail = yield* getPullRequestDetail(input);
+      if (detail.headSha == null || detail.headRepositoryOwner == null) {
+        return yield* new GitHubWorkflowApprovalHeadUnavailableError({
+          cwd: input.cwd,
+          number: input.number,
+        });
+      }
+      const headSha = detail.headSha;
+      const contributor = workflowRunContributor(detail.author?.login, detail.headRepositoryOwner);
+      const runs = yield* listWorkflowRunsRequiringApproval({
+        ...input,
+        headSha,
+        headBranch: detail.headBranch,
+        headRepositoryOwner: detail.headRepositoryOwner,
+        isCrossRepository: detail.isCrossRepository === true,
+      });
+      return runs.map((run) => ({
+        id: run.id,
+        name: run.name,
+        headSha,
+        contributor,
+        url: run.url,
+      }));
+    }),
+
     approveWorkflowRuns: Effect.fn("GitHubPullRequestApi.approveWorkflowRuns")(function* (input) {
       if (input.runId !== undefined) {
         const { owner, name } = parseRepositorySelector(input.repository);
+        const run = yield* restRead({
+          cwd: input.cwd,
+          host: input.host,
+          operation: "approveWorkflowRun",
+          path: `repos/${owner}/${name}/actions/runs/${input.runId}`,
+          decode: decodeWorkflowRunDetailResult,
+        });
+        if (!isWorkflowRunActionRequired(run)) {
+          return yield* new GitHubWorkflowApprovalRunRefusedError({
+            cwd: input.cwd,
+            runId: input.runId,
+            reason: "not-action-required",
+            status: run.status ?? null,
+            conclusion: run.conclusion ?? null,
+          });
+        }
+        const actualHeadSha = run.head_sha?.trim();
+        if (!actualHeadSha) {
+          return yield* new GitHubWorkflowApprovalRunRefusedError({
+            cwd: input.cwd,
+            runId: input.runId,
+            reason: "head-unavailable",
+          });
+        }
+        if (input.expectedHeadSha !== undefined && actualHeadSha !== input.expectedHeadSha) {
+          return yield* new GitHubWorkflowApprovalRunRefusedError({
+            cwd: input.cwd,
+            runId: input.runId,
+            reason: "head-changed",
+            expectedHeadSha: input.expectedHeadSha,
+            actualHeadSha,
+          });
+        }
         yield* api.rest({
           host: input.host,
           operation: "approveWorkflowRun",
@@ -4696,9 +4889,11 @@ export const make = Effect.gen(function* () {
         });
         return [
           {
-            id: input.runId,
-            name: null,
-            url: `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${input.runId}`,
+            id: run.id,
+            name: run.name?.trim() || null,
+            url:
+              run.html_url?.trim() ||
+              `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${run.id}`,
           },
         ];
       }
@@ -4707,11 +4902,29 @@ export const make = Effect.gen(function* () {
         host: input.host,
         repository: input.repository,
         number: input.number,
+        ...(input.expectedHeadSha === undefined ? {} : { expectedHeadSha: input.expectedHeadSha }),
       });
     }),
 
     dispatchWorkflow: Effect.fn("GitHubPullRequestApi.dispatchWorkflow")(function* (input) {
       const { owner, name } = parseRepositorySelector(input.repository);
+      const host = normalizeHost(input.host);
+      // GitHub.com and GHE Cloud support `return_run_details: true`; omit on self-hosted GHES.
+      const supportsRunDetails = host === "github.com" || host.endsWith(".ghe.com");
+      const runsPath = `repos/${owner}/${name}/actions/workflows/${encodeURIComponent(input.workflow)}/runs?event=workflow_dispatch&per_page=10`;
+      const listDispatchRuns = () =>
+        restRead({
+          cwd: input.cwd ?? "",
+          host: input.host,
+          operation: "listWorkflowRuns",
+          path: runsPath,
+          decode: decodeWorkflowRunListResult,
+        }).pipe(
+          Effect.map((decoded) => decoded.workflow_runs),
+          Effect.orElseSucceed(() => []),
+        );
+      // Capture pre-dispatch run IDs so fallback correlation never attributes an older run.
+      const preDispatchRunIds = new Set((yield* listDispatchRuns()).map((run) => run.id));
       const dispatchedAtMs = yield* Clock.currentTimeMillis;
       const response = yield* api.rest({
         host: input.host,
@@ -4720,6 +4933,7 @@ export const make = Effect.gen(function* () {
         path: `repos/${owner}/${name}/actions/workflows/${encodeURIComponent(input.workflow)}/dispatches`,
         body: {
           ref: input.ref,
+          ...(supportsRunDetails ? { return_run_details: true } : {}),
           ...(input.inputs === undefined || Object.keys(input.inputs).length === 0
             ? {}
             : { inputs: input.inputs }),
@@ -4733,34 +4947,27 @@ export const make = Effect.gen(function* () {
             runId: direct.value.workflow_run_id,
             runUrl:
               direct.value.html_url?.trim() ||
-              `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${direct.value.workflow_run_id}`,
+              `https://${host}/${owner}/${name}/actions/runs/${direct.value.workflow_run_id}`,
           };
         }
       }
       // Best-effort lookup of the newly created workflow_dispatch run; never fail a completed dispatch.
       const normalizedRef = input.ref.replace(/^refs\/(?:heads|tags)\//, "");
-      const runs = yield* restRead({
-        cwd: input.cwd ?? "",
-        host: input.host,
-        operation: "listWorkflowRuns",
-        path: `repos/${owner}/${name}/actions/workflows/${encodeURIComponent(input.workflow)}/runs?event=workflow_dispatch&per_page=10`,
-        decode: decodeWorkflowRunListResult,
-      }).pipe(
-        Effect.map((decoded) => decoded.workflow_runs),
-        Effect.orElseSucceed(() => []),
-      );
-      const matched = runs.find((run) => {
+      const runs = yield* listDispatchRuns();
+      const candidates = runs.filter((run) => {
+        if (preDispatchRunIds.has(run.id)) return false;
         if (run.head_branch != null && run.head_branch !== normalizedRef) return false;
         const createdMs = run.created_at == null ? Number.NaN : Date.parse(run.created_at);
-        return Number.isFinite(createdMs) && createdMs >= dispatchedAtMs - 15_000;
+        return Number.isFinite(createdMs) && createdMs >= dispatchedAtMs - 2_000;
       });
+      if (candidates.length !== 1) {
+        return { runId: null, runUrl: null };
+      }
+      const matched = candidates[0]!;
       return {
-        runId: matched?.id ?? null,
+        runId: matched.id,
         runUrl:
-          matched === undefined
-            ? null
-            : matched.html_url?.trim() ||
-              `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${matched.id}`,
+          matched.html_url?.trim() || `https://${host}/${owner}/${name}/actions/runs/${matched.id}`,
       };
     }),
 

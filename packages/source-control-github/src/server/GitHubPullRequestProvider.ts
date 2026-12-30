@@ -893,6 +893,10 @@ export const make = Effect.gen(function* () {
       cli.listWorkflowRuns(input).pipe(Effect.mapError(fail("listWorkflowRuns"))),
     listWorkflowRunJobs: (input) =>
       cli.listWorkflowRunJobs(input).pipe(Effect.mapError(fail("listWorkflowRunJobs"))),
+    inspectWorkflowRunsForApproval: (input) =>
+      cli
+        .inspectWorkflowRunsForApproval(input)
+        .pipe(Effect.mapError(fail("inspectWorkflowRunsForApproval"))),
     approveWorkflowRuns: (input) =>
       cli.approveWorkflowRuns(input).pipe(Effect.mapError(fail("approveWorkflowRuns"))),
     dispatchWorkflow: (input) =>
@@ -1030,6 +1034,7 @@ export const make = Effect.gen(function* () {
     rerunChecks: inRepository(provider.rerunChecks),
     listWorkflowRuns: inRepository(provider.listWorkflowRuns),
     listWorkflowRunJobs: inRepository(provider.listWorkflowRunJobs),
+    inspectWorkflowRunsForApproval: inRepository(provider.inspectWorkflowRunsForApproval),
     approveWorkflowRuns: inRepository(provider.approveWorkflowRuns),
     dispatchWorkflow: inRepository(provider.dispatchWorkflow),
     listReleases: inRepository(provider.listReleases),

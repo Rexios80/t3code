@@ -28,7 +28,10 @@ import type {
   PullRequestWatchUntil,
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
-import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
+import {
+  type ProviderPendingWorkflowRun,
+  PullRequestProviderError,
+} from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -505,11 +508,71 @@ const pushHooksQuestion = (
   const named = [
     ...list("hook file", "hook files", files),
     ...list("configured hook", "configured hooks", commands),
-  ].join(" and its ");
+  ].join(hooks.global === true ? " and " : " and its ");
   const key = pushHooksApprovalKey(hooks)
     .map((part) => part.slice(0, 8))
     .join(" ");
+  if (hooks.global === true) {
+    return `Push ${branch} and run your global ${named} (remembered across repositories, contents ${key})?`;
+  }
   return `Push ${branch} and run this repository's ${named} (contents ${key})?`;
+};
+
+const CI_APPROVE_DECLINED = "The person declined to approve the GitHub Actions workflow runs.";
+const CI_APPROVE_UNCONFIRMED =
+  "T3 Code has no confirmation from the person to approve these GitHub Actions workflow runs. Call again to ask.";
+const CI_APPROVE_UNAVAILABLE =
+  "Approving GitHub Actions workflow runs requires explicit human confirmation, but this client does not support confirmation prompts.";
+const CI_APPROVE_CHANGED =
+  "The target workflow run(s) or head SHA changed after confirmation. Call ci_approve again to confirm the updated run.";
+
+const ciApproveRefused = (answer: "declined" | "unconfirmed") =>
+  new PullRequestForgeError({
+    detail: answer === "declined" ? CI_APPROVE_DECLINED : CI_APPROVE_UNCONFIRMED,
+  });
+
+const sanitizeInlinePromptText = (value: string) =>
+  value
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const ciApproveRequestState = (input: {
+  readonly host: string;
+  readonly repository: string;
+  readonly target: string;
+  readonly runs: ReadonlyArray<ProviderPendingWorkflowRun>;
+}) => {
+  const runsKey = [...input.runs]
+    .sort((a, b) => a.id - b.id)
+    .map((run) => `${run.id}@${run.headSha}`)
+    .join(",");
+  return `${input.host.toLowerCase()} ${input.repository.toLowerCase()} ${input.target} ${runsKey}`;
+};
+
+const ciApproveQuestion = (input: {
+  readonly repository: string;
+  readonly number?: number | undefined;
+  readonly runs: ReadonlyArray<ProviderPendingWorkflowRun>;
+}) => {
+  const repoLabel =
+    input.number === undefined ? input.repository : `${input.repository}#${input.number}`;
+  const contributors = [
+    ...new Set(
+      input.runs.map((run) => sanitizeInlinePromptText(run.contributor ?? "") || "unknown"),
+    ),
+  ].join(", ");
+  const shas = [...new Set(input.runs.map((run) => run.headSha))];
+  const shaText = shas.length === 1 ? `commit ${shas[0]}` : `commits ${shas.join(", ")}`;
+  if (input.runs.length === 1) {
+    const run = input.runs[0]!;
+    const workflow = JSON.stringify(sanitizeInlinePromptText(run.name));
+    return `Approve GitHub Actions workflow ${workflow} (run #${run.id}) on ${repoLabel} for contributor ${contributors} at ${shaText}?`;
+  }
+  const workflows = input.runs
+    .map((run) => `${JSON.stringify(sanitizeInlinePromptText(run.name))} (#${run.id})`)
+    .join(", ");
+  return `Approve ${input.runs.length} GitHub Actions workflows (${workflows}) on ${repoLabel} for contributor ${contributors} at ${shaText}?`;
 };
 
 const make = Effect.gen(function* () {
@@ -2130,15 +2193,81 @@ const make = Effect.gen(function* () {
     ),
     ci_approve: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
+        const reply = yield* McpClientInput.answered("ci-approve");
+        if (reply !== undefined && reply.answer !== "accepted") {
+          return yield* ciApproveRefused(reply.answer);
+        }
+
+        const confirmWorkflowApproval = Effect.fnUntraced(function* (params: {
+          readonly host: string;
+          readonly repository: string;
+          readonly number?: number | undefined;
+          readonly target: string;
+          readonly runs: ReadonlyArray<ProviderPendingWorkflowRun>;
+        }) {
+          const state = ciApproveRequestState({
+            host: params.host,
+            repository: params.repository,
+            target: params.target,
+            runs: params.runs,
+          });
+          if (reply !== undefined) {
+            if (reply.state !== state) {
+              return yield* new PullRequestForgeError({ detail: CI_APPROVE_CHANGED });
+            }
+            return;
+          }
+          const answer = yield* McpClientInput.askApproval({
+            key: "ci-approve",
+            state,
+            message: ciApproveQuestion({
+              repository: params.repository,
+              number: params.number,
+              runs: params.runs,
+            }),
+          });
+          if (answer === "accepted") return;
+          if (answer === "unavailable") {
+            return yield* new PullRequestForgeError({ detail: CI_APPROVE_UNAVAILABLE });
+          }
+          return yield* answer === "asked"
+            ? // Never read: the question is this call's answer.
+              new PullRequestForgeError({ detail: "Waiting for approval." })
+            : ciApproveRefused(answer);
+        });
+
         if (input.runId !== undefined) {
           const { project, host, repository } = yield* resolveRepositoryTarget(input);
           const normalizedRepository = repository.toLowerCase();
+          const pendingRuns = yield* pullRequests
+            .inspectWorkflowRunsForApproval({
+              projectId: project.id,
+              host,
+              repository,
+              runId: input.runId,
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          if (pendingRuns.length === 0) {
+            return {
+              host,
+              repository: normalizedRepository,
+              url: `https://${host}/${normalizedRepository}/actions/runs/${input.runId}`,
+              approved: [],
+            };
+          }
+          yield* confirmWorkflowApproval({
+            host,
+            repository: normalizedRepository,
+            target: `run:${input.runId}`,
+            runs: pendingRuns,
+          });
           const approved = yield* pullRequests
             .approveWorkflowRuns({
               projectId: project.id,
               host,
               repository,
               runId: input.runId,
+              expectedHeadSha: pendingRuns[0]!.headSha,
             })
             .pipe(Effect.mapError(forgeFailure));
           return {
@@ -2149,8 +2278,25 @@ const make = Effect.gen(function* () {
           };
         }
         const { target, ref } = yield* locate(input);
+        const pendingRuns = yield* pullRequests
+          .inspectWorkflowRunsForApproval(ref)
+          .pipe(Effect.mapError(forgeFailure));
+        if (pendingRuns.length === 0) {
+          return { ...identityOf(target), approved: [] };
+        }
+        yield* confirmWorkflowApproval({
+          host: target.host,
+          repository: target.repository.toLowerCase(),
+          number: target.number,
+          target: `pr:${target.number}`,
+          runs: pendingRuns,
+        });
+        const uniqueShas = new Set(pendingRuns.map((run) => run.headSha));
         const approved = yield* pullRequests
-          .approveWorkflowRuns(ref)
+          .approveWorkflowRuns({
+            ...ref,
+            ...(uniqueShas.size === 1 ? { expectedHeadSha: pendingRuns[0]!.headSha } : {}),
+          })
           .pipe(Effect.mapError(forgeFailure));
         return { ...identityOf(target), approved };
       }),

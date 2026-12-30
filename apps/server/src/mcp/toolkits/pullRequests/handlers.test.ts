@@ -2129,8 +2129,15 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                 pushHookApprovals: sharedApprovals,
               });
               const globalQuestion =
-                "Push tools and run this repository's hook file /Users/rexios/Library/Application Support/ggshield/git-hooks/pre-push (contents global-d)?";
-              const state = yield* ask(repoA, provide);
+                "Push tools and run your global hook file /Users/rexios/Library/Application Support/ggshield/git-hooks/pre-push (remembered across repositories, contents global-d)?";
+              const clientA = asClient(true);
+              yield* repoA.call("pull_request_create", args).pipe(provide(clientA), Effect.flip);
+              const askedA = Ref.getUnsafe(clientA.request);
+              expect(askedA?.inputRequests?.["push-hooks"]).toMatchObject({
+                method: "elicitation/create",
+                params: { message: globalQuestion },
+              });
+              const state = askedA!.requestState!;
               yield* sessions.answerApprovalRequests(THREAD_ID, globalQuestion, true);
               const first = yield* repoA
                 .call("pull_request_create", args)
@@ -2519,13 +2526,35 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                     detail: null,
                   },
                 ]),
+              inspectWorkflowRunsForApproval: (input) =>
+                Effect.succeed(
+                  input.runId !== undefined
+                    ? [
+                        {
+                          id: input.runId,
+                          name: "Fork CI",
+                          headSha: "deadbeef1234567890",
+                          contributor: "alice",
+                          url: `https://github.com/t3tools/t3code/actions/runs/${input.runId}`,
+                        },
+                      ]
+                    : [
+                        {
+                          id: 601,
+                          name: "PR CI",
+                          headSha: "cafebabe1234567890",
+                          contributor: "bob",
+                          url: "https://github.com/t3tools/t3code/actions/runs/601",
+                        },
+                      ],
+                ),
               approveWorkflowRuns: (input) =>
                 Effect.succeed(
                   input.runId !== undefined
                     ? [
                         {
                           id: input.runId,
-                          name: null,
+                          name: "Fork CI",
                           url: `https://github.com/t3tools/t3code/actions/runs/${input.runId}`,
                         },
                       ]
@@ -2580,14 +2609,72 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             checks: [{ name: "build", log: "line 1\nerror" }],
           });
 
-          const approvedRun = yield* harness.call("ci_approve", { runId: 555 });
+          const asCiApproveClient = (
+            elicitation: boolean,
+            reply?: { readonly action: string; readonly state: string },
+          ) => {
+            const request = Ref.makeUnsafe<McpSchema.InputRequired | undefined>(undefined);
+            const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              effect.pipe(
+                Effect.provideService(McpClientInput.McpClientInput, { request }),
+                Effect.provideService(
+                  McpSchema.McpRequestContext,
+                  McpSchema.McpRequestContext.of({
+                    clientId: 1,
+                    protocolVersion: "2026-07-28",
+                    clientCapabilities: new McpSchema.ClientCapabilities(
+                      elicitation ? { elicitation: {} } : {},
+                    ),
+                    ...(reply === undefined
+                      ? {}
+                      : {
+                          inputResponses: { "ci-approve": { action: reply.action } },
+                          requestState: reply.state,
+                        }),
+                  }),
+                ),
+              );
+            return { request, provide };
+          };
+
+          const runPrompt = asCiApproveClient(true);
+          yield* harness.call("ci_approve", { runId: 555 }).pipe(runPrompt.provide, Effect.flip);
+          const runRequest = Ref.getUnsafe(runPrompt.request);
+          expect(runRequest?.inputRequests?.["ci-approve"]).toMatchObject({
+            method: "elicitation/create",
+            params: {
+              message:
+                'Approve GitHub Actions workflow "Fork CI" (run #555) on t3tools/t3code for contributor alice at commit deadbeef1234567890?',
+            },
+          });
+          const approvedRun = yield* harness
+            .call("ci_approve", { runId: 555 })
+            .pipe(
+              asCiApproveClient(true, { action: "accept", state: runRequest!.requestState! })
+                .provide,
+            );
           expect(approvedRun).toMatchObject({
             host: "github.com",
             repository: "t3tools/t3code",
             approved: [{ id: 555 }],
           });
 
-          const approvedPr = yield* harness.call("ci_approve", { number: 42 });
+          const prPrompt = asCiApproveClient(true);
+          yield* harness.call("ci_approve", { number: 42 }).pipe(prPrompt.provide, Effect.flip);
+          const prRequest = Ref.getUnsafe(prPrompt.request);
+          expect(prRequest?.inputRequests?.["ci-approve"]).toMatchObject({
+            method: "elicitation/create",
+            params: {
+              message:
+                'Approve GitHub Actions workflow "PR CI" (run #601) on t3tools/t3code#42 for contributor bob at commit cafebabe1234567890?',
+            },
+          });
+          const approvedPr = yield* harness
+            .call("ci_approve", { number: 42 })
+            .pipe(
+              asCiApproveClient(true, { action: "accept", state: prRequest!.requestState! })
+                .provide,
+            );
           expect(approvedPr).toMatchObject({
             host: "github.com",
             repository: "t3tools/t3code",
@@ -2615,6 +2702,147 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             repository: "t3tools/t3code",
             releases: [{ tag: "v0.1.0", assets: ["R5-Code.dmg"] }],
           });
+        }),
+    );
+
+    it.effect(
+      "ci_approve enforces single-use human confirmation, refuses unavailable/declined/changed-SHA approvals, and forwards expectedHeadSha",
+      () =>
+        Effect.gen(function* () {
+          let currentSha = "1111111111111111111111111111111111111111";
+          const approveCalls: Array<{
+            readonly runId?: number | undefined;
+            readonly number?: number | undefined;
+            readonly expectedHeadSha?: string | undefined;
+          }> = [];
+          const harness = yield* makeHarness({
+            thread: { ...makeThread([]), runtimeMode: "full-access" },
+            pullRequests: {
+              inspectWorkflowRunsForApproval: (input) =>
+                Effect.succeed(
+                  input.runId !== undefined
+                    ? [
+                        {
+                          id: input.runId,
+                          name: "Deploy\nSpoof",
+                          headSha: currentSha,
+                          contributor: "outside-contrib",
+                          url: `https://github.com/t3tools/t3code/actions/runs/${input.runId}`,
+                        },
+                      ]
+                    : [],
+                ),
+              approveWorkflowRuns: (input) => {
+                approveCalls.push({
+                  runId: input.runId,
+                  number: input.number,
+                  expectedHeadSha: input.expectedHeadSha,
+                });
+                return Effect.succeed([
+                  {
+                    id: input.runId ?? 601,
+                    name: "Deploy Spoof",
+                    url: `https://github.com/t3tools/t3code/actions/runs/${input.runId ?? 601}`,
+                  },
+                ]);
+              },
+            },
+          });
+
+          const asClient = (
+            elicitation: boolean,
+            reply?: { readonly action: string; readonly state: string },
+          ) => {
+            const request = Ref.makeUnsafe<McpSchema.InputRequired | undefined>(undefined);
+            const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              effect.pipe(
+                Effect.provideService(McpClientInput.McpClientInput, { request }),
+                Effect.provideService(
+                  McpSchema.McpRequestContext,
+                  McpSchema.McpRequestContext.of({
+                    clientId: 1,
+                    protocolVersion: "2026-07-28",
+                    clientCapabilities: new McpSchema.ClientCapabilities(
+                      elicitation ? { elicitation: {} } : {},
+                    ),
+                    ...(reply === undefined
+                      ? {}
+                      : {
+                          inputResponses: { "ci-approve": { action: reply.action } },
+                          requestState: reply.state,
+                        }),
+                  }),
+                ),
+              );
+            return { request, provide };
+          };
+
+          // Without elicitation support, ci_approve must refuse even in full-access mode.
+          const unavailableErr = yield* harness
+            .call("ci_approve", { runId: 777 })
+            .pipe(asClient(false).provide, Effect.flip);
+          expect(unavailableErr.message).toContain("requires explicit human confirmation");
+          expect(approveCalls).toEqual([]);
+
+          // Empty pending list on PR form returns approved: [] without prompting.
+          const emptyPr = yield* harness
+            .call("ci_approve", { number: 42 })
+            .pipe(asClient(false).provide);
+          expect(emptyPr).toMatchObject({ number: 42, approved: [] });
+
+          // Prompt sanitizes newlines in workflow names and asks for confirmation.
+          const promptClient = asClient(true);
+          yield* harness.call("ci_approve", { runId: 777 }).pipe(promptClient.provide, Effect.flip);
+          const req = Ref.getUnsafe(promptClient.request);
+          expect(req?.inputRequests?.["ci-approve"]).toMatchObject({
+            method: "elicitation/create",
+            params: {
+              message:
+                'Approve GitHub Actions workflow "Deploy Spoof" (run #777) on t3tools/t3code for contributor outside-contrib at commit 1111111111111111111111111111111111111111?',
+            },
+          });
+
+          // Decline never approves.
+          const declinedErr = yield* harness
+            .call("ci_approve", { runId: 777 })
+            .pipe(
+              asClient(true, { action: "decline", state: req!.requestState! }).provide,
+              Effect.flip,
+            );
+          expect(declinedErr.message).toContain("declined");
+          expect(approveCalls).toEqual([]);
+
+          // Force-push changing headSha between prompt and accept is rejected cleanly.
+          currentSha = "2222222222222222222222222222222222222222";
+          const changedErr = yield* harness
+            .call("ci_approve", { runId: 777 })
+            .pipe(
+              asClient(true, { action: "accept", state: req!.requestState! }).provide,
+              Effect.flip,
+            );
+          expect(changedErr.message).toContain("changed after confirmation");
+          expect(approveCalls).toEqual([]);
+
+          // Fresh prompt + accept forwards expectedHeadSha and succeeds.
+          const prompt2 = asClient(true);
+          yield* harness.call("ci_approve", { runId: 777 }).pipe(prompt2.provide, Effect.flip);
+          const req2 = Ref.getUnsafe(prompt2.request);
+          const approved = yield* harness
+            .call("ci_approve", { runId: 777 })
+            .pipe(asClient(true, { action: "accept", state: req2!.requestState! }).provide);
+          expect(approved).toMatchObject({ approved: [{ id: 777 }] });
+          expect(approveCalls).toEqual([
+            {
+              runId: 777,
+              number: undefined,
+              expectedHeadSha: "2222222222222222222222222222222222222222",
+            },
+          ]);
+
+          // Single-use: a subsequent call without a new confirmation prompts again.
+          const prompt3 = asClient(true);
+          yield* harness.call("ci_approve", { runId: 777 }).pipe(prompt3.provide, Effect.flip);
+          expect(Ref.getUnsafe(prompt3.request)).toBeDefined();
         }),
     );
   });

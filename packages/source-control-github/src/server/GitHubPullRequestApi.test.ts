@@ -951,27 +951,34 @@ layer("GitHubPullRequestApi.layer", (it) => {
     "lists workflow runs, jobs, releases, approves runs by id, and matches dispatched runs",
     () =>
       Effect.gen(function* () {
-        const restCalls: Array<{ readonly method: string; readonly path: string }> = [];
+        const restCalls: Array<{
+          readonly method: string;
+          readonly path: string;
+          readonly body?: unknown;
+        }> = [];
+        let dispatchedForkRelease = false;
         mockedExecute.mockImplementation((call) => {
           if (call.kind !== "rest") return Effect.succeed(output("{}"));
-          restCalls.push({ method: call.method ?? "GET", path: call.path });
+          restCalls.push({ method: call.method ?? "GET", path: call.path, body: call.body });
           if (call.path.startsWith("repos/octo/repo/actions/workflows/fork-release.yml/runs")) {
             return Effect.succeed(
               output(
                 encodeJson({
-                  workflow_runs: [
-                    {
-                      id: 702,
-                      name: "Fork Release",
-                      status: "queued",
-                      conclusion: null,
-                      head_branch: "fork",
-                      head_sha: "abc123",
-                      event: "workflow_dispatch",
-                      created_at: "2026-12-29T12:00:05Z",
-                      html_url: "https://github.com/octo/repo/actions/runs/702",
-                    },
-                  ],
+                  workflow_runs: dispatchedForkRelease
+                    ? [
+                        {
+                          id: 702,
+                          name: "Fork Release",
+                          status: "queued",
+                          conclusion: null,
+                          head_branch: "fork",
+                          head_sha: "abc123",
+                          event: "workflow_dispatch",
+                          created_at: "2026-12-29T12:00:05Z",
+                          html_url: "https://github.com/octo/repo/actions/runs/702",
+                        },
+                      ]
+                    : [],
                 }),
               ),
             );
@@ -1022,6 +1029,25 @@ layer("GitHubPullRequestApi.layer", (it) => {
               ),
             );
           }
+          if (
+            call.path === "repos/octo/repo/actions/runs/901" &&
+            (call.method ?? "GET") === "GET"
+          ) {
+            return Effect.succeed(
+              output(
+                encodeJson({
+                  id: 901,
+                  name: "PR CI",
+                  status: "action_required",
+                  conclusion: null,
+                  head_sha: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+                  html_url: "https://github.com/octo/repo/actions/runs/901",
+                  actor: { login: "contrib" },
+                  head_repository: { owner: { login: "contrib-fork" } },
+                }),
+              ),
+            );
+          }
           if (call.path === "repos/octo/repo/actions/runs/901/approve" && call.method === "POST") {
             return Effect.succeed(output(""));
           }
@@ -1029,6 +1055,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
             call.path === "repos/octo/repo/actions/workflows/fork-release.yml/dispatches" &&
             call.method === "POST"
           ) {
+            dispatchedForkRelease = true;
             return Effect.succeed(output(""));
           }
           if (
@@ -1107,16 +1134,33 @@ layer("GitHubPullRequestApi.layer", (it) => {
           },
         ]);
 
-        const approved = yield* api.approveWorkflowRuns({
+        const inspected = yield* api.inspectWorkflowRunsForApproval({
           cwd: "/repo",
           host: "github.com",
           repository: "octo/repo",
           runId: 901,
         });
+        expect(inspected).toEqual([
+          {
+            id: 901,
+            name: "PR CI",
+            headSha: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+            contributor: "contrib (fork contrib-fork)",
+            url: "https://github.com/octo/repo/actions/runs/901",
+          },
+        ]);
+
+        const approved = yield* api.approveWorkflowRuns({
+          cwd: "/repo",
+          host: "github.com",
+          repository: "octo/repo",
+          runId: 901,
+          expectedHeadSha: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+        });
         expect(approved).toEqual([
           {
             id: 901,
-            name: null,
+            name: "PR CI",
             url: "https://github.com/octo/repo/actions/runs/901",
           },
         ]);
@@ -1162,6 +1206,291 @@ layer("GitHubPullRequestApi.layer", (it) => {
         expect(restCalls).toContainEqual({
           method: "GET",
           path: "repos/octo/repo/actions/runs?per_page=10&branch=main&event=push&status=completed",
+          body: undefined,
+        });
+      }),
+  );
+
+  it.effect(
+    "rejects approveWorkflowRuns by runId when head_sha changes or run is not action_required",
+    () =>
+      Effect.gen(function* () {
+        let approvePostCount = 0;
+        let runPayload: Record<string, unknown> = {
+          id: 902,
+          name: "PR CI",
+          status: "action_required",
+          conclusion: null,
+          head_sha: "newsha1111111111111111111111111111111111",
+          html_url: "https://github.com/octo/repo/actions/runs/902",
+        };
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind !== "rest") return Effect.succeed(output("{}"));
+          if (
+            call.path === "repos/octo/repo/actions/runs/902" &&
+            (call.method ?? "GET") === "GET"
+          ) {
+            return Effect.succeed(output(encodeJson(runPayload)));
+          }
+          if (call.path === "repos/octo/repo/actions/runs/902/approve" && call.method === "POST") {
+            approvePostCount += 1;
+            return Effect.succeed(output(""));
+          }
+          return Effect.succeed(output("{}"));
+        });
+
+        const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const headChanged = yield* api
+          .approveWorkflowRuns({
+            cwd: "/repo",
+            host: "github.com",
+            repository: "octo/repo",
+            runId: 902,
+            expectedHeadSha: "oldsha0000000000000000000000000000000000",
+          })
+          .pipe(Effect.flip);
+        expect(headChanged).toMatchObject({
+          _tag: "GitHubWorkflowApprovalRunRefusedError",
+          reason: "head-changed",
+        });
+
+        runPayload = {
+          id: 902,
+          name: "PR CI",
+          status: "completed",
+          conclusion: "success",
+          head_sha: "oldsha0000000000000000000000000000000000",
+        };
+        const notActionRequired = yield* api
+          .approveWorkflowRuns({
+            cwd: "/repo",
+            host: "github.com",
+            repository: "octo/repo",
+            runId: 902,
+            expectedHeadSha: "oldsha0000000000000000000000000000000000",
+          })
+          .pipe(Effect.flip);
+        expect(notActionRequired).toMatchObject({
+          _tag: "GitHubWorkflowApprovalRunRefusedError",
+          reason: "not-action-required",
+        });
+
+        const inspectNotActionRequired = yield* api
+          .inspectWorkflowRunsForApproval({
+            cwd: "/repo",
+            host: "github.com",
+            repository: "octo/repo",
+            runId: 902,
+          })
+          .pipe(Effect.flip);
+        expect(inspectNotActionRequired).toMatchObject({
+          _tag: "GitHubWorkflowApprovalRunRefusedError",
+          reason: "not-action-required",
+        });
+        expect(approvePostCount).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "dispatchWorkflow requests return_run_details on github.com and hardens fallback correlation",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-29T12:00:10Z"));
+        const dispatchBodies: Array<{ readonly host: string; readonly body: unknown }> = [];
+        let mode: "direct" | "preexisting" | "stale" | "ambiguous" | "ghes-unique" = "direct";
+        let postHappened = false;
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind !== "rest") return Effect.succeed(output("{}"));
+          if (call.path.endsWith("/dispatches") && call.method === "POST") {
+            dispatchBodies.push({ host: call.host, body: call.body });
+            postHappened = true;
+            if (mode === "direct") {
+              return Effect.succeed(
+                output(
+                  encodeJson({
+                    workflow_run_id: 8801,
+                    html_url: "https://github.com/octo/repo/actions/runs/8801",
+                  }),
+                ),
+              );
+            }
+            return Effect.succeed(output(""));
+          }
+          if (call.path.includes("/runs?event=workflow_dispatch")) {
+            if (mode === "preexisting") {
+              return Effect.succeed(
+                output(
+                  encodeJson({
+                    workflow_runs: [
+                      {
+                        id: 8001,
+                        head_branch: "fork",
+                        created_at: "2026-12-29T12:00:09Z",
+                        html_url: "https://github.com/octo/repo/actions/runs/8001",
+                      },
+                    ],
+                  }),
+                ),
+              );
+            }
+            if (mode === "stale") {
+              return Effect.succeed(
+                output(
+                  encodeJson({
+                    workflow_runs: postHappened
+                      ? [
+                          {
+                            id: 8002,
+                            head_branch: "fork",
+                            // 5s older than dispatch: outside the 2s tolerance window.
+                            created_at: "2026-12-29T12:00:05Z",
+                            html_url: "https://github.com/octo/repo/actions/runs/8002",
+                          },
+                        ]
+                      : [],
+                  }),
+                ),
+              );
+            }
+            if (mode === "ambiguous") {
+              return Effect.succeed(
+                output(
+                  encodeJson({
+                    workflow_runs: postHappened
+                      ? [
+                          {
+                            id: 8003,
+                            head_branch: "fork",
+                            created_at: "2026-12-29T12:00:10Z",
+                            html_url: "https://github.com/octo/repo/actions/runs/8003",
+                          },
+                          {
+                            id: 8004,
+                            head_branch: "fork",
+                            created_at: "2026-12-29T12:00:11Z",
+                            html_url: "https://github.com/octo/repo/actions/runs/8004",
+                          },
+                        ]
+                      : [],
+                  }),
+                ),
+              );
+            }
+            if (mode === "ghes-unique") {
+              return Effect.succeed(
+                output(
+                  encodeJson({
+                    workflow_runs: postHappened
+                      ? [
+                          {
+                            id: 8005,
+                            head_branch: "fork",
+                            created_at: "2026-12-29T12:00:09Z",
+                            html_url: "https://github.enterprise.local/octo/repo/actions/runs/8005",
+                          },
+                          {
+                            id: 8000,
+                            head_branch: "fork",
+                            created_at: "2026-12-29T12:00:09Z",
+                            html_url: "https://github.enterprise.local/octo/repo/actions/runs/8000",
+                          },
+                        ]
+                      : [
+                          {
+                            id: 8000,
+                            head_branch: "fork",
+                            created_at: "2026-12-29T12:00:09Z",
+                            html_url: "https://github.enterprise.local/octo/repo/actions/runs/8000",
+                          },
+                        ],
+                  }),
+                ),
+              );
+            }
+            return Effect.succeed(output(encodeJson({ workflow_runs: [] })));
+          }
+          return Effect.succeed(output("{}"));
+        });
+
+        const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+        // 1. Direct return_run_details response on github.com
+        mode = "direct";
+        postHappened = false;
+        expect(
+          yield* api.dispatchWorkflow({
+            cwd: "/repo",
+            host: "github.com",
+            repository: "octo/repo",
+            workflow: "release.yml",
+            ref: "fork",
+          }),
+        ).toEqual({
+          runId: 8801,
+          runUrl: "https://github.com/octo/repo/actions/runs/8801",
+        });
+        expect(dispatchBodies[0]).toEqual({
+          host: "github.com",
+          body: { ref: "fork", return_run_details: true },
+        });
+
+        // 2. Excludes run IDs that already existed before dispatch
+        mode = "preexisting";
+        postHappened = false;
+        expect(
+          yield* api.dispatchWorkflow({
+            cwd: "/repo",
+            host: "github.com",
+            repository: "octo/repo",
+            workflow: "release.yml",
+            ref: "fork",
+          }),
+        ).toEqual({ runId: null, runUrl: null });
+
+        // 3. Rejects runs older than dispatchedAtMs - 2_000
+        mode = "stale";
+        postHappened = false;
+        expect(
+          yield* api.dispatchWorkflow({
+            cwd: "/repo",
+            host: "github.com",
+            repository: "octo/repo",
+            workflow: "release.yml",
+            ref: "fork",
+          }),
+        ).toEqual({ runId: null, runUrl: null });
+
+        // 4. Returns null on multiple ambiguous matches
+        mode = "ambiguous";
+        postHappened = false;
+        expect(
+          yield* api.dispatchWorkflow({
+            cwd: "/repo",
+            host: "github.com",
+            repository: "octo/repo",
+            workflow: "release.yml",
+            ref: "fork",
+          }),
+        ).toEqual({ runId: null, runUrl: null });
+
+        // 5. Omits return_run_details on self-hosted GHES and correlates the single new run
+        mode = "ghes-unique";
+        postHappened = false;
+        expect(
+          yield* api.dispatchWorkflow({
+            cwd: "/repo",
+            host: "github.enterprise.local",
+            repository: "octo/repo",
+            workflow: "release.yml",
+            ref: "fork",
+          }),
+        ).toEqual({
+          runId: 8005,
+          runUrl: "https://github.enterprise.local/octo/repo/actions/runs/8005",
+        });
+        expect(dispatchBodies.at(-1)).toEqual({
+          host: "github.enterprise.local",
+          body: { ref: "fork" },
         });
       }),
   );
