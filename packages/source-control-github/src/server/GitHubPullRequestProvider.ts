@@ -889,8 +889,15 @@ export const make = Effect.gen(function* () {
 
     getCheckLogs: (input) => cli.readCheckLogs(input).pipe(Effect.mapError(fail("getCheckLogs"))),
     rerunChecks: (input) => cli.rerunChecks(input).pipe(Effect.mapError(fail("rerunChecks"))),
+    listWorkflowRuns: (input) =>
+      cli.listWorkflowRuns(input).pipe(Effect.mapError(fail("listWorkflowRuns"))),
+    listWorkflowRunJobs: (input) =>
+      cli.listWorkflowRunJobs(input).pipe(Effect.mapError(fail("listWorkflowRunJobs"))),
+    approveWorkflowRuns: (input) =>
+      cli.approveWorkflowRuns(input).pipe(Effect.mapError(fail("approveWorkflowRuns"))),
     dispatchWorkflow: (input) =>
       cli.dispatchWorkflow(input).pipe(Effect.mapError(fail("dispatchWorkflow"))),
+    listReleases: (input) => cli.listReleases(input).pipe(Effect.mapError(fail("listReleases"))),
 
     updateChangeRequest: (input) =>
       cli
@@ -1021,7 +1028,11 @@ export const make = Effect.gen(function* () {
     runAction: inRepository(provider.runAction),
     getCheckLogs: inRepository(provider.getCheckLogs),
     rerunChecks: inRepository(provider.rerunChecks),
+    listWorkflowRuns: inRepository(provider.listWorkflowRuns),
+    listWorkflowRunJobs: inRepository(provider.listWorkflowRunJobs),
+    approveWorkflowRuns: inRepository(provider.approveWorkflowRuns),
     dispatchWorkflow: inRepository(provider.dispatchWorkflow),
+    listReleases: inRepository(provider.listReleases),
     updateChangeRequest: inRepository(provider.updateChangeRequest),
     comment: inRepository(provider.comment),
     updateComment: inRepository(provider.updateComment),

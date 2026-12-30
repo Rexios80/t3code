@@ -103,6 +103,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import type { SourceControlProviderContext } from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
+  type ProviderApprovedWorkflowRun,
   type ProviderArtifacts,
   type ProviderChangeRequest,
   type ProviderChangeRequestDetail,
@@ -110,7 +111,10 @@ import {
   type ProviderRemarkCursor,
   type ProviderCheckLog,
   type ProviderCheckRerun,
+  type ProviderRelease,
   type ProviderUploadedAsset,
+  type ProviderWorkflowDispatchResult,
+  type ProviderWorkflowRun,
   type ProviderDiffFilePaths,
   type ProviderFilterOptionPage,
   type ProviderListCursor,
@@ -359,6 +363,39 @@ export class PullRequestService extends Context.Service<
     readonly rerunChecks: (
       input: PullRequestRef & { readonly check?: string },
     ) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, PullRequestError>;
+    /** Lists recent CI workflow runs for a repository. */
+    readonly listWorkflowRuns: (input: {
+      readonly projectId: ProjectId;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly workflow?: string | undefined;
+      readonly branch?: string | undefined;
+      readonly event?: string | undefined;
+      readonly status?: string | undefined;
+      readonly limit?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<ProviderWorkflowRun>, PullRequestError>;
+    /** Tails of a workflow run's job logs by runId. */
+    readonly workflowRunLogs: (input: {
+      readonly projectId: ProjectId;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly runId: number;
+      readonly job?: string | undefined;
+      readonly failedOnly?: boolean | undefined;
+      readonly tailLines: number;
+    }) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, PullRequestError>;
+    /** Approves pending workflow runs by runId or for a pull request's head SHA. */
+    readonly approveWorkflowRuns: (
+      input:
+        | {
+            readonly projectId: ProjectId;
+            readonly host?: string | undefined;
+            readonly repository: string;
+            readonly runId: number;
+            readonly number?: undefined;
+          }
+        | (PullRequestRef & { readonly runId?: undefined }),
+    ) => Effect.Effect<ReadonlyArray<ProviderApprovedWorkflowRun>, PullRequestError>;
     /** Triggers a manual workflow run (e.g. GitHub Actions workflow_dispatch). */
     readonly dispatchWorkflow: (input: {
       readonly projectId: ProjectId;
@@ -367,7 +404,14 @@ export class PullRequestService extends Context.Service<
       readonly workflow: string;
       readonly ref: string;
       readonly inputs?: Readonly<Record<string, string>> | undefined;
-    }) => Effect.Effect<void, PullRequestError>;
+    }) => Effect.Effect<ProviderWorkflowDispatchResult, PullRequestError>;
+    /** Lists recent releases for a repository. */
+    readonly listReleases: (input: {
+      readonly projectId: ProjectId;
+      readonly host?: string | undefined;
+      readonly repository: string;
+      readonly limit?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<ProviderRelease>, PullRequestError>;
     readonly update: (input: PullRequestUpdateInput) => Effect.Effect<void, PullRequestError>;
     readonly comment: (input: PullRequestCommentInput) => Effect.Effect<void, PullRequestError>;
     readonly updateComment: (
@@ -854,9 +898,21 @@ function withRateLimitBackoff(
     ...(api.rerunChecks === undefined
       ? {}
       : { rerunChecks: interactive("rerunChecks", api.rerunChecks) }),
+    ...(api.listWorkflowRuns === undefined
+      ? {}
+      : { listWorkflowRuns: interactive("listWorkflowRuns", api.listWorkflowRuns) }),
+    ...(api.listWorkflowRunJobs === undefined
+      ? {}
+      : { listWorkflowRunJobs: interactive("listWorkflowRunJobs", api.listWorkflowRunJobs) }),
+    ...(api.approveWorkflowRuns === undefined
+      ? {}
+      : { approveWorkflowRuns: interactive("approveWorkflowRuns", api.approveWorkflowRuns) }),
     ...(api.dispatchWorkflow === undefined
       ? {}
       : { dispatchWorkflow: interactive("dispatchWorkflow", api.dispatchWorkflow) }),
+    ...(api.listReleases === undefined
+      ? {}
+      : { listReleases: interactive("listReleases", api.listReleases) }),
     ...(api.updateChangeRequest === undefined
       ? {}
       : {
@@ -5679,6 +5735,167 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const FAILED_JOB_CONCLUSIONS = new Set(["failure", "cancelled", "timed_out", "startup_failure"]);
+
+  const listWorkflowRuns: PullRequestService["Service"]["listWorkflowRuns"] = Effect.fn(
+    "PullRequestService.listWorkflowRuns",
+  )(function* (input) {
+    const project = yield* requireProject({
+      projectId: input.projectId,
+      host: input.host,
+      repository: input.repository,
+    });
+    const list = project.api.listWorkflowRuns;
+    if (list === undefined) {
+      return yield* new PullRequestOperationError({
+        operation: "listWorkflowRuns",
+        detail: "This host cannot list CI workflow runs.",
+      });
+    }
+    return yield* list({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      ...(input.workflow === undefined ? {} : { workflow: input.workflow }),
+      ...(input.branch === undefined ? {} : { branch: input.branch }),
+      ...(input.event === undefined ? {} : { event: input.event }),
+      ...(input.status === undefined ? {} : { status: input.status }),
+      ...(input.limit === undefined ? {} : { limit: input.limit }),
+    }).pipe(Effect.mapError(toPullRequestError("listWorkflowRuns")));
+  });
+
+  const workflowRunLogs: PullRequestService["Service"]["workflowRunLogs"] = Effect.fn(
+    "PullRequestService.workflowRunLogs",
+  )(function* (input) {
+    const project = yield* requireProject({
+      projectId: input.projectId,
+      host: input.host,
+      repository: input.repository,
+    });
+    const listJobs = project.api.listWorkflowRunJobs;
+    const read = project.api.getCheckLogs;
+    if (listJobs === undefined || read === undefined) {
+      return yield* new PullRequestOperationError({
+        operation: "workflowRunLogs",
+        detail: "This host cannot read workflow run logs.",
+      });
+    }
+    const jobs = yield* listJobs({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      runId: input.runId,
+    }).pipe(Effect.mapError(toPullRequestError("workflowRunLogs")));
+    const filter = input.job?.trim().toLowerCase();
+    let selected = jobs;
+    if (filter !== undefined) {
+      const exact = jobs.filter(
+        (job) => String(job.id) === filter || job.name.toLowerCase() === filter,
+      );
+      selected =
+        exact.length > 0 ? exact : jobs.filter((job) => job.name.toLowerCase().includes(filter));
+      if (selected.length === 0) {
+        return yield* new PullRequestOperationError({
+          operation: "workflowRunLogs",
+          detail: `No job matched ${input.job} in workflow run ${input.runId}. Jobs: ${jobs.map((job) => job.name).join(", ") || "none"}.`,
+        });
+      }
+    } else {
+      const failed = jobs.filter((job) => FAILED_JOB_CONCLUSIONS.has(job.conclusion ?? ""));
+      selected =
+        input.failedOnly === true
+          ? failed
+          : input.failedOnly === false
+            ? jobs
+            : failed.length > 0
+              ? failed
+              : jobs;
+    }
+    if (selected.length === 0) return [];
+    const checks = selected.map((job) => ({ name: job.name, url: job.url }));
+    const [shown, rest] =
+      filter === undefined
+        ? [checks.slice(0, DEFAULT_CHECK_LOGS), checks.slice(DEFAULT_CHECK_LOGS)]
+        : [checks, []];
+    const logs = yield* read({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      checks: shown,
+      tailLines: input.tailLines,
+    }).pipe(Effect.mapError(toPullRequestError("workflowRunLogs")));
+    return [
+      ...logs,
+      ...rest.map(({ name, url }) => ({
+        name,
+        url,
+        log: null,
+        truncated: false,
+        detail: "Not read, to keep the reply short. Ask for this job by name.",
+      })),
+    ];
+  });
+
+  const approveWorkflowRuns: PullRequestService["Service"]["approveWorkflowRuns"] = Effect.fn(
+    "PullRequestService.approveWorkflowRuns",
+  )(function* (input) {
+    if (input.runId !== undefined) {
+      const project = yield* requireProject({
+        projectId: input.projectId,
+        host: input.host,
+        repository: input.repository,
+      });
+      const approve = project.api.approveWorkflowRuns;
+      if (approve === undefined) {
+        return yield* new PullRequestOperationError({
+          operation: "approveWorkflowRuns",
+          detail: "This host cannot approve CI workflow runs.",
+        });
+      }
+      return yield* approve({
+        cwd: project.project.workspaceRoot,
+        repository: project.repository,
+        host: project.host,
+        runId: input.runId,
+      }).pipe(Effect.mapError(toPullRequestError("approveWorkflowRuns")));
+    }
+    const project = yield* requireProject(input);
+    const approve = project.api.approveWorkflowRuns;
+    if (approve === undefined) {
+      return yield* new PullRequestOperationError({
+        operation: "approveWorkflowRuns",
+        detail: "This host cannot approve CI workflow runs.",
+      });
+    }
+    yield* (
+      project.api.forgetChangeRequestReads?.({
+        repository: project.repository,
+        number: input.number,
+      }) ?? Effect.void
+    );
+    const ref = {
+      ...input,
+      projectId: project.project.id,
+      host: project.host,
+      repository: project.repository,
+    };
+    return yield* approve({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      number: input.number,
+    }).pipe(
+      Effect.mapError(toPullRequestError("approveWorkflowRuns")),
+      Effect.ensuring(
+        invalidateRefAndEmit(ref, "mutation", {
+          bumpListings: true,
+          project,
+          inputRef: input,
+        }),
+      ),
+    );
+  });
+
   const dispatchWorkflow: PullRequestService["Service"]["dispatchWorkflow"] = Effect.fn(
     "PullRequestService.dispatchWorkflow",
   )(function* (input) {
@@ -5686,7 +5903,6 @@ const make = Effect.gen(function* () {
       projectId: input.projectId,
       host: input.host,
       repository: input.repository,
-      number: 1,
     });
     const dispatch = project.api.dispatchWorkflow;
     if (dispatch === undefined) {
@@ -5695,7 +5911,7 @@ const make = Effect.gen(function* () {
         detail: "This host cannot dispatch CI workflows.",
       });
     }
-    yield* dispatch({
+    return yield* dispatch({
       cwd: project.project.workspaceRoot,
       repository: project.repository,
       host: project.host,
@@ -5703,6 +5919,29 @@ const make = Effect.gen(function* () {
       ref: input.ref,
       ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
     }).pipe(Effect.mapError(toPullRequestError("dispatchWorkflow")));
+  });
+
+  const listReleases: PullRequestService["Service"]["listReleases"] = Effect.fn(
+    "PullRequestService.listReleases",
+  )(function* (input) {
+    const project = yield* requireProject({
+      projectId: input.projectId,
+      host: input.host,
+      repository: input.repository,
+    });
+    const list = project.api.listReleases;
+    if (list === undefined) {
+      return yield* new PullRequestOperationError({
+        operation: "listReleases",
+        detail: "This host cannot list releases.",
+      });
+    }
+    return yield* list({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      ...(input.limit === undefined ? {} : { limit: input.limit }),
+    }).pipe(Effect.mapError(toPullRequestError("listReleases")));
   });
 
   const runActionAndInvalidate: PullRequestService["Service"]["runAction"] = Effect.fn(
@@ -6105,7 +6344,11 @@ const make = Effect.gen(function* () {
     runAction: runActionAndInvalidate,
     checkLogs,
     rerunChecks,
+    listWorkflowRuns,
+    workflowRunLogs,
+    approveWorkflowRuns,
     dispatchWorkflow,
+    listReleases,
     update: invalidatedByMutation(update),
     comment: invalidatedByMutation(comment),
     updateComment: invalidatedByMutation(updateComment),

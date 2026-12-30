@@ -1056,8 +1056,32 @@ const UploadPullRequestAssetTool = Tool.make("pull_request_upload_asset", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
+export const WorkflowRunSummary = Schema.Struct({
+  id: Schema.Int,
+  name: Schema.String,
+  status: Schema.NullOr(Schema.String),
+  conclusion: Schema.NullOr(Schema.String),
+  headBranch: Schema.NullOr(Schema.String),
+  headSha: Schema.NullOr(Schema.String),
+  event: Schema.NullOr(Schema.String),
+  createdAt: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+});
+export type WorkflowRunSummary = typeof WorkflowRunSummary.Type;
+
+export const ListWorkflowRunsResult = Schema.Struct({
+  host: Schema.String,
+  repository: Schema.String,
+  runs: Schema.Array(WorkflowRunSummary),
+});
+export type ListWorkflowRunsResult = typeof ListWorkflowRunsResult.Type;
+
 export const CheckLogsResult = Schema.Struct({
-  ...PullRequestIdentity,
+  host: Schema.String,
+  repository: Schema.String,
+  number: Schema.optional(Schema.Int),
+  runId: Schema.optional(Schema.Int),
+  url: Schema.String,
   checks: Schema.Array(
     Schema.Struct({
       name: Schema.String,
@@ -1082,20 +1106,103 @@ export const RerunChecksResult = Schema.Struct({
 });
 export type RerunChecksResult = typeof RerunChecksResult.Type;
 
+export const ApproveWorkflowRunsResult = Schema.Struct({
+  host: Schema.String,
+  repository: Schema.String,
+  number: Schema.optional(Schema.Int),
+  url: Schema.String,
+  approved: Schema.Array(
+    Schema.Struct({
+      id: Schema.Int,
+      name: Schema.NullOr(Schema.String),
+      url: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
+export type ApproveWorkflowRunsResult = typeof ApproveWorkflowRunsResult.Type;
+
 export const DispatchWorkflowResult = Schema.Struct({
   host: Schema.String,
   repository: Schema.String,
   workflow: Schema.String,
   ref: Schema.String,
   dispatched: Schema.Literal(true),
+  runId: Schema.NullOr(Schema.Int),
+  runUrl: Schema.NullOr(Schema.String),
 });
 export type DispatchWorkflowResult = typeof DispatchWorkflowResult.Type;
 
+export const ReleaseSummary = Schema.Struct({
+  tag: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  draft: Schema.Boolean,
+  prerelease: Schema.Boolean,
+  publishedAt: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+  assets: Schema.Array(Schema.String),
+});
+export type ReleaseSummary = typeof ReleaseSummary.Type;
+
+export const ListReleasesResult = Schema.Struct({
+  host: Schema.String,
+  repository: Schema.String,
+  releases: Schema.Array(ReleaseSummary),
+});
+export type ListReleasesResult = typeof ListReleasesResult.Type;
+
+const ListWorkflowRunsTool = Tool.make("ci_runs", {
+  description: "List recent GitHub Actions workflow runs for a repository.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    repository: Schema.optional(TrimmedNonEmptyString),
+    host: Schema.optional(TrimmedNonEmptyString),
+    workflow: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description: "Workflow filename (e.g. fork-release.yml) or numeric ID.",
+      }),
+    ),
+    branch: Schema.optional(TrimmedNonEmptyString),
+    event: Schema.optional(TrimmedNonEmptyString),
+    status: Schema.optional(TrimmedNonEmptyString),
+    limit: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })).annotate({
+        description: "Default: 20.",
+      }),
+    ),
+  }),
+  success: ListWorkflowRunsResult,
+  failure: PullRequestToolError,
+  dependencies: forgeDependencies,
+})
+  .annotate(Tool.Title, "List CI runs")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+
 const CheckLogsTool = Tool.make("ci_logs", {
-  description: "Read the tail of a PR's failing check logs, or one named check's.",
+  description:
+    "Read the tail of a PR's failing check logs, one named PR check, or a GitHub Actions workflow run's job logs by runId.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     check: Schema.optional(TrimmedNonEmptyString),
+    runId: Schema.optional(
+      PositiveInt.annotate({
+        description: "GitHub Actions workflow run ID to inspect directly (for non-PR runs).",
+      }),
+    ),
+    job: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description: "Job name (exact or substring) or numeric job ID when reading by runId.",
+      }),
+    ),
+    failedOnly: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "When reading by runId without job: true for only failed jobs, false for all jobs. Default: failed jobs if any, else all jobs.",
+      }),
+    ),
     tailLines: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2000 })).annotate({
         description: "Default: 200.",
@@ -1124,6 +1231,28 @@ const RerunChecksTool = Tool.make("ci_rerun", {
   dependencies: forgeDependencies,
 })
   .annotate(Tool.Title, "Re-run CI")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+
+const ApproveWorkflowRunsTool = Tool.make("ci_approve", {
+  description:
+    "Approve pending action_required GitHub Actions workflow runs by runId or for a pull request's head SHA.",
+  parameters: Schema.Struct({
+    ...ThreadPullRequestInput.fields,
+    runId: Schema.optional(
+      PositiveInt.annotate({
+        description: "Specific GitHub Actions workflow run ID to approve directly.",
+      }),
+    ),
+  }),
+  success: ApproveWorkflowRunsResult,
+  failure: PullRequestToolError,
+  dependencies: forgeDependencies,
+})
+  .annotate(Tool.Title, "Approve CI runs")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
@@ -1160,6 +1289,29 @@ const DispatchWorkflowTool = Tool.make("ci_dispatch", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
+const ListReleasesTool = Tool.make("release_list", {
+  description: "List recent GitHub releases for a repository.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    repository: Schema.optional(TrimmedNonEmptyString),
+    host: Schema.optional(TrimmedNonEmptyString),
+    limit: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })).annotate({
+        description: "Default: 20.",
+      }),
+    ),
+  }),
+  success: ListReleasesResult,
+  failure: PullRequestToolError,
+  dependencies: forgeDependencies,
+})
+  .annotate(Tool.Title, "List releases")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+
 export const PullRequestsToolkit = Toolkit.make(
   LinkPullRequestTool,
   LinkPullRequestsTool,
@@ -1178,7 +1330,10 @@ export const PullRequestsToolkit = Toolkit.make(
   RespondToPullRequestTool,
   ReviewPullRequestTool,
   MergePullRequestTool,
+  ListWorkflowRunsTool,
   CheckLogsTool,
   RerunChecksTool,
+  ApproveWorkflowRunsTool,
   DispatchWorkflowTool,
+  ListReleasesTool,
 );

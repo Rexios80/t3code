@@ -867,7 +867,10 @@ layer("GitHubPullRequestApi.layer", (it) => {
             ),
           );
         }
-        if (log) return Effect.succeed(output("setup\nbuild\nError: boom\n"));
+        if (log)
+          return Effect.succeed(
+            output("setup\n\u001b[36;1mbuild\u001b[0m\n\u001b[31mError: boom\u001b[0m\n"),
+          );
         const job = /actions\/jobs\/(\d+)$/.exec(call.path);
         if (job) return Effect.succeed(output(encodeJson({ run_id: runOf[job[1]!] })));
         const run = /actions\/runs\/(\d+)\/jobs\?/.exec(call.path);
@@ -942,6 +945,225 @@ layer("GitHubPullRequestApi.layer", (it) => {
         "repos/octo/repo/actions/jobs/51/rerun",
       ]);
     }),
+  );
+
+  it.effect(
+    "lists workflow runs, jobs, releases, approves runs by id, and matches dispatched runs",
+    () =>
+      Effect.gen(function* () {
+        const restCalls: Array<{ readonly method: string; readonly path: string }> = [];
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind !== "rest") return Effect.succeed(output("{}"));
+          restCalls.push({ method: call.method ?? "GET", path: call.path });
+          if (call.path.startsWith("repos/octo/repo/actions/workflows/fork-release.yml/runs")) {
+            return Effect.succeed(
+              output(
+                encodeJson({
+                  workflow_runs: [
+                    {
+                      id: 702,
+                      name: "Fork Release",
+                      status: "queued",
+                      conclusion: null,
+                      head_branch: "fork",
+                      head_sha: "abc123",
+                      event: "workflow_dispatch",
+                      created_at: "2026-12-29T12:00:05Z",
+                      html_url: "https://github.com/octo/repo/actions/runs/702",
+                    },
+                  ],
+                }),
+              ),
+            );
+          }
+          if (call.path.startsWith("repos/octo/repo/actions/runs?")) {
+            return Effect.succeed(
+              output(
+                encodeJson({
+                  workflow_runs: [
+                    {
+                      id: 701,
+                      name: "CI",
+                      status: "completed",
+                      conclusion: "failure",
+                      head_branch: "main",
+                      head_sha: "deadbeef",
+                      event: "push",
+                      created_at: "2026-12-29T11:00:00Z",
+                      html_url: "https://github.com/octo/repo/actions/runs/701",
+                    },
+                  ],
+                }),
+              ),
+            );
+          }
+          if (call.path === "repos/octo/repo/actions/runs/701/jobs?filter=latest&per_page=100") {
+            return Effect.succeed(
+              output(
+                encodeJson({
+                  total_count: 2,
+                  jobs: [
+                    {
+                      id: 801,
+                      name: "lint",
+                      status: "completed",
+                      conclusion: "success",
+                      html_url: "https://github.com/octo/repo/actions/runs/701/job/801",
+                    },
+                    {
+                      id: 802,
+                      name: "test",
+                      status: "completed",
+                      conclusion: "failure",
+                      html_url: null,
+                    },
+                  ],
+                }),
+              ),
+            );
+          }
+          if (call.path === "repos/octo/repo/actions/runs/901/approve" && call.method === "POST") {
+            return Effect.succeed(output(""));
+          }
+          if (
+            call.path === "repos/octo/repo/actions/workflows/fork-release.yml/dispatches" &&
+            call.method === "POST"
+          ) {
+            return Effect.succeed(output(""));
+          }
+          if (
+            call.path === "repos/octo/repo/actions/workflows/no-match.yml/dispatches" &&
+            call.method === "POST"
+          ) {
+            return Effect.succeed(output(""));
+          }
+          if (call.path.startsWith("repos/octo/repo/actions/workflows/no-match.yml/runs")) {
+            return Effect.succeed(output(encodeJson({ workflow_runs: [] })));
+          }
+          if (call.path === "repos/octo/repo/releases?per_page=5") {
+            return Effect.succeed(
+              output(
+                encodeJson([
+                  {
+                    tag_name: "v1.2.3",
+                    name: "Release 1.2.3",
+                    draft: false,
+                    prerelease: true,
+                    published_at: "2026-12-29T10:00:00Z",
+                    html_url: "https://github.com/octo/repo/releases/tag/v1.2.3",
+                    assets: [{ name: "app.dmg" }, { name: "latest-mac.yml" }],
+                  },
+                ]),
+              ),
+            );
+          }
+          return Effect.succeed(output("{}"));
+        });
+
+        const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const runs = yield* api.listWorkflowRuns({
+          cwd: "/repo",
+          host: "github.com",
+          repository: "octo/repo",
+          branch: "main",
+          event: "push",
+          status: "completed",
+          limit: 10,
+        });
+        expect(runs).toEqual([
+          {
+            id: 701,
+            name: "CI",
+            status: "completed",
+            conclusion: "failure",
+            headBranch: "main",
+            headSha: "deadbeef",
+            event: "push",
+            createdAt: "2026-12-29T11:00:00Z",
+            url: "https://github.com/octo/repo/actions/runs/701",
+          },
+        ]);
+
+        const jobs = yield* api.listWorkflowRunJobs({
+          cwd: "/repo",
+          host: "github.com",
+          repository: "octo/repo",
+          runId: 701,
+        });
+        expect(jobs).toEqual([
+          {
+            id: 801,
+            name: "lint",
+            status: "completed",
+            conclusion: "success",
+            url: "https://github.com/octo/repo/actions/runs/701/job/801",
+          },
+          {
+            id: 802,
+            name: "test",
+            status: "completed",
+            conclusion: "failure",
+            url: "https://github.com/octo/repo/actions/runs/701/job/802",
+          },
+        ]);
+
+        const approved = yield* api.approveWorkflowRuns({
+          cwd: "/repo",
+          host: "github.com",
+          repository: "octo/repo",
+          runId: 901,
+        });
+        expect(approved).toEqual([
+          {
+            id: 901,
+            name: null,
+            url: "https://github.com/octo/repo/actions/runs/901",
+          },
+        ]);
+
+        const dispatched = yield* api.dispatchWorkflow({
+          cwd: "/repo",
+          host: "github.com",
+          repository: "octo/repo",
+          workflow: "fork-release.yml",
+          ref: "fork",
+        });
+        expect(dispatched).toEqual({
+          runId: 702,
+          runUrl: "https://github.com/octo/repo/actions/runs/702",
+        });
+
+        const unmatched = yield* api.dispatchWorkflow({
+          cwd: "/repo",
+          host: "github.com",
+          repository: "octo/repo",
+          workflow: "no-match.yml",
+          ref: "fork",
+        });
+        expect(unmatched).toEqual({ runId: null, runUrl: null });
+
+        const releases = yield* api.listReleases({
+          cwd: "/repo",
+          host: "github.com",
+          repository: "octo/repo",
+          limit: 5,
+        });
+        expect(releases).toEqual([
+          {
+            tag: "v1.2.3",
+            name: "Release 1.2.3",
+            draft: false,
+            prerelease: true,
+            publishedAt: "2026-12-29T10:00:00Z",
+            url: "https://github.com/octo/repo/releases/tag/v1.2.3",
+            assets: ["app.dmg", "latest-mac.yml"],
+          },
+        ]);
+        expect(restCalls).toContainEqual({
+          method: "GET",
+          path: "repos/octo/repo/actions/runs?per_page=10&branch=main&event=push&status=completed",
+        });
+      }),
   );
 
   it.effect.each(["mixed", "merges", "unavailable", "uncounted"] as const)(
