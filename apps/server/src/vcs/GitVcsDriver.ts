@@ -425,6 +425,11 @@ export interface PushHooks {
    * or is started at another point of the push.
    */
   readonly digest: string;
+  /**
+   * True when every resolved push hook file lives under a global/system `core.hooksPath` outside
+   * this repository and no configured repo hooks are present.
+   */
+  readonly global?: boolean | undefined;
 }
 
 /** A push was about to run hooks other than the ones approved; `hooks` is what would run now. */
@@ -434,6 +439,7 @@ export class PushHooksUnapprovedError extends Schema.TaggedError<PushHooksUnappr
     files: Schema.Array(Schema.String),
     commands: Schema.Array(Schema.Struct({ name: Schema.String, command: Schema.String })),
     digest: Schema.String,
+    global: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {

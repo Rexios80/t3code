@@ -180,11 +180,15 @@ function pickMarkedRemote(
 function pickPrimaryRemote(
   remotes: ReadonlyMap<string, string>,
   resolved: string,
+  preferOrigin = false,
 ): { readonly remoteName: string; readonly remoteUrl: string } | null {
   const marked = pickMarkedRemote(remotes, resolved);
   if (marked) return marked;
 
-  for (const preferredRemoteName of ["upstream", "origin"] as const) {
+  const preferredOrder = preferOrigin
+    ? (["origin", "upstream"] as const)
+    : (["upstream", "origin"] as const);
+  for (const preferredRemoteName of preferredOrder) {
     const remoteUrl = remotes.get(preferredRemoteName);
     if (remoteUrl) {
       return { remoteName: preferredRemoteName, remoteUrl };
@@ -194,6 +198,26 @@ function pickPrimaryRemote(
   const [remoteName, remoteUrl] =
     [...remotes.entries()].toSorted(([left], [right]) => left.localeCompare(right))[0] ?? [];
   return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;
+}
+
+function parseRemoteHeadBranches(stdout: string): {
+  readonly originHead: string | null;
+  readonly upstreamHead: string | null;
+} {
+  let originHead: string | null = null;
+  let upstreamHead: string | null = null;
+  for (const line of stdout.split(/\r?\n/)) {
+    const [refName, symref] = line.split("\t");
+    if (refName === "refs/remotes/origin/HEAD" && symref?.startsWith("refs/remotes/origin/")) {
+      originHead = symref.slice("refs/remotes/origin/".length) || null;
+    } else if (
+      refName === "refs/remotes/upstream/HEAD" &&
+      symref?.startsWith("refs/remotes/upstream/")
+    ) {
+      upstreamHead = symref.slice("refs/remotes/upstream/".length) || null;
+    }
+  }
+  return { originHead, upstreamHead };
 }
 
 function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
@@ -480,7 +504,48 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     remoteResult.stdout,
     parseConfiguredRemoteUrls(resolved, emptyClears),
   );
-  const remote = pickPrimaryRemote(remotes, resolved);
+  let preferOrigin = false;
+  if (
+    pickMarkedRemote(remotes, resolved) === null &&
+    remotes.has("origin") &&
+    remotes.has("upstream")
+  ) {
+    const headRefs = yield* runGit([
+      "for-each-ref",
+      "--format=%(refname)%09%(symref)",
+      "refs/remotes/origin/HEAD",
+      "refs/remotes/upstream/HEAD",
+    ]);
+    if (headRefs._tag === "Some" && headRefs.value.code === 0) {
+      const { originHead, upstreamHead } = parseRemoteHeadBranches(headRefs.value.stdout);
+      if (originHead !== null && originHead !== upstreamHead) {
+        const upstreamHasRefs =
+          upstreamHead !== null ||
+          Option.exists(
+            yield* runGit([
+              "for-each-ref",
+              "--count=1",
+              "--format=%(refname)",
+              "refs/remotes/upstream",
+            ]),
+            (result) => result.code === 0 && result.stdout.trim().length > 0,
+          );
+        if (upstreamHasRefs) {
+          const upstreamHasOriginHead = Option.exists(
+            yield* runGit([
+              "show-ref",
+              "--verify",
+              "--quiet",
+              `refs/remotes/upstream/${originHead}`,
+            ]),
+            (result) => result.code === 0,
+          );
+          preferOrigin = !upstreamHasOriginHead;
+        }
+      }
+    }
+  }
+  const remote = pickPrimaryRemote(remotes, resolved, preferOrigin);
   if (!remote) {
     // The stamp cannot see a file that an include pulls in, so a config with one keeps retrying.
     const stampCoversConfig =

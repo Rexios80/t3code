@@ -48,6 +48,7 @@ import {
   isMutatingGitStackSubcommand,
   isMutatingGitSubcommand,
   parseRemoteRepositoryKey,
+  parseSafeMergeDriverConfig,
   requiresPullRequestCapabilityForStack,
   resolvePushRefspecDestination,
   validateGitExecArgs,
@@ -829,15 +830,25 @@ const make = Effect.gen(function* () {
         });
       }
     }
-    for (const link of visibleThreadPullRequests(threadPullRequestsOf(thread))) {
-      if (link.snapshot?.state === "closed" || link.snapshot?.state === "merged") continue;
-      addCandidate({ host: link.host, repository: link.repository, number: link.number });
-    }
     const targetBranches = new Set(
       refspecs
         .map((refspec) => resolvePushRefspecDestination(refspec, currentBranch))
         .filter((branch): branch is string => branch !== null),
     );
+    const linked = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
+      (link) => link.snapshot?.state !== "closed" && link.snapshot?.state !== "merged",
+    );
+    // Prioritize open PRs matching the pushed head branch before other linked PRs so stale links
+    // cannot push the target contributor PR past the lookup cap.
+    for (const link of linked) {
+      if (
+        link.snapshot?.headBranch === undefined ||
+        targetBranches.size === 0 ||
+        targetBranches.has(link.snapshot.headBranch)
+      ) {
+        addCandidate({ host: link.host, repository: link.repository, number: link.number });
+      }
+    }
     if (targetBranches.size > 0) {
       const listed = yield* pullRequests
         .list({ projectId: thread.projectId, state: "open", limit: 100, brief: true })
@@ -853,6 +864,9 @@ const make = Effect.gen(function* () {
           }
         }
       }
+    }
+    for (const link of linked) {
+      addCandidate({ host: link.host, repository: link.repository, number: link.number });
     }
     const allowed: Array<AllowedForkPushTarget> = [];
     for (const candidate of [...candidates.values()].slice(0, 10)) {
@@ -967,6 +981,59 @@ const make = Effect.gen(function* () {
           return yield* failure(
             "invalid_request",
             `File path '${filePath}' for \`-F\` / \`--file\` is outside this thread's checkout ('${resolvedBase}').`,
+          );
+        }
+      }
+      const mergeDriver = parseSafeMergeDriverConfig(input.args);
+      if (mergeDriver?.kind === "script") {
+        const candidatePath = path.resolve(cwd, mergeDriver.scriptPath);
+        const resolvedPath = yield* fileSystem
+          .realPath(candidatePath)
+          .pipe(
+            Effect.mapError(() =>
+              failure(
+                "invalid_request",
+                `Merge driver script '${mergeDriver.scriptPath}' does not exist inside this thread's checkout.`,
+              ),
+            ),
+          );
+        if (!isWithinCheckout(resolvedPath, resolvedBase)) {
+          return yield* failure(
+            "invalid_request",
+            `Merge driver script '${mergeDriver.scriptPath}' is outside this thread's checkout ('${resolvedBase}').`,
+          );
+        }
+        const stat = yield* fileSystem
+          .stat(resolvedPath)
+          .pipe(
+            Effect.mapError(() =>
+              failure(
+                "invalid_request",
+                `Merge driver script '${mergeDriver.scriptPath}' is not readable.`,
+              ),
+            ),
+          );
+        if (stat.type !== "File") {
+          return yield* failure(
+            "invalid_request",
+            `Merge driver script '${mergeDriver.scriptPath}' must be a regular file.`,
+          );
+        }
+        const repoRelPath = path.relative(resolvedBase, resolvedPath).split(path.sep).join("/");
+        const [tracked, statusLines] = yield* Effect.all([
+          readGitOutputLines(resolvedBase, ["ls-tree", "--name-only", "HEAD", "--", repoRelPath]),
+          readGitOutputLines(resolvedBase, ["status", "--porcelain", "--", repoRelPath]),
+        ]);
+        if (!tracked.includes(repoRelPath)) {
+          return yield* failure(
+            "invalid_request",
+            `Merge driver script '${mergeDriver.scriptPath}' must be a tracked file committed in HEAD.`,
+          );
+        }
+        if (statusLines.length > 0) {
+          return yield* failure(
+            "invalid_request",
+            `Merge driver script '${mergeDriver.scriptPath}' has uncommitted local modifications and cannot be registered via \`t3_git_exec\`.`,
           );
         }
       }

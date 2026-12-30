@@ -524,6 +524,7 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
           title: input.title,
           draft: "draft" in input ? input.draft : undefined,
           ...(input.private === undefined ? {} : { private: input.private }),
+          ...(input.repository === undefined ? {} : { repository: input.repository }),
         }),
       getDefaultBranch: (input) =>
         record(input.cwd, { operation: "getDefaultBranch" }).pipe(
@@ -5000,6 +5001,91 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         { baseRefName: "main", headSelector: "octocat:feature/fork-only" },
       ]);
     }),
+  );
+
+  it.effect(
+    "createPullRequest prefers origin for fork-only base and validates base before prompting for push hooks",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-fork-default-");
+        yield* initRepo(repoDir);
+        const originDir = yield* createBareRemote();
+        const upstreamDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+        yield* runGit(repoDir, ["remote", "add", "upstream", upstreamDir]);
+        yield* runGit(repoDir, ["push", "-u", "upstream", "main"]);
+        yield* runGit(repoDir, ["checkout", "-b", "fork"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "fork"]);
+        yield* runGit(repoDir, [
+          "symbolic-ref",
+          "refs/remotes/origin/HEAD",
+          "refs/remotes/origin/fork",
+        ]);
+        yield* runGit(repoDir, [
+          "symbolic-ref",
+          "refs/remotes/upstream/HEAD",
+          "refs/remotes/upstream/main",
+        ]);
+        yield* runGit(repoDir, ["checkout", "-b", "feature/fork-pr"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "fork-pr.txt"), "hello\n");
+        yield* runGit(repoDir, ["add", "fork-pr.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Add fork PR change"]);
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "origin",
+          "git@github.com:Rexios80/t3code.git",
+          originDir,
+        );
+        yield* configureVisibleRemoteUrlWithLocalRewrite(
+          repoDir,
+          "upstream",
+          "git@github.com:pingdotgg/t3code.git",
+          upstreamDir,
+        );
+
+        // Install an unapproved pre-push hook so we can verify invalid-base fails BEFORE hook prompts.
+        const hookPath = NodePath.join(repoDir, ".git", "hooks", "pre-push");
+        NodeFS.mkdirSync(NodePath.dirname(hookPath), { recursive: true });
+        NodeFS.writeFileSync(hookPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+        const { service, calls } = createFakeSourceControlProvider({ prListSequence: [[], []] });
+        const { manager } = yield* makeManager({ sourceControlProvider: service });
+
+        // Invalid base must fail before GitPushHooksUnapprovedError and without pushing.
+        const invalidBase = yield* manager
+          .createPullRequest({
+            cwd: repoDir,
+            projectId: ProjectId.make("project-fork"),
+            title: "Bad base",
+            body: "Body",
+            baseBranch: "does-not-exist",
+            pushHooks: { approvedDigest: null },
+          })
+          .pipe(Effect.flip);
+        expect(invalidBase._tag).toBe("GitManagerError");
+        expect(invalidBase.message).toContain('Base branch "does-not-exist" does not exist');
+        expect(
+          (yield* runGit(originDir, ["rev-parse", "--verify", "refs/heads/feature/fork-pr"]).pipe(
+            Effect.option,
+          ))._tag,
+        ).toBe("None");
+
+        // Valid fork base targets origin (Rexios80/t3code) rather than upstream.
+        const createdResult = yield* manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-fork"),
+          title: "Fork PR",
+          body: "Body",
+          baseBranch: "fork",
+          pushHooks: "off",
+        });
+        expect(createdResult.status).toBe("created");
+        expect(calls.find((call) => call.operation === "createChangeRequest")).toMatchObject({
+          repository: "Rexios80/t3code",
+          baseRefName: "fork",
+          headSelector: "feature/fork-pr",
+        });
+      }),
   );
 
   it.effect("reads a TanStack Source pull request URL with Source in a GitHub checkout", () =>

@@ -47,6 +47,16 @@ export const IssueTargetInput = Schema.Struct({
       description: "The issue's key in the project's tracker, such as its number.",
     }),
   ),
+  repository: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "Target repository (owner/repo) for a git-host issue named by key.",
+    }),
+  ),
+  host: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "Host for repository. Default: this project's host.",
+    }),
+  ),
   projectId: Schema.optional(
     ProjectId.annotate({
       description: "Project whose tracker holds key. Defaults to this thread's project.",

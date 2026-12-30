@@ -197,6 +197,85 @@ export interface GitExecValidationContext {
 
 const SAFE_EDITOR_CONFIGS = new Set(["core.editor=true", "core.editor=:"]);
 const SCP_SSH_REMOTE_PATTERN = /^git@([a-z0-9.-]+):([a-z0-9_.-]+)\/([a-z0-9_.-]+?)(?:\.git)?\/?$/i;
+const MERGE_DRIVER_KEY_PATTERN = /^merge\.([a-z0-9][a-z0-9._-]*)\.driver$/i;
+const MERGE_DRIVER_FORBIDDEN_CHARS = /[;|&`$><(){}*?[\]!#~\r\n\0'\\]/;
+const SAFE_MERGE_DRIVER_INTERPRETERS = new Set(["node", "sh", "bash", "python3"]);
+const SAFE_MERGE_DRIVER_PLACEHOLDERS = new Set(["%O", "%A", "%B", "%L", "%P", "%S", "%X", "%Y"]);
+
+export type SafeMergeDriverConfig =
+  | { readonly kind: "ours"; readonly driverName: "ours" }
+  | { readonly kind: "script"; readonly driverName: string; readonly scriptPath: string };
+
+function tokenizeMergeDriverValue(value: string): ReadonlyArray<string> | null {
+  if (value.trim() === "" || MERGE_DRIVER_FORBIDDEN_CHARS.test(value)) return null;
+  const tokens: Array<string> = [];
+  let index = 0;
+  while (index < value.length) {
+    while (index < value.length && (value[index] === " " || value[index] === "\t")) index++;
+    if (index >= value.length) break;
+    if (value[index] === '"') {
+      index++;
+      const start = index;
+      while (index < value.length && value[index] !== '"') index++;
+      if (index >= value.length) return null;
+      const token = value.slice(start, index);
+      if (token.length === 0) return null;
+      index++;
+      if (index < value.length && value[index] !== " " && value[index] !== "\t") return null;
+      tokens.push(token);
+    } else {
+      const start = index;
+      while (index < value.length && value[index] !== " " && value[index] !== "\t") {
+        if (value[index] === '"') return null;
+        index++;
+      }
+      tokens.push(value.slice(start, index));
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Parses a safe repo-local `git config [--local] merge.<name>.driver <value>` invocation:
+ * either `merge.ours.driver true`, or a merge driver invoking a repo script with only Git
+ * merge-driver placeholders (`%O`, `%A`, `%B`, etc.) and no shell metacharacters or flags.
+ */
+export function parseSafeMergeDriverConfig(
+  args: ReadonlyArray<string>,
+): SafeMergeDriverConfig | null {
+  const { subcommand, subcommandIndex } = extractGitSubcommand(args);
+  if (subcommand !== "config") return null;
+  const { options, positionals } = splitOptionsAndPositionals(args.slice(subcommandIndex + 1));
+  if (options.some((flag) => flag !== "--local") || positionals.length !== 2) return null;
+  const [key, value] = positionals;
+  if (key === undefined || value === undefined) return null;
+  const match = MERGE_DRIVER_KEY_PATTERN.exec(key);
+  if (match === null) return null;
+  const driverName = match[1]!;
+  if (key === "merge.ours.driver" && value === "true") {
+    return { kind: "ours", driverName: "ours" };
+  }
+  const tokens = tokenizeMergeDriverValue(value);
+  if (tokens === null || tokens.length < 2) return null;
+  let scriptIndex = 0;
+  if (SAFE_MERGE_DRIVER_INTERPRETERS.has(tokens[0]!)) {
+    scriptIndex = 1;
+  } else if (!tokens[0]!.includes("/")) {
+    return null;
+  }
+  const scriptPath = tokens[scriptIndex];
+  const placeholders = tokens.slice(scriptIndex + 1);
+  if (
+    scriptPath === undefined ||
+    scriptPath.length === 0 ||
+    scriptPath.startsWith("-") ||
+    placeholders.length === 0 ||
+    !placeholders.every((placeholder) => SAFE_MERGE_DRIVER_PLACEHOLDERS.has(placeholder))
+  ) {
+    return null;
+  }
+  return { kind: "script", driverName, scriptPath };
+}
 
 /**
  * Parses an HTTPS or SSH Git remote URL into a normalized lowercase `host/owner/repo` key.
@@ -585,14 +664,15 @@ export function validateGitExecArgs(
   }
   if (subcommand === "config") {
     if (options.some((flag) => flag !== "--local")) {
-      return "Only local `git config` writes for `rerere.enabled` or `remote.pushDefault` are allowed via `t3_git_exec`.";
+      return "Only local `git config` writes for `rerere.enabled`, `remote.pushDefault`, or safe repo-local `merge.<name>.driver` are allowed via `t3_git_exec`.";
     }
     const [key, value] = positionals;
     const validRerere = key === "rerere.enabled" && (value === "true" || value === "false");
     const validPushDefault =
       key === "remote.pushDefault" && value !== undefined && context.configuredRemotes.has(value);
-    if (positionals.length !== 2 || (!validRerere && !validPushDefault)) {
-      return "Only `git config [--local] rerere.enabled <true|false>` or `git config [--local] remote.pushDefault <configured-remote>` is allowed via `t3_git_exec`.";
+    const validMergeDriver = parseSafeMergeDriverConfig(args) !== null;
+    if (positionals.length !== 2 || (!validRerere && !validPushDefault && !validMergeDriver)) {
+      return "Only `git config [--local] rerere.enabled <true|false>`, `remote.pushDefault <configured-remote>`, `merge.ours.driver true`, or repo-local `merge.<name>.driver` pointing to a tracked repo script with Git merge placeholders (`%O`, `%A`, `%B`, ...) is allowed via `t3_git_exec`.";
     }
   }
   if (subcommand === "fetch" || subcommand === "pull" || subcommand === "ls-remote") {
@@ -680,6 +760,16 @@ export function validateGitExecArgs(
         if (hasForceWithLease && isTagPushRefspec(trimmed, context.localTags)) {
           return `Force-pushing tags (\`${refspec}\` with \`--force-with-lease\` / \`--force-if-includes\`) is blocked via \`t3_git_exec\`.`;
         }
+        if (matchingForkTargets !== undefined) {
+          const destBranch = resolvePushRefspecDestination(trimmed, context.currentBranch);
+          if (
+            destBranch === null ||
+            !matchingForkTargets.some((target) => target.headBranch === destBranch)
+          ) {
+            return `Refspec \`${refspec}\` does not target an open PR's head branch with maintainer edits enabled on \`${remote}\`.`;
+          }
+          continue;
+        }
         if (
           isProtectedPushRefspec(
             trimmed,
@@ -689,15 +779,6 @@ export function validateGitExecArgs(
           )
         ) {
           return `Direct push to protected branch (\`${refspec}\`) is blocked via \`t3_git_exec\`. Confirm with the user first.`;
-        }
-        if (matchingForkTargets !== undefined) {
-          const destBranch = resolvePushRefspecDestination(trimmed, context.currentBranch);
-          if (
-            destBranch === null ||
-            !matchingForkTargets.some((target) => target.headBranch === destBranch)
-          ) {
-            return `Refspec \`${refspec}\` does not target an open PR's head branch with maintainer edits enabled on \`${remote}\`.`;
-          }
         }
       }
     }

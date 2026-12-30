@@ -1,6 +1,6 @@
 // A project bound to a standalone tracker (Linear) in settings lists it beside its git host's.
-// References outside the project's own repositories (upstream and fork) may be read on the host,
-// but every write must pass through requireWritable.
+// References outside the project's own repositories (upstream and fork) may be read and commented on
+// (matching PullRequestService.comment), while repo-state mutations pass through requireWritable.
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -254,6 +254,21 @@ export class IssueService extends Context.Service<
       projectId: ProjectId,
       select?: { readonly key?: string | undefined; readonly scope?: string | undefined },
     ) => Effect.Effect<IssueScopeRef & { readonly host: string }, IssueError>;
+    /**
+     * Resolves an explicit git-host `owner/repo` scope, preferring an owning project (`writable: true`)
+     * or else lending a git-host project on the same host (`writable: false`) for reads and comments.
+     */
+    readonly resolveRepositoryScope: (input: {
+      readonly repository: string;
+      readonly host?: string | undefined;
+      readonly preferredProjectId?: ProjectId | undefined;
+    }) => Effect.Effect<
+      IssueScopeRef & {
+        readonly host: string;
+        readonly writable: boolean;
+      },
+      IssueError
+    >;
     /**
      * Resolve through a matching project, preferring `preferredProjectId`; other scopes are read-only.
      * A standalone link with no project bound to its tracker resolves through `preferredProjectId`,
@@ -834,7 +849,7 @@ const make = Effect.gen(function* () {
     );
 
   const comment: IssueService["Service"]["comment"] = (input) =>
-    requireWritable(input, "comment").pipe(
+    requireProject(input).pipe(
       Effect.flatMap((project) => {
         if (input.body.trim().length === 0) {
           return Effect.fail(
@@ -991,6 +1006,65 @@ const make = Effect.gen(function* () {
       });
     }
     return { projectId, tracker: own.tracker, host: own.host, scope: own.scope };
+  });
+
+  const resolveRepositoryScope: IssueService["Service"]["resolveRepositoryScope"] = Effect.fn(
+    "IssueService.resolveRepositoryScope",
+  )(function* (input) {
+    const repository = input.repository.trim();
+    if (!repository.includes("/") || repository.startsWith("/") || repository.endsWith("/")) {
+      return yield* new IssueOperationError({
+        operation: "resolveRepositoryScope",
+        detail: "Pass repository as owner/repo, without the host.",
+      });
+    }
+    const requestedHost = input.host?.trim().toLowerCase();
+    const { supported } = yield* listProjects(
+      requestedHost === undefined ? {} : { host: requestedHost },
+    );
+    const gitHostProjects = supported.filter(
+      (candidate) => !registry.standaloneKinds.includes(candidate.tracker),
+    );
+    const preferFirst = (candidates: ReadonlyArray<SupportedProject>) =>
+      candidates.find((candidate) => candidate.project.id === input.preferredProjectId) ??
+      candidates[0];
+    const scopeLower = repository.toLowerCase();
+    const own = preferFirst(
+      gitHostProjects.filter((candidate) => candidate.scope.toLowerCase() === scopeLower),
+    );
+    if (own !== undefined) {
+      return {
+        projectId: own.project.id,
+        tracker: own.tracker,
+        host: own.host,
+        scope: own.scope,
+        writable: true,
+      };
+    }
+    const preferredGitHost =
+      input.preferredProjectId === undefined
+        ? undefined
+        : gitHostProjects.find((candidate) => candidate.project.id === input.preferredProjectId);
+    const lender =
+      preferredGitHost ??
+      (requestedHost === undefined
+        ? (gitHostProjects.find((candidate) => candidate.host === "github.com") ??
+          gitHostProjects[0])
+        : gitHostProjects[0]);
+    if (lender === undefined) {
+      const targetHost = requestedHost ?? "github.com";
+      return yield* new IssueOperationError({
+        operation: "resolveRepositoryScope",
+        detail: `No project in T3 Code is on ${targetHost}. Add any ${targetHost} project to access its issues.`,
+      });
+    }
+    return {
+      projectId: lender.project.id,
+      tracker: lender.tracker,
+      host: lender.host,
+      scope: repository,
+      writable: false,
+    };
   });
 
   /** A host whose hostname does not name it, such as GitHub Enterprise Server, is vouched for by a project on it. */
@@ -1169,6 +1243,7 @@ const make = Effect.gen(function* () {
     setState: interactive(traced("setState", setState)),
     react: interactive(traced("react", react)),
     projectScope,
+    resolveRepositoryScope,
     resolveUrl,
   });
 });

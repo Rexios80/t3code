@@ -51,6 +51,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
+import { parseSafeMergeDriverConfig, validateGitExecArgs } from "./worktreeGitExec.ts";
 
 const environmentId = EnvironmentId.make("environment-worktree-test");
 const threadId = ThreadId.make("thread-worktree-test");
@@ -596,6 +597,88 @@ describe("t3_worktree_handoff", () => {
       );
       expect(result.worktreePath).toBe("/worktrees/project/feature/elsewhere");
     });
+  });
+});
+
+describe("worktreeGitExec validation", () => {
+  const baseContext = {
+    currentBranch: "feature/work",
+    upstreamBranch: null,
+    configuredRemotes: new Set(["origin"]),
+    protectedBranches: new Set(["main", "master", "fork"]),
+  };
+
+  it("allows safe repo-local merge drivers and blocks arbitrary config or shell injection", () => {
+    expect(
+      validateGitExecArgs(["config", "--local", "merge.ours.driver", "true"], baseContext),
+    ).toBeUndefined();
+    expect(
+      validateGitExecArgs(
+        [
+          "config",
+          "--local",
+          "merge.json-i18n.driver",
+          'node "/repo/fork/scripts/merge-json-i18n.cjs" %O %A %B',
+        ],
+        baseContext,
+      ),
+    ).toBeUndefined();
+    expect(
+      parseSafeMergeDriverConfig([
+        "config",
+        "--local",
+        "merge.json-i18n.driver",
+        'node "/repo/fork/scripts/merge-json-i18n.cjs" %O %A %B',
+      ]),
+    ).toEqual({
+      kind: "script",
+      driverName: "json-i18n",
+      scriptPath: "/repo/fork/scripts/merge-json-i18n.cjs",
+    });
+
+    expect(
+      validateGitExecArgs(["config", "--global", "merge.ours.driver", "true"], baseContext),
+    ).toBeDefined();
+    expect(
+      validateGitExecArgs(["config", "--local", "core.fsmonitor", "evil"], baseContext),
+    ).toBeDefined();
+    expect(
+      validateGitExecArgs(
+        ["config", "--local", "merge.json-i18n.driver", "node -e 'process.exit(0)' %O %A %B"],
+        baseContext,
+      ),
+    ).toBeDefined();
+    expect(
+      validateGitExecArgs(
+        [
+          "config",
+          "--local",
+          "merge.json-i18n.driver",
+          "node fork/scripts/merge-json-i18n.cjs %O %A %B; touch /tmp/pwn",
+        ],
+        baseContext,
+      ),
+    ).toBeDefined();
+  });
+
+  it("allows contributor-fork pushes matching an open PR head branch, including main", () => {
+    const forkContext = {
+      ...baseContext,
+      allowedForkPushTargets: [{ remoteKey: "github.com/contributor/t3code", headBranch: "main" }],
+    };
+    expect(
+      validateGitExecArgs(
+        ["push", "https://github.com/contributor/t3code.git", "HEAD:main"],
+        forkContext,
+      ),
+    ).toBeUndefined();
+    expect(
+      validateGitExecArgs(
+        ["push", "https://github.com/contributor/t3code.git", "HEAD:other"],
+        forkContext,
+      ),
+    ).toBeDefined();
+    expect(validateGitExecArgs(["push", "origin", "HEAD:main"], forkContext)).toBeDefined();
   });
 });
 

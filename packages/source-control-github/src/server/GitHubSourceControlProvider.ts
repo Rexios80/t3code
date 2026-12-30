@@ -630,17 +630,70 @@ export const make = Effect.gen(function* () {
       timeoutMs: 5_000,
     });
 
-  const readRemotes = (cwd: string) =>
-    Effect.all([
+  const readRemotes = Effect.fnUntraced(function* (cwd: string) {
+    const [remotesResult, resolvedResult] = yield* Effect.all([
       gitRead(cwd, ["remote", "-v"]),
       gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"]),
-    ]).pipe(
-      Effect.orElseSucceed(() => [null, null] as const),
-      Effect.map(([remotes, resolved]) => ({
-        remotes: remotes?.exitCode === 0 ? remotes.stdout : "",
-        resolved: resolved?.exitCode === 0 ? resolved.stdout : "",
-      })),
-    );
+    ]).pipe(Effect.orElseSucceed(() => [null, null] as const));
+    const remotes = remotesResult?.exitCode === 0 ? remotesResult.stdout : "";
+    const resolved = resolvedResult?.exitCode === 0 ? resolvedResult.stdout : "";
+    let preferOrigin = false;
+    if (resolved.trim().length === 0) {
+      const remoteNames = new Set(parseFetchRemotes(remotes).map((remote) => remote.name));
+      if (remoteNames.has("origin") && remoteNames.has("upstream")) {
+        const headRefs = yield* gitRead(cwd, [
+          "for-each-ref",
+          "--format=%(refname)%09%(symref)",
+          "refs/remotes/origin/HEAD",
+          "refs/remotes/upstream/HEAD",
+        ]).pipe(Effect.orElseSucceed(() => null));
+        if (headRefs?.exitCode === 0) {
+          let originHead: string | null = null;
+          let upstreamHead: string | null = null;
+          for (const line of headRefs.stdout.split(/\r?\n/)) {
+            const [refName, symref] = line.split("\t");
+            if (
+              refName === "refs/remotes/origin/HEAD" &&
+              symref?.startsWith("refs/remotes/origin/")
+            ) {
+              originHead = symref.slice("refs/remotes/origin/".length) || null;
+            } else if (
+              refName === "refs/remotes/upstream/HEAD" &&
+              symref?.startsWith("refs/remotes/upstream/")
+            ) {
+              upstreamHead = symref.slice("refs/remotes/upstream/".length) || null;
+            }
+          }
+          if (originHead !== null && originHead !== upstreamHead) {
+            const upstreamHasRefs =
+              upstreamHead !== null ||
+              (yield* gitRead(cwd, [
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname)",
+                "refs/remotes/upstream",
+              ]).pipe(
+                Effect.map((result) => result.exitCode === 0 && result.stdout.trim().length > 0),
+                Effect.orElseSucceed(() => false),
+              ));
+            if (upstreamHasRefs) {
+              const upstreamHasOriginHead = yield* gitRead(cwd, [
+                "show-ref",
+                "--verify",
+                "--quiet",
+                `refs/remotes/upstream/${originHead}`,
+              ]).pipe(
+                Effect.map((result) => result.exitCode === 0),
+                Effect.orElseSucceed(() => false),
+              );
+              preferOrigin = !upstreamHasOriginHead;
+            }
+          }
+        }
+      }
+    }
+    return { remotes, resolved, preferOrigin };
+  });
 
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
     function* (input: {
@@ -1263,6 +1316,39 @@ export const make = Effect.gen(function* () {
     }),
     createsDraftChangeRequests: true,
     refusesDuplicateChangeRequests: true,
+    validateChangeRequestTarget: Effect.fn(
+      "GitHubSourceControlProvider.validateChangeRequestTarget",
+    )(
+      function* (input) {
+        const resolvedBase = yield* resolveRepository(input);
+        const locator =
+          input.repository === undefined
+            ? resolvedBase
+            : parseGitHubRepositorySelector(input.repository, resolvedBase.host);
+        if (locator === null) {
+          return yield* failure(`${input.repository} is not a GitHub repository.`);
+        }
+        if (input.baseRefName === undefined) return;
+        const encodedBranch = input.baseRefName
+          .split("/")
+          .map((segment) => encodeURIComponent(segment))
+          .join("/");
+        yield* asAccountOf(
+          locator,
+          rest(
+            {
+              host: locator.host,
+              operation: "validateChangeRequestTarget",
+              allowReserve: true,
+              path: `repos/${encodeURIComponent(locator.owner)}/${encodeURIComponent(locator.name)}/branches/${encodedBranch}`,
+            },
+            `Base branch "${input.baseRefName}" does not exist in ${locator.owner}/${locator.name}.`,
+          ),
+        );
+      },
+      (effect, input) =>
+        effect.pipe(Effect.mapError(providerError("validateChangeRequestTarget", input.cwd))),
+    ),
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const resolvedBase = yield* resolveRepository(input);

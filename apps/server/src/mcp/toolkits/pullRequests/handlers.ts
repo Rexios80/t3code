@@ -455,10 +455,16 @@ const PUSH_HOOKS_MAX_REQUESTS = 3;
  * A client that sends back another count changes only how often its person is asked.
  */
 const pushHooksRequestState = (hooks: GitManager.GitPushHooksUnapprovedError, request: number) =>
-  `${pushHooksApprovalKey(hooks).join(" ")} ${request}`;
+  `${pushHooksApprovalKey(hooks).join(" ")}${hooks.global === true ? " global" : ""} ${request}`;
 const pushHooksRequestOf = (state: string) => {
-  const match = /^(.+) ([1-9]\d*)$/.exec(state);
-  return match === null ? undefined : { digest: match[1]!, request: Number(match[2]) };
+  const match = /^(.+?)(?: (global))? ([1-9]\d*)$/.exec(state);
+  return match === null
+    ? undefined
+    : {
+        digest: match[1]!,
+        global: match[2] === "global",
+        request: Number(match[3]),
+      };
 };
 
 /**
@@ -1644,7 +1650,11 @@ const make = Effect.gen(function* () {
           }
           const approved = reply === undefined ? undefined : pushHooksRequestOf(reply.state);
           if (approved !== undefined && canRememberApproval) {
-            yield* pushHookApprovals.approve({ repoRoot, digest: approved.digest });
+            yield* pushHookApprovals.approve({
+              repoRoot,
+              digest: approved.digest,
+              ...(approved.global ? { global: true } : {}),
+            });
           }
           let approvedDigest: string | null = approved?.digest ?? null;
           let rememberedRetries = 0;
@@ -1661,7 +1671,11 @@ const make = Effect.gen(function* () {
             if (!isPushHooksUnapproved(outcome)) return outcome;
             const remembered =
               approvedDigest !== outcome.digest &&
-              (yield* pushHookApprovals.isApproved({ repoRoot, digest: outcome.digest }));
+              (yield* pushHookApprovals.isApproved({
+                repoRoot,
+                digest: outcome.digest,
+                ...(outcome.global === true ? { global: true } : {}),
+              }));
             if ((remembered ? rememberedRetries : requests) >= PUSH_HOOKS_MAX_REQUESTS) {
               return yield* new PullRequestForgeError({
                 local: "push-hooks-changing",
@@ -1683,7 +1697,11 @@ const make = Effect.gen(function* () {
             });
             if (answer === "accepted") {
               if (canRememberApproval) {
-                yield* pushHookApprovals.approve({ repoRoot, digest: outcome.digest });
+                yield* pushHookApprovals.approve({
+                  repoRoot,
+                  digest: outcome.digest,
+                  ...(outcome.global === true ? { global: true } : {}),
+                });
               }
               approvedDigest = outcome.digest;
               continue;

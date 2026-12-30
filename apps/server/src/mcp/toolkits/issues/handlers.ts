@@ -125,6 +125,19 @@ const make = Effect.gen(function* () {
       .trim()
       .replace(/^#(?=\d+$)/, "")
       .toUpperCase();
+    if (input.repository !== undefined) {
+      const preferredProjectId = input.projectId ?? (yield* callerThread())?.projectId;
+      const resolved = yield* issues.resolveRepositoryScope({
+        repository: input.repository,
+        ...(input.host === undefined ? {} : { host: input.host }),
+        ...(preferredProjectId === undefined ? {} : { preferredProjectId }),
+      });
+      return {
+        ...resolved,
+        key,
+        url: null,
+      } satisfies ResolvedTarget;
+    }
     const scope = yield* requireProjectScope(input.projectId, { key });
     return {
       ...scope,

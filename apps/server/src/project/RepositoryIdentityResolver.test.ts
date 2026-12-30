@@ -439,6 +439,32 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect("prefers origin when origin/HEAD points to a non-upstream default branch", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-fork-head-test-",
+      });
+
+      yield* git(cwd, ["init", "-b", "fork"]);
+      yield* git(cwd, ["config", "user.name", "Test"]);
+      yield* git(cwd, ["config", "user.email", "test@example.com"]);
+      yield* git(cwd, ["commit", "--allow-empty", "-m", "init"]);
+      yield* git(cwd, ["remote", "add", "origin", "git@github.com:Rexios80/t3code.git"]);
+      yield* git(cwd, ["remote", "add", "upstream", "git@github.com:pingdotgg/t3code.git"]);
+      yield* git(cwd, ["update-ref", "refs/remotes/origin/fork", "HEAD"]);
+      yield* git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/fork"]);
+      yield* git(cwd, ["update-ref", "refs/remotes/upstream/main", "HEAD"]);
+      yield* git(cwd, ["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main"]);
+
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const identity = yield* resolver.resolve(cwd);
+
+      expect(identity?.canonicalKey).toBe("github.com/rexios80/t3code");
+      expect(identity?.locator.remoteName).toBe("origin");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("uses the last remote path segment as the repository name for nested groups", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
