@@ -8129,5 +8129,10 @@
   "090873a9148d7a14": "Use 48 characters or fewer.",
   "e16b34af251301d1": "Another theme has this name.",
   "b1735c6043d3add0": ["Enter a color such as ", ["example"], "."],
-  "3bc863e1b606f92e": "Paste JSON"
+  "3bc863e1b606f92e": "Paste JSON",
+  "68e0659cf15860dd": "Could not send message",
+  "54137343d1b1da95": "This thread is still loading.",
+  "232dc0f8100109e8": "Add to draft",
+  "0c2408352fbf45df": "Failed to send message.",
+  "bb906d1f07813867": "Draft"
 }

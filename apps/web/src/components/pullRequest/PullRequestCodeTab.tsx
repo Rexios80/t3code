@@ -534,6 +534,7 @@ function PullRequestCodeTab({
   onFixFinding,
   onAddToChat,
   onAddToAgentSelection,
+  sendsToAgent = false,
   onRefresh,
   refreshToken = 0,
   backgroundRefreshToken = 0,
@@ -554,6 +555,7 @@ function PullRequestCodeTab({
   /** Absent where there is no composer beside the panel to add a conversation to. */
   onAddToChat?: (subject: PullRequestChatSubject) => void;
   onAddToAgentSelection?: (input: PullRequestAgentSelectionInput) => void;
+  sendsToAgent?: boolean;
   onRefresh: () => void;
   refreshToken?: number;
   backgroundRefreshToken?: number;
@@ -1620,17 +1622,25 @@ function PullRequestCodeTab({
             kind="draft"
             rangeLabel={`${draft.path}:${getReviewPositionAnchor(draft.position).line}`}
             completionScope={canCommentOnLines ? completionScope : null}
-            submitLabel={canCommentOnLines ? gt`Add to review` : gt`Add to agent`}
-            submitTarget={canCommentOnLines ? "review" : "draft"}
+            submitLabel={
+              canCommentOnLines
+                ? gt`Add to review`
+                : sendsToAgent
+                  ? gt`Send to agent`
+                  : gt`Add to agent`
+            }
+            submitTarget={canCommentOnLines ? "review" : sendsToAgent ? "send" : "draft"}
             {...(canCommentOnLines && onAddToAgentSelection
               ? {
-                  secondaryAction: {
-                    label: gt`Add to agent`,
-                    onAction: (text: string) =>
-                      finishSelection(draft, text, (comment) =>
-                        onAddToAgentSelection({ comment, request: text }),
-                      ),
-                  },
+                  secondaryActions: [
+                    {
+                      label: sendsToAgent ? gt`Send to agent` : gt`Add to agent`,
+                      onAction: (text: string) =>
+                        finishSelection(draft, text, (comment) =>
+                          onAddToAgentSelection({ comment, request: text }),
+                        ),
+                    },
+                  ],
                 }
               : {})}
             onCancel={() => {

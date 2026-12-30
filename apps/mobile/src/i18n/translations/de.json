@@ -8775,5 +8775,10 @@
   "090873a9148d7a14": "Verwende höchstens 48 Zeichen.",
   "e16b34af251301d1": "Ein anderes Design hat diesen Namen.",
   "b1735c6043d3add0": ["Gib eine Farbe ein, zum Beispiel ", ["example"], "."],
-  "3bc863e1b606f92e": "JSON einfügen"
+  "3bc863e1b606f92e": "JSON einfügen",
+  "68e0659cf15860dd": "Nachricht konnte nicht gesendet werden",
+  "54137343d1b1da95": "Dieser Thread wird noch geladen.",
+  "232dc0f8100109e8": "Zum Entwurf hinzufügen",
+  "0c2408352fbf45df": "Nachricht konnte nicht gesendet werden.",
+  "bb906d1f07813867": "Entwurf"
 }

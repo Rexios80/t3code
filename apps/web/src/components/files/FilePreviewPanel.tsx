@@ -1582,14 +1582,16 @@ function EditableFileSurface({
                       onDelete={() => removeAnnotationEntry(entry.id)}
                       {...(entry.kind === "draft"
                         ? {
-                            secondaryAction: {
-                              label: gt({
-                                context: "verb, quotes selected code into the prompt",
-                              })`Quote`,
-                              icon: <QuoteIcon className="size-3" aria-hidden="true" />,
-                              allowEmpty: true,
-                              onAction: (text: string) => quoteAnnotationEntry(entry.id, text),
-                            },
+                            secondaryActions: [
+                              {
+                                label: gt({
+                                  context: "verb, quotes selected code into the prompt",
+                                })`Quote`,
+                                icon: <QuoteIcon className="size-3" aria-hidden="true" />,
+                                allowEmpty: true,
+                                onAction: (text: string) => quoteAnnotationEntry(entry.id, text),
+                              },
+                            ],
                           }
                         : {})}
                     />

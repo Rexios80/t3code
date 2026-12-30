@@ -35,6 +35,7 @@ export function PullRequestGuideTab({
   rangeComments,
   completionScope,
   onAskAboutLines,
+  sendsToAgent = false,
   onAskAboutStop,
   onFinishReview,
   onOpenFile,
@@ -50,6 +51,7 @@ export function PullRequestGuideTab({
   rangeComments: boolean;
   completionScope: PullRequestCompletionScope | null;
   onAskAboutLines: ((comment: ReviewCommentContext, request: string) => void) | null;
+  sendsToAgent?: boolean;
   onAskAboutStop:
     | ((stop: PullRequestReviewGuideStop, index: number, question: string) => void)
     | null;
@@ -82,6 +84,7 @@ export function PullRequestGuideTab({
             }),
           onRemove: (commentId) => removeComment(reviewKey, commentId),
           onAskAgent: onAskAboutLines,
+          sendsToAgent,
         };
   // Keep unsent inline comments mounted while disabled and until the query answers on re-enable.
   const [lastGuide, setLastGuide] = useState(data?.guide ?? null);

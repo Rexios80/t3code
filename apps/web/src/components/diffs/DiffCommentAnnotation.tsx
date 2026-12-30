@@ -42,9 +42,9 @@ interface DiffCommentAnnotationProps {
   placeholder?: string;
   submitLabel?: string;
   /** What `onComment` adds the text to; named in the shortcut hint. */
-  submitTarget?: "draft" | "review";
+  submitTarget?: "draft" | "review" | "send";
   pending?: boolean;
-  secondaryAction?: DiffCommentSecondaryAction;
+  secondaryActions?: ReadonlyArray<DiffCommentSecondaryAction>;
   focusOnMount?: boolean;
   /** Set only for pull request comments, where `@` completes the repository's users. */
   completionScope?: PullRequestCompletionScope | null;
@@ -65,7 +65,7 @@ export function DiffCommentAnnotation({
   submitLabel,
   submitTarget = "draft",
   pending = false,
-  secondaryAction,
+  secondaryActions,
   focusOnMount = true,
   completionScope = null,
 }: DiffCommentAnnotationProps) {
@@ -187,27 +187,30 @@ export function DiffCommentAnnotation({
         <span className="mr-auto text-3xs text-muted-foreground/70">
           {submitTarget === "review"
             ? gt`${{ shortcut }} to add to review`
-            : gt`${{ shortcut }} to add to draft`}
+            : submitTarget === "send"
+              ? gt`${{ shortcut }} to send`
+              : gt`${{ shortcut }} to add to draft`}
         </span>
         {speech ? <TextFieldSpeechControls speech={speech} disabled={pending} /> : null}
         <Button variant="ghost-muted" size="xs" onClick={onCancel}>
           <T>Cancel</T>
         </Button>
-        {secondaryAction ? (
+        {secondaryActions?.map((action) => (
           <Button
+            key={action.label}
             size="xs"
             variant="outline"
             disabled={
               speech?.preparing ||
               pending ||
-              (!speech?.blocksSubmission && !secondaryAction.allowEmpty && !trimmedText)
+              (!speech?.blocksSubmission && !action.allowEmpty && !trimmedText)
             }
-            onClick={() => submit(speech, secondaryAction.onAction, secondaryAction.allowEmpty)}
+            onClick={() => submit(speech, action.onAction, action.allowEmpty)}
           >
-            {secondaryAction.icon}
-            {secondaryAction.label}
+            {action.icon}
+            {action.label}
           </Button>
-        ) : null}
+        ))}
         <Button
           size="xs"
           disabled={speech?.preparing || pending || (!speech?.blocksSubmission && !trimmedText)}

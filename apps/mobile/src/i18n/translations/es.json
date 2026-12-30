@@ -8615,5 +8615,10 @@
   "090873a9148d7a14": "Usa 48 caracteres o menos.",
   "e16b34af251301d1": "Otro tema ya tiene este nombre.",
   "b1735c6043d3add0": ["Introduce un color como ", ["example"], "."],
-  "3bc863e1b606f92e": "Pegar JSON"
+  "3bc863e1b606f92e": "Pegar JSON",
+  "68e0659cf15860dd": "No se pudo enviar el mensaje",
+  "54137343d1b1da95": "Este hilo todavía se está cargando.",
+  "232dc0f8100109e8": "Añadir al borrador",
+  "0c2408352fbf45df": "No se pudo enviar el mensaje.",
+  "bb906d1f07813867": "Borrador"
 }

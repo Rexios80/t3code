@@ -9257,5 +9257,10 @@
   "090873a9148d7a14": "Użyj najwyżej 48 znaków.",
   "e16b34af251301d1": "Inny motyw ma już tę nazwę.",
   "b1735c6043d3add0": ["Wpisz kolor, na przykład ", ["example"], "."],
-  "3bc863e1b606f92e": "Wklej JSON"
+  "3bc863e1b606f92e": "Wklej JSON",
+  "68e0659cf15860dd": "Nie udało się wysłać wiadomości",
+  "54137343d1b1da95": "Ten wątek wciąż się ładuje.",
+  "232dc0f8100109e8": "Dodaj do wersji roboczej",
+  "0c2408352fbf45df": "Nie udało się wysłać wiadomości.",
+  "bb906d1f07813867": "Wersja robocza"
 }
