@@ -1,3 +1,5 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { LspLocation } from "@t3tools/contracts/lsp";
 import type { CodeViewItem, File as FileInstance, FileDiff, PostRenderPhase } from "@pierre/diffs";
 import type { FileOptions } from "@pierre/diffs/react";
 import { type ClipboardEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
@@ -11,6 +13,7 @@ import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 
 import readOnlySourceCss from "./readOnlySourcePreview.css?inline";
 import { isScopedSelectAllEvent } from "~/lib/selectAll";
+import { CodeIntelligenceOverlay } from "./CodeIntelligence";
 import { FILE_LINK_REVEAL_UNSAFE_CSS } from "./fileSurfaceChrome";
 import {
   type FileSelectionPlacement,
@@ -44,6 +47,11 @@ export default function ReadOnlySourcePreview(props: {
   /** Files with more lines than this render without highlighting; omitted keeps Pierre's limit. */
   readonly tokenizeMaxLength?: number;
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
+  readonly codeIntelligence?: {
+    readonly environmentId: EnvironmentId;
+    readonly cwd: string;
+    readonly onOpenLocation: (location: LspLocation) => void;
+  };
 }) {
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
@@ -222,6 +230,15 @@ export default function ReadOnlySourcePreview(props: {
             selection.clear();
             scrollContainer?.ownerDocument.defaultView?.getSelection()?.removeAllRanges();
           }}
+        />
+      ) : null}
+      {props.codeIntelligence ? (
+        <CodeIntelligenceOverlay
+          container={scrollContainer}
+          environmentId={props.codeIntelligence.environmentId}
+          cwd={props.codeIntelligence.cwd}
+          filePath={props.name}
+          onOpenLocation={props.codeIntelligence.onOpenLocation}
         />
       ) : null}
     </div>

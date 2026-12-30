@@ -61,8 +61,10 @@ import {
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { sanitizeNewRefName } from "@t3tools/shared/git";
-import { workspaceRelativeFilePath } from "@t3tools/shared/path";
+import { isAbsolutePath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { CodeIntelligenceOverlay } from "./files/CodeIntelligence";
+import { FileLinkOpenerContext } from "./files/fileLinkOpener";
 import { ChatMarkdownAssetImage } from "./chat/ChatMarkdownMedia";
 import { workspaceAssetResource } from "./files/filePreviewMode";
 import { useHideTestFiles } from "./diffs/useHideTestFiles";
@@ -311,6 +313,8 @@ export default function DiffPanel({
   }));
   const diffLayout = settings.diffLayout;
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
+  const [diffCodeHost, setDiffCodeHost] = useState<HTMLDivElement | null>(null);
+  const openFileLink = useContext(FileLinkOpenerContext);
   const wordWrap = wordWrapOverride ?? settings.wordWrap;
   const diffIgnoreWhitespace =
     useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? settings.diffIgnoreWhitespace;
@@ -2185,6 +2189,7 @@ export default function DiffPanel({
             ) : lazySource || renderablePatch?.kind === "files" ? (
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <div
+                  ref={setDiffCodeHost}
                   className="min-h-0 min-w-0 flex-1"
                   aria-keyshortcuts="Space Shift+Space"
                   onWheelCapture={cancelCodeViewReveal}
@@ -2305,6 +2310,27 @@ export default function DiffPanel({
                       stickyHeaders: true,
                       onPostRender: flushCodeView,
                       ...(currentLoadDiffFiles ? { loadDiffFiles } : {}),
+                    }}
+                  />
+                  <CodeIntelligenceOverlay
+                    container={diffCodeHost}
+                    environmentId={activeThread?.environmentId}
+                    cwd={gitRepository?.cwd ?? diffPathRepositoryRoot ?? activeCwd}
+                    disabled={!visible || !isGitSelection || selectedCommitSha !== null}
+                    onOpenLocation={(location) => {
+                      if (!panelThreadRef) return;
+                      const diffRoot = gitRepository?.cwd ?? diffPathRepositoryRoot;
+                      const workspacePath = resolveDiffPathForWorkspace({
+                        filePath: location.filePath,
+                        workspaceRoot: activeCwd,
+                        repositoryRoot: diffRoot,
+                      });
+                      const targetPath =
+                        workspacePath ??
+                        (isAbsolutePath(location.filePath) || !diffRoot
+                          ? location.filePath
+                          : joinDiffFilePath(diffRoot, location.filePath));
+                      openFileLink(panelThreadRef, targetPath, location.line);
                     }}
                   />
                 </div>

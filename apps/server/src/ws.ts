@@ -311,6 +311,8 @@ import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalW
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
+import * as LspService from "./workspace/LspService.ts";
+import { LspError } from "@t3tools/contracts/lsp";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
@@ -3574,6 +3576,7 @@ const layerWsRpc = (
         const layoutCommandApprovalWrites =
           yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const lspService = yield* LspService.LspService;
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const serverSecrets = yield* ServerSecretStore.ServerSecretStore;
         const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
@@ -4825,6 +4828,39 @@ const layerWsRpc = (
                     cwd: input.cwd,
                     relativePath: input.relativePath,
                     ...projectFileFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            ),
+          [WS_METHODS.lspHover]: (input) =>
+            lspService.hover(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new LspError({
+                    operation: "hover",
+                    message: cause.message,
+                    cause,
+                  }),
+              ),
+            ),
+          [WS_METHODS.lspDefinition]: (input) =>
+            lspService.definition(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new LspError({
+                    operation: "definition",
+                    message: cause.message,
+                    cause,
+                  }),
+              ),
+            ),
+          [WS_METHODS.lspReferences]: (input) =>
+            lspService.references(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new LspError({
+                    operation: "references",
+                    message: cause.message,
                     cause,
                   }),
               ),

@@ -84,6 +84,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workspaceAddTaskFolderRepository]: AuthSourceControlWriteScope,
   // The server runs an approved layout command: approving one is running code there, as a terminal does.
   [WS_METHODS.workspaceApproveLayoutCommands]: AuthTerminalOperateScope,
+  // Language servers execute workspace-local toolchains on the host, matching terminal execution.
+  [WS_METHODS.lspHover]: AuthTerminalOperateScope,
+  [WS_METHODS.lspDefinition]: AuthTerminalOperateScope,
+  [WS_METHODS.lspReferences]: AuthTerminalOperateScope,
   [WS_METHODS.vcsCreateRef]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsSwitchRef]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsInit]: AuthSourceControlWriteScope,

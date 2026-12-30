@@ -203,6 +203,7 @@
     "./state/presentation": "./src/state/presentation.ts",
     "./state/device": "./src/state/device.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
+    "./state/lsp": "./src/state/lsp.ts",
     "./state/previewTunnel": "./src/state/previewTunnel.ts",
     "./state/peerLinks": "./src/state/peerLinks.ts",
     "./state/environmentHttpAuth": "./src/state/environmentHttpAuth.ts",
