@@ -278,3 +278,49 @@ it("does not tokenize or publish a source that arrives after cancellation", asyn
   expect(tokenization.calls).toEqual([]);
   expect(chunks).not.toHaveBeenCalled();
 });
+
+it("restores syntax highlighting after an unmatched closing fence in mid-file partial diffs", async () => {
+  const markdownFile: NativeReviewDiffFile = {
+    id: "readme",
+    path: "README.md",
+    language: "markdown",
+    additions: 5,
+    deletions: 0,
+  };
+  const lines = [
+    "}",
+    "```",
+    "",
+    "## Configuring type IDs",
+    "",
+    "```dart",
+    "final x = 42;",
+    "```",
+    "",
+    "## Ignoring fields",
+  ];
+  const rows: NativeReviewDiffRow[] = lines.map((content, index) => ({
+    kind: "line",
+    id: `md-${index}`,
+    fileId: markdownFile.id,
+    content,
+    change: "add",
+    oldLineNumber: null,
+    newLineNumber: 22 + index,
+  }));
+  const result = await highlightNativeReviewDiffVisibleRows({
+    rows,
+    files: [markdownFile],
+    scheme: "dark",
+    firstRowIndex: 0,
+    lastRowIndex: rows.length - 1,
+    overscanRows: 0,
+  });
+  expect(result.tokensByRowId["md-3"]).toEqual(
+    highlightCode("## Configuring type IDs", "markdown", "dark")[0],
+  );
+  expect(result.tokensByRowId["md-6"]).toEqual(highlightCode("final x = 42;", "dart", "dark")[0]);
+  expect(result.tokensByRowId["md-9"]).toEqual(
+    highlightCode("## Ignoring fields", "markdown", "dark")[0],
+  );
+});

@@ -25,6 +25,7 @@
     "./pull-request-diff-fold": "./src/pullRequestDiffFold.ts",
     "./turn-fold-replies": "./src/turnFoldReplies.ts",
     "./highlighting-extensions": "./src/highlightingExtensions.ts",
+    "./partial-hunk-highlight-prefix": "./src/partialHunkHighlightPrefix.ts",
     "./xml-document": "./src/xmlDocument.ts",
     "./zip/bounded-zip": "./src/zip/boundedZip.ts",
     "./zip/directory": "./src/zip/zipDirectory.ts",
