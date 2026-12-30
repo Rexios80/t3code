@@ -2292,10 +2292,14 @@ const make = Effect.gen(function* () {
           runs: pendingRuns,
         });
         const uniqueShas = new Set(pendingRuns.map((run) => run.headSha));
+        if (uniqueShas.size !== 1) {
+          return yield* new PullRequestForgeError({ detail: CI_APPROVE_CHANGED });
+        }
         const approved = yield* pullRequests
           .approveWorkflowRuns({
             ...ref,
-            ...(uniqueShas.size === 1 ? { expectedHeadSha: pendingRuns[0]!.headSha } : {}),
+            expectedHeadSha: pendingRuns[0]!.headSha,
+            expectedRunIds: pendingRuns.map((run) => run.id),
           })
           .pipe(Effect.mapError(forgeFailure));
         return { ...identityOf(target), approved };
