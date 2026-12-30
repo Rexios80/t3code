@@ -8933,6 +8933,56 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             context,
             `${context.nativeTurnId}:approval:${nativeRequestId}`,
           );
+          const rawInputRecord = unknownRecord(params.toolCall.rawInput);
+          const rawTitle = (params.toolCall.title ?? params.title)?.trim() ?? "";
+          const isMcpLikeRequest =
+            parsed.appName !== undefined ||
+            unknownRecord(params.toolCall._meta)?.is_mcp_tool_call === true ||
+            /^(?:MCP Tool\b|Run(?:ning)?\s+mcp_)/i.test(rawTitle) ||
+            (rawInputRecord !== undefined &&
+              (["ServerName", "ToolName", "server", "tool", "tool_id"] as const).some(
+                (key) => typeof rawInputRecord[key] === "string",
+              ));
+          const nativeRawCommand =
+            rawInputRecord === undefined
+              ? undefined
+              : (["CommandLine", "command_line", "commandLine", "command"] as const)
+                  .map((key) => rawInputRecord[key])
+                  .find(
+                    (value): value is string => typeof value === "string" && value.trim() !== "",
+                  );
+          const rawCwd =
+            rawInputRecord === undefined
+              ? undefined
+              : (["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"] as const)
+                  .map((key) => rawInputRecord[key])
+                  .find(
+                    (value): value is string => typeof value === "string" && value.trim() !== "",
+                  );
+          const normalizedWorkspaceRoot = context.input.runtimePolicy.cwd
+            ?.trim()
+            .replace(/[\\/]+$/u, "");
+          const normalizedRawCwd = rawCwd?.trim().replace(/[\\/]+$/u, "");
+          const rawCwdInsideWorkspace =
+            normalizedRawCwd === undefined ||
+            (normalizedWorkspaceRoot !== undefined &&
+              normalizedWorkspaceRoot.length > 0 &&
+              !/(?:^|[\\/])\.\.(?:$|[\\/])/u.test(normalizedRawCwd) &&
+              (normalizedRawCwd === normalizedWorkspaceRoot ||
+                normalizedRawCwd.startsWith(`${normalizedWorkspaceRoot}/`) ||
+                normalizedRawCwd.startsWith(`${normalizedWorkspaceRoot}\\`)));
+          const hasCompleteAction =
+            presentation === undefined
+              ? parsed.hasCompleteAction === true
+              : parsed.kind === "execute" &&
+                requestKind === "command" &&
+                presentation.requestKind === undefined &&
+                presentation.appName === undefined &&
+                !isMcpLikeRequest &&
+                rawCwdInsideWorkspace &&
+                prompt !== undefined &&
+                !prompt.endsWith("\n\n[Command truncated]") &&
+                nativeRawCommand === prompt;
           const runtimeRequest: OrchestrationV2RuntimeRequest = {
             id: requestId,
             nodeId,
@@ -8943,9 +8993,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             responseCapability: {
               type: "live",
               providerSessionId: input.providerSessionId,
-              ...(nativeAuto && parsed.hasCompleteAction && presentation === undefined
-                ? { allowAutoReview: true as const }
-                : {}),
+              ...(nativeAuto && hasCompleteAction ? { allowAutoReview: true as const } : {}),
             },
             createdAt: now,
             resolvedAt: null,
