@@ -546,6 +546,7 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import { LspError, LspHoverResult, LspLocationsResult, LspPositionInput } from "./lsp.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -554,6 +555,9 @@ export const WS_METHODS = {
   projectsSearchContents: "projects.searchContents",
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
+  lspHover: "lsp.hover",
+  lspDefinition: "lsp.definition",
+  lspReferences: "lsp.references",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
@@ -1918,6 +1922,24 @@ const WsProjectsWriteFileRpc = Rpc.make(WS_METHODS.projectsWriteFile, {
   error: Schema.Union([ProjectWriteFileError, EnvironmentAuthorizationError]),
 });
 
+const WsLspHoverRpc = Rpc.make(WS_METHODS.lspHover, {
+  payload: LspPositionInput,
+  success: LspHoverResult,
+  error: Schema.Union([LspError, EnvironmentAuthorizationError]),
+});
+
+const WsLspDefinitionRpc = Rpc.make(WS_METHODS.lspDefinition, {
+  payload: LspPositionInput,
+  success: LspLocationsResult,
+  error: Schema.Union([LspError, EnvironmentAuthorizationError]),
+});
+
+const WsLspReferencesRpc = Rpc.make(WS_METHODS.lspReferences, {
+  payload: LspPositionInput,
+  success: LspLocationsResult,
+  error: Schema.Union([LspError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
   payload: ProjectMutation,
   success: Project,
@@ -3036,6 +3058,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsCreateFromThreadRpc,
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
+  WsLspHoverRpc,
+  WsLspDefinitionRpc,
+  WsLspReferencesRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,

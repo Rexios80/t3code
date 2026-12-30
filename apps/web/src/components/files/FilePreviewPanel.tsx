@@ -139,6 +139,8 @@ import {
   restoreFileCommentAnnotations,
 } from "./fileCommentAnnotations";
 import { clearFileEditorNativeSelection, installFileEditorDismissal } from "./fileEditorDismissal";
+import { CodeIntelligenceOverlay } from "./CodeIntelligence";
+import { FileLinkOpenerContext } from "./fileLinkOpener";
 import {
   FILE_LINK_REVEAL_ATTRIBUTE,
   FILE_LINK_REVEAL_UNSAFE_CSS,
@@ -1150,6 +1152,7 @@ interface EditableFileSurfaceProps {
   projectId?: ProjectId | undefined;
   cwd: string;
   relativePath: string;
+  threadRef: ScopedThreadRef;
   composerDraftTarget: ScopedThreadRef | DraftId;
   contents: string;
   resolvedTheme: "light" | "dark";
@@ -1170,6 +1173,7 @@ function EditableFileSurface({
   projectId,
   cwd,
   relativePath,
+  threadRef,
   composerDraftTarget,
   contents,
   resolvedTheme,
@@ -1312,6 +1316,7 @@ function EditableFileSurface({
     });
   };
 
+  const openFileLink = useContext(FileLinkOpenerContext);
   const currentContents = () =>
     editorRef.current?.getText() ?? editedContents ?? externalFile.contents;
 
@@ -1605,6 +1610,14 @@ function EditableFileSurface({
           onQuote={quoteSelectedRange}
           onComment={commentSelectedRange}
         />
+        <CodeIntelligenceOverlay
+          container={scrollContainer}
+          environmentId={environmentId}
+          cwd={cwd}
+          filePath={relativePath}
+          getFileContents={() => (editedContents !== null ? currentContents() : undefined)}
+          onOpenLocation={(location) => openFileLink(threadRef, location.filePath, location.line)}
+        />
       </div>
     </EditProvider>
   );
@@ -1729,6 +1742,7 @@ function FilePreviewPanelContent({
   });
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
+  const openFileLink = useContext(FileLinkOpenerContext);
   const draft = typeof composerDraftTarget === "string";
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const quoteReadOnlySelection = (filePath: string, selection: ReadOnlySourceQuoteSelection) => {
@@ -2558,6 +2572,12 @@ function FilePreviewPanelContent({
                 onPostRender={fileLineReveal("codeView")}
                 wordWrap={wordWrap}
                 onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
+                codeIntelligence={{
+                  environmentId,
+                  cwd,
+                  onOpenLocation: (location) =>
+                    openFileLink(threadRef, location.filePath, location.line),
+                }}
               />
             ) : (
               <DiffWorkerPoolProvider>
@@ -2567,6 +2587,7 @@ function FilePreviewPanelContent({
                   projectId={projectId}
                   cwd={cwd}
                   relativePath={relativePath}
+                  threadRef={threadRef}
                   composerDraftTarget={composerDraftTarget}
                   contents={file.data.contents}
                   resolvedTheme={resolvedTheme}
