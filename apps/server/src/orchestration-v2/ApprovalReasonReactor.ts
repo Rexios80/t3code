@@ -76,17 +76,12 @@ const HARD_ASK_PATTERNS: ReadonlyArray<RegExp> = [
   /\b(?:dd\s+[^\n]*\bof=\/dev\/|mkfs(?:\.[a-z0-9]+)?\b|diskutil\s+erase)/i,
 ];
 
-// Strictly read-only MCP documentation/inspection tools eligible for 0 ms Tier-1 allow.
-const TIER1_READ_ONLY_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "docs",
-  "search",
-  "search_docs",
-  "search_documentation",
-  "read_docs",
-  "get_docs",
-  "get_documentation",
-  "whoami",
-  "workers_diagram",
+// Strictly read-only MCP server.tool pairs eligible for 0 ms Tier-1 allow.
+const TIER1_READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
+  "cloudflare.docs",
+  "cloudflare.search",
+  "cloudflare.whoami",
+  "cloudflare.workers_diagram",
 ]);
 
 const MCP_QUALIFIED_TOOL_NAME = /^(?<server>[a-z][a-z0-9_-]*)\.(?<tool>[a-z][a-z0-9_-]*)$/i;
@@ -101,7 +96,11 @@ const resolveTier1ReadOnlyMcpTool = (
   const match = MCP_QUALIFIED_TOOL_NAME.exec(toolName);
   const server = match?.groups?.server?.toLowerCase();
   const tool = match?.groups?.tool?.toLowerCase();
-  if (server === undefined || tool === undefined || !TIER1_READ_ONLY_MCP_TOOL_NAMES.has(tool)) {
+  if (
+    server === undefined ||
+    tool === undefined ||
+    !TIER1_READ_ONLY_MCP_TOOLS.has(`${server}.${tool}`)
+  ) {
     return undefined;
   }
   const rawPrompt = approval.prompt?.trim();

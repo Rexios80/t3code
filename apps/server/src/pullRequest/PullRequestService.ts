@@ -104,6 +104,7 @@ import type { SourceControlProviderContext } from "@t3tools/source-control-core/
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
   type ProviderApprovedWorkflowRun,
+  type ProviderPendingWorkflowRun,
   type ProviderArtifacts,
   type ProviderChangeRequest,
   type ProviderChangeRequestDetail,
@@ -384,8 +385,8 @@ export class PullRequestService extends Context.Service<
       readonly failedOnly?: boolean | undefined;
       readonly tailLines: number;
     }) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, PullRequestError>;
-    /** Approves pending workflow runs by runId or for a pull request's head SHA. */
-    readonly approveWorkflowRuns: (
+    /** Lists pending action_required workflow runs with metadata for human confirmation. */
+    readonly inspectWorkflowRunsForApproval: (
       input:
         | {
             readonly projectId: ProjectId;
@@ -395,6 +396,22 @@ export class PullRequestService extends Context.Service<
             readonly number?: undefined;
           }
         | (PullRequestRef & { readonly runId?: undefined }),
+    ) => Effect.Effect<ReadonlyArray<ProviderPendingWorkflowRun>, PullRequestError>;
+    /** Approves pending workflow runs by runId or for a pull request's head SHA. */
+    readonly approveWorkflowRuns: (
+      input:
+        | {
+            readonly projectId: ProjectId;
+            readonly host?: string | undefined;
+            readonly repository: string;
+            readonly runId: number;
+            readonly expectedHeadSha?: string | undefined;
+            readonly number?: undefined;
+          }
+        | (PullRequestRef & {
+            readonly expectedHeadSha?: string | undefined;
+            readonly runId?: undefined;
+          }),
     ) => Effect.Effect<ReadonlyArray<ProviderApprovedWorkflowRun>, PullRequestError>;
     /** Triggers a manual workflow run (e.g. GitHub Actions workflow_dispatch). */
     readonly dispatchWorkflow: (input: {
@@ -904,6 +921,14 @@ function withRateLimitBackoff(
     ...(api.listWorkflowRunJobs === undefined
       ? {}
       : { listWorkflowRunJobs: interactive("listWorkflowRunJobs", api.listWorkflowRunJobs) }),
+    ...(api.inspectWorkflowRunsForApproval === undefined
+      ? {}
+      : {
+          inspectWorkflowRunsForApproval: interactive(
+            "inspectWorkflowRunsForApproval",
+            api.inspectWorkflowRunsForApproval,
+          ),
+        }),
     ...(api.approveWorkflowRuns === undefined
       ? {}
       : { approveWorkflowRuns: interactive("approveWorkflowRuns", api.approveWorkflowRuns) }),
@@ -5836,6 +5861,44 @@ const make = Effect.gen(function* () {
     ];
   });
 
+  const inspectWorkflowRunsForApproval: PullRequestService["Service"]["inspectWorkflowRunsForApproval"] =
+    Effect.fn("PullRequestService.inspectWorkflowRunsForApproval")(function* (input) {
+      if (input.runId !== undefined) {
+        const project = yield* requireProject({
+          projectId: input.projectId,
+          host: input.host,
+          repository: input.repository,
+        });
+        const inspect = project.api.inspectWorkflowRunsForApproval;
+        if (inspect === undefined) {
+          return yield* new PullRequestOperationError({
+            operation: "inspectWorkflowRunsForApproval",
+            detail: "This host cannot approve CI workflow runs.",
+          });
+        }
+        return yield* inspect({
+          cwd: project.project.workspaceRoot,
+          repository: project.repository,
+          host: project.host,
+          runId: input.runId,
+        }).pipe(Effect.mapError(toPullRequestError("inspectWorkflowRunsForApproval")));
+      }
+      const project = yield* requireProject(input);
+      const inspect = project.api.inspectWorkflowRunsForApproval;
+      if (inspect === undefined) {
+        return yield* new PullRequestOperationError({
+          operation: "inspectWorkflowRunsForApproval",
+          detail: "This host cannot approve CI workflow runs.",
+        });
+      }
+      return yield* inspect({
+        cwd: project.project.workspaceRoot,
+        repository: project.repository,
+        host: project.host,
+        number: input.number,
+      }).pipe(Effect.mapError(toPullRequestError("inspectWorkflowRunsForApproval")));
+    });
+
   const approveWorkflowRuns: PullRequestService["Service"]["approveWorkflowRuns"] = Effect.fn(
     "PullRequestService.approveWorkflowRuns",
   )(function* (input) {
@@ -5857,6 +5920,7 @@ const make = Effect.gen(function* () {
         repository: project.repository,
         host: project.host,
         runId: input.runId,
+        ...(input.expectedHeadSha === undefined ? {} : { expectedHeadSha: input.expectedHeadSha }),
       }).pipe(Effect.mapError(toPullRequestError("approveWorkflowRuns")));
     }
     const project = yield* requireProject(input);
@@ -5884,6 +5948,7 @@ const make = Effect.gen(function* () {
       repository: project.repository,
       host: project.host,
       number: input.number,
+      ...(input.expectedHeadSha === undefined ? {} : { expectedHeadSha: input.expectedHeadSha }),
     }).pipe(
       Effect.mapError(toPullRequestError("approveWorkflowRuns")),
       Effect.ensuring(
@@ -6346,6 +6411,7 @@ const make = Effect.gen(function* () {
     rerunChecks,
     listWorkflowRuns,
     workflowRunLogs,
+    inspectWorkflowRunsForApproval,
     approveWorkflowRuns,
     dispatchWorkflow,
     listReleases,

@@ -157,6 +157,7 @@ export function pullRequestServiceTestLayer(
     rerunChecks: unused("PullRequestService.rerunChecks"),
     listWorkflowRuns: unused("PullRequestService.listWorkflowRuns"),
     workflowRunLogs: unused("PullRequestService.workflowRunLogs"),
+    inspectWorkflowRunsForApproval: unused("PullRequestService.inspectWorkflowRunsForApproval"),
     approveWorkflowRuns: unused("PullRequestService.approveWorkflowRuns"),
     dispatchWorkflow: unused("PullRequestService.dispatchWorkflow"),
     listReleases: unused("PullRequestService.listReleases"),
