@@ -4618,7 +4618,6 @@ const make = Effect.gen(function* () {
             projectId: entry.projectId,
             ...(entry.host === undefined ? {} : { host: entry.host }),
             repository: entry.repository,
-            number: entry.number,
           }).pipe(
             Effect.flatMap((project) =>
               reconcileRebasedSignOff(project, info.viewer, entry.number, info.headSha, record),
