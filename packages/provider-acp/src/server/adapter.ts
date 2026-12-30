@@ -9978,6 +9978,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   const mode = (yield* targetRuntime.getModeState)?.currentModeId;
                   const policy = approvalContext.input.runtimePolicy;
                   const nativeAuto =
+                    driver === "antigravity" &&
                     // Client-mediated terminals turn even a one-off execute approval into a turn grant.
                     clientTerminals === undefined &&
                     policy.runtimeMode === "auto" &&

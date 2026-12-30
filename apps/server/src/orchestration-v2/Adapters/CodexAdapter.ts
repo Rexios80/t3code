@@ -6242,7 +6242,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly nativeRequestId: string;
           readonly requestKind: ProviderRequestKind;
           readonly prompt?: string | null;
-          readonly allowAutoReview?: boolean;
           readonly reason?: string | null | undefined;
           readonly appName?: string;
           readonly pushHooks?: ProviderApprovalPushHooks | undefined;
@@ -6304,7 +6303,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             responseCapability: {
               type: "live",
               providerSessionId,
-              ...(input.allowAutoReview ? { allowAutoReview: true as const } : {}),
             },
             createdAt,
             resolvedAt: null,
@@ -7630,14 +7628,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               nativeRequestId,
               requestKind: "command",
               prompt: codexCommandApprovalPrompt(payload) ?? null,
-              allowAutoReview:
-                context.input.runtimePolicy.runtimeMode === "auto" &&
-                context.input.runtimePolicy.approvalPolicy === undefined &&
-                context.input.runtimePolicy.sandboxPolicy === undefined &&
-                (payload.kind ?? "command") === "command" &&
-                Boolean(payload.command?.trim()) &&
-                payload.networkApprovalContext == null &&
-                (payload.proposedNetworkPolicyAmendments ?? []).length === 0,
               reason: payload.reason,
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();

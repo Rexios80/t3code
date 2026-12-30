@@ -202,6 +202,7 @@ const makeHarness = Effect.fn("makeApprovalReasonHarness")(function* (
   const layerProviderInstances = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
     getInstance: () =>
       Effect.succeed({
+        driverKind: "antigravity",
         snapshot: {
           getSnapshot: Effect.succeed({
             supportedRuntimeModes: options.supportedRuntimeModes ?? [
