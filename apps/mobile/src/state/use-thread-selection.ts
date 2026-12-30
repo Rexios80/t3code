@@ -4,7 +4,10 @@ import { useState } from "react";
 import { useMessages } from "gt-react-native";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  isRuntimeRequestPendingAutoReview,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import type {
   EnvironmentThreadOutline,
   ThreadStructure,
@@ -67,7 +70,9 @@ function threadDetailToShell(projection: ThreadStructure | null) {
   const latestRun = deriveLatestThreadRun(projection);
   const runtime = deriveThreadStructureRuntime(projection);
   const pendingRequest =
-    projection.runtimeRequests.find((request) => request.status === "pending") ?? null;
+    projection.runtimeRequests.find(
+      (request) => request.status === "pending" && !isRuntimeRequestPendingAutoReview(request),
+    ) ?? null;
   const latestRunRecord = projection.runs.at(-1);
   return {
     id: thread.id,

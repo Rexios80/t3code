@@ -26,6 +26,7 @@ import {
   idleCompactionOf,
   isProviderNativeSubagentThread,
   isQueuedProviderThreadPlaceholder,
+  isRuntimeRequestPendingAutoReview,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   OrchestrationV2DelegatedCompletionTaskDeliveryState as OrchestrationV2DelegatedCompletionTaskDeliveryStateSchema,
   OrchestrationV2Subagent as OrchestrationV2SubagentSchema,
@@ -2060,7 +2061,7 @@ export const encodeProviderThreadPayload = Schema.encodeEffect(
 const encodeProviderTurnPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2ProviderTurnJsonSchema),
 );
-const encodeRuntimeRequestPayload = Schema.encodeEffect(
+export const encodeRuntimeRequestPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RuntimeRequestJsonSchema),
 );
 const encodeMessagePayload = Schema.encodeEffect(
@@ -2626,7 +2627,9 @@ export function threadShellFromProjection(
   const runlessWorkStatus = runlessWorkActivityStatus(runlessWork?.status ?? null);
   let pendingRuntimeRequest = pendingRuntimeRequestSummary(
     projection.runtimeRequests
-      .filter((request) => request.status === "pending")
+      .filter(
+        (request) => request.status === "pending" && !isRuntimeRequestPendingAutoReview(request),
+      )
       .toSorted(
         (left, right) =>
           Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
@@ -13576,6 +13579,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 FROM orchestration_v2_projection_runtime_requests request
                 WHERE request.thread_id = t.thread_id
                   AND request.status = 'pending'
+                  AND json_extract(request.payload_json, '$.responseCapability.allowAutoReview') IS NOT 1
                 ORDER BY (request.kind = 'user_input') ASC,
                   request.created_at DESC, request.runtime_request_id DESC
                 LIMIT 1

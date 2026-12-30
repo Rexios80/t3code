@@ -1,10 +1,11 @@
 import type { EnvironmentId, ThreadId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2RuntimeRequest,
-  OrchestrationV2UserInputQuestion,
+import {
+  isRuntimeRequestPendingAutoReview,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import type {
   ProviderApprovalFullAccessOverride,
@@ -552,7 +553,7 @@ export function derivePendingThreadRequests(
   const userInputs: ThreadPendingUserInput[] = [];
 
   for (const request of projection.runtimeRequests) {
-    if (request.status !== "pending") continue;
+    if (request.status !== "pending" || isRuntimeRequestPendingAutoReview(request)) continue;
     const responseCapability = request.responseCapability.type;
     if (request.kind === "user_input") {
       const item = projection.turnItems.findLast(

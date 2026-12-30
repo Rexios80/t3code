@@ -1,14 +1,20 @@
-import type { GuestMessageId, GuestShareId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  GuestMessageId,
+  GuestShareId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   type MilestoneActor,
   type MilestoneEvent,
   type MilestoneInputKind,
   MilestoneId,
 } from "@t3tools/contracts/milestones";
-import type {
-  OrchestrationV2AppThread,
-  OrchestrationV2DomainEvent,
-  OrchestrationV2RuntimeRequest,
+import {
+  isRuntimeRequestPendingAutoReview,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -56,6 +62,8 @@ const make = Effect.gen(function* () {
     DateTime.isGreaterThanOrEqualTo(typeof at === "string" ? DateTime.makeUnsafe(at) : at, since);
   /** Each thread's waiting guest messages, so a resolution is told once and a closed link is seen. */
   const guestPending = new Map<ThreadId, Map<GuestMessageId, GuestShareId>>();
+  /** Requests hidden during auto-review whose resolution should also stay quiet if never escalated. */
+  const hiddenAutoReviewIds = new Set<RuntimeRequestId>();
 
   const envelope = (
     id: string,
@@ -161,6 +169,11 @@ const make = Effect.gen(function* () {
           const kind = inputKind(request.kind);
           if (kind === null) return;
           if (request.status === "pending") {
+            if (isRuntimeRequestPendingAutoReview(request)) {
+              hiddenAutoReviewIds.add(request.id);
+              return;
+            }
+            hiddenAutoReviewIds.delete(request.id);
             if (!isNew(request.createdAt)) return;
             const thread = yield* projections.getThread(event.threadId);
             out.push({
@@ -172,6 +185,9 @@ const make = Effect.gen(function* () {
               kind,
             });
           } else {
+            if (hiddenAutoReviewIds.delete(request.id)) {
+              return;
+            }
             const at = request.resolvedAt ?? event.occurredAt;
             if (!isNew(at)) return;
             const thread = yield* projections.getThread(event.threadId);
