@@ -250,6 +250,47 @@ export interface ProviderUploadedAsset {
   readonly markdown: string;
 }
 
+export interface ProviderWorkflowRun {
+  readonly id: number;
+  readonly name: string;
+  readonly status: string | null;
+  readonly conclusion: string | null;
+  readonly headBranch: string | null;
+  readonly headSha: string | null;
+  readonly event: string | null;
+  readonly createdAt: string | null;
+  readonly url: string | null;
+}
+
+export interface ProviderWorkflowRunJob {
+  readonly id: number;
+  readonly name: string;
+  readonly status: string | null;
+  readonly conclusion: string | null;
+  readonly url: string | null;
+}
+
+export interface ProviderApprovedWorkflowRun {
+  readonly id: number;
+  readonly name: string | null;
+  readonly url: string | null;
+}
+
+export interface ProviderWorkflowDispatchResult {
+  readonly runId: number | null;
+  readonly runUrl: string | null;
+}
+
+export interface ProviderRelease {
+  readonly tag: string;
+  readonly name: string | null;
+  readonly draft: boolean;
+  readonly prerelease: boolean;
+  readonly publishedAt: string | null;
+  readonly url: string | null;
+  readonly assets: ReadonlyArray<string>;
+}
+
 /** The job id of a GitHub Actions check run, from its run link or its job link. */
 export function gitHubActionsJobId(url: string | null): string | null {
   if (url === null) return null;
@@ -263,12 +304,21 @@ export function gitHubActionsJobId(url: string | null): string | null {
 /** Keeps one minified or progress-bar line from filling the agent's context. */
 const LOG_TAIL_MAX_CHARS = 32_000;
 
+// Strips CSI, OSC, and common two-byte ESC/C1 terminal control sequences from CI logs.
+const ANSI_ESCAPE =
+  /[\u001b\u009b](?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[()#][0-9A-Za-z]|[@-Z\\-_]|\[[0-9;?]*$|$)/gu;
+
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_ESCAPE, "");
+}
+
 /** The last `lines` lines of a log, where a failure usually is. */
 export function tailLogLines(
   text: string,
   lines: number,
 ): { readonly log: string; readonly truncated: boolean } {
-  const body = text.endsWith("\n") ? text.slice(0, -1) : text;
+  const cleaned = stripAnsi(text);
+  const body = cleaned.endsWith("\n") ? cleaned.slice(0, -1) : cleaned;
   // Earlier lines cannot survive the character cap. Retain the preceding code unit
   // so clipping still knows whether the first visible character splits a surrogate pair.
   const window = lines > 0 && Number.isInteger(lines) ? body.slice(-LOG_TAIL_MAX_CHARS - 1) : body;
@@ -698,6 +748,33 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & { readonly checks: ReadonlyArray<ProviderCheckReference> },
   ) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, PullRequestProviderError>;
 
+  /** Lists recent workflow runs for the repository. */
+  readonly listWorkflowRuns?: (
+    input: ProviderRepositoryRef & {
+      readonly workflow?: string | undefined;
+      readonly branch?: string | undefined;
+      readonly event?: string | undefined;
+      readonly status?: string | undefined;
+      readonly limit?: number | undefined;
+    },
+  ) => Effect.Effect<ReadonlyArray<ProviderWorkflowRun>, PullRequestProviderError>;
+
+  /** Lists jobs belonging to a specific workflow run. */
+  readonly listWorkflowRunJobs?: (
+    input: ProviderRepositoryRef & {
+      readonly runId: number;
+    },
+  ) => Effect.Effect<ReadonlyArray<ProviderWorkflowRunJob>, PullRequestProviderError>;
+
+  /** Approves a pending workflow run by ID or all pending runs on a pull request's head SHA. */
+  readonly approveWorkflowRuns?: (
+    input: ProviderRepositoryRef &
+      (
+        | { readonly runId: number; readonly number?: undefined }
+        | { readonly number: number; readonly runId?: undefined }
+      ),
+  ) => Effect.Effect<ReadonlyArray<ProviderApprovedWorkflowRun>, PullRequestProviderError>;
+
   /** Triggers a manual workflow run (e.g. GitHub Actions workflow_dispatch). */
   readonly dispatchWorkflow?: (
     input: ProviderRepositoryRef & {
@@ -705,7 +782,14 @@ export interface PullRequestProviderApi {
       readonly ref: string;
       readonly inputs?: Readonly<Record<string, string>> | undefined;
     },
-  ) => Effect.Effect<void, PullRequestProviderError>;
+  ) => Effect.Effect<ProviderWorkflowDispatchResult, PullRequestProviderError>;
+
+  /** Lists recent releases for the repository. */
+  readonly listReleases?: (
+    input: ProviderRepositoryRef & {
+      readonly limit?: number | undefined;
+    },
+  ) => Effect.Effect<ReadonlyArray<ProviderRelease>, PullRequestProviderError>;
 
   /** Requires edit capability and at least one field. */
   readonly updateChangeRequest?: (

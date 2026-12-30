@@ -221,13 +221,16 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "review-pr",
     "pull-request",
   ),
+  ci_runs: tool(["List", "Listing", "Listed", "CI runs"], "ci-logs", "pull-request"),
   ci_logs: tool(["Read", "Reading", "Read", "CI logs"], "ci-logs", "pull-request"),
   ci_rerun: tool(["Re-run", "Re-running", "Re-ran", "CI"], "ci-rerun", "pull-request"),
+  ci_approve: tool(["Approve", "Approving", "Approved", "CI runs"], "ci-rerun", "pull-request"),
   ci_dispatch: tool(
     ["Dispatch", "Dispatching", "Dispatched", "a CI workflow"],
     "ci-rerun",
     "pull-request",
   ),
+  release_list: tool(["List", "Listing", "Listed", "releases"], "list-repo-prs", "pull-request"),
   pull_request_merge: tool(
     ["Merge", "Merging", "Merged", "a pull request"],
     "merge-pr",

@@ -938,6 +938,50 @@ const make = Effect.gen(function* () {
     return { thread, project, target, ref };
   });
 
+  const resolveRepositoryTarget = Effect.fn("PullRequestsToolkit.resolveRepositoryTarget")(
+    function* (input: {
+      readonly repository?: string | undefined;
+      readonly host?: string | undefined;
+    }) {
+      const thread = yield* requireThread(PullRequestForgeError, undefined, false);
+      const project = yield* projectOf(thread, PullRequestForgeError);
+      if (project === undefined) {
+        return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
+      }
+      const branchRepository =
+        project.repositoryIdentity == null
+          ? undefined
+          : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
+      const projectHost =
+        project.repositoryIdentity == null
+          ? null
+          : sourceControlDefinitions
+              .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
+              ?.toLowerCase();
+      let repository = input.repository ?? branchRepository;
+      let host = input.host?.toLowerCase() ?? projectHost ?? undefined;
+      if (repository === undefined) {
+        const tracked = yield* pullRequests
+          .projectRepositories(project.id)
+          .pipe(Effect.orElseSucceed(() => []));
+        if (tracked.length === 1) {
+          repository = tracked[0]!.repository;
+          host ??= tracked[0]!.host.toLowerCase();
+        }
+      }
+      if (repository === undefined) {
+        return yield* new PullRequestTargetIncompleteError({});
+      }
+      if (host === undefined) {
+        host = yield* resolveProjectHost(project, repository);
+      }
+      if (host === undefined) {
+        return yield* new PullRequestHostRequiredError({});
+      }
+      return { project, host, repository };
+    },
+  );
+
   const identityOf = (target: ResolvedTarget) => ({
     host: target.host,
     repository: target.repository,
@@ -1984,14 +2028,56 @@ const make = Effect.gen(function* () {
         return { host, repository, assets };
       }),
     ),
+    ci_runs: McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const { project, host, repository } = yield* resolveRepositoryTarget(input);
+        const runs = yield* pullRequests
+          .listWorkflowRuns({
+            projectId: project.id,
+            host,
+            repository,
+            ...(input.workflow === undefined ? {} : { workflow: input.workflow }),
+            ...(input.branch === undefined ? {} : { branch: input.branch }),
+            ...(input.event === undefined ? {} : { event: input.event }),
+            ...(input.status === undefined ? {} : { status: input.status }),
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+          })
+          .pipe(Effect.mapError(forgeFailure));
+        return { host, repository: repository.toLowerCase(), runs };
+      }),
+    ),
     ci_logs: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
+        if (input.runId !== undefined) {
+          const { project, host, repository } = yield* resolveRepositoryTarget(input);
+          const normalizedRepository = repository.toLowerCase();
+          const jobFilter = input.job ?? input.check;
+          const checks = yield* pullRequests
+            .workflowRunLogs({
+              projectId: project.id,
+              host,
+              repository,
+              runId: input.runId,
+              tailLines: input.tailLines ?? 200,
+              ...(jobFilter === undefined ? {} : { job: jobFilter }),
+              ...(input.failedOnly === undefined ? {} : { failedOnly: input.failedOnly }),
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          return {
+            host,
+            repository: normalizedRepository,
+            runId: input.runId,
+            url: `https://${host}/${normalizedRepository}/actions/runs/${input.runId}`,
+            checks,
+          };
+        }
         const { target, ref } = yield* locate(input);
+        const checkName = input.check ?? input.job;
         const checks = yield* pullRequests
           .checkLogs({
             ...ref,
             tailLines: input.tailLines ?? 200,
-            ...(input.check === undefined ? {} : { check: input.check }),
+            ...(checkName === undefined ? {} : { check: checkName }),
           })
           .pipe(Effect.mapError(forgeFailure));
         return { ...identityOf(target), checks };
@@ -2024,55 +2110,47 @@ const make = Effect.gen(function* () {
         return { ...identityOf(target), checks };
       }),
     ),
+    ci_approve: McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        if (input.runId !== undefined) {
+          const { project, host, repository } = yield* resolveRepositoryTarget(input);
+          const normalizedRepository = repository.toLowerCase();
+          const approved = yield* pullRequests
+            .approveWorkflowRuns({
+              projectId: project.id,
+              host,
+              repository,
+              runId: input.runId,
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          return {
+            host,
+            repository: normalizedRepository,
+            url: `https://${host}/${normalizedRepository}/actions/runs/${input.runId}`,
+            approved,
+          };
+        }
+        const { target, ref } = yield* locate(input);
+        const approved = yield* pullRequests
+          .approveWorkflowRuns(ref)
+          .pipe(Effect.mapError(forgeFailure));
+        return { ...identityOf(target), approved };
+      }),
+    ),
     ci_dispatch: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined, false);
-        const project = yield* projectOf(thread, PullRequestForgeError);
-        if (project === undefined) {
-          return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
-        }
-        const branchRepository =
-          project.repositoryIdentity == null
-            ? undefined
-            : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ??
-              undefined);
-        const projectHost =
-          project.repositoryIdentity == null
-            ? null
-            : sourceControlDefinitions
-                .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
-                ?.toLowerCase();
-        let targetRepository = input.repository ?? branchRepository;
-        let host = input.host?.toLowerCase() ?? projectHost ?? undefined;
-        if (targetRepository === undefined) {
-          const tracked = yield* pullRequests
-            .projectRepositories(project.id)
-            .pipe(Effect.orElseSucceed(() => []));
-          if (tracked.length === 1) {
-            targetRepository = tracked[0]!.repository;
-            host ??= tracked[0]!.host.toLowerCase();
-          }
-        }
-        if (targetRepository === undefined) {
-          return yield* new PullRequestTargetIncompleteError({});
-        }
-        if (host === undefined) {
-          host = yield* resolveProjectHost(project, targetRepository);
-        }
-        if (host === undefined) {
-          return yield* new PullRequestHostRequiredError({});
-        }
+        const { project, host, repository } = yield* resolveRepositoryTarget(input);
         const stringInputs =
           input.inputs === undefined
             ? undefined
             : Object.fromEntries(
                 Object.entries(input.inputs).map(([key, value]) => [key, String(value)]),
               );
-        yield* pullRequests
+        const dispatched = yield* pullRequests
           .dispatchWorkflow({
             projectId: project.id,
             host,
-            repository: targetRepository,
+            repository,
             workflow: input.workflow,
             ref: input.ref,
             ...(stringInputs === undefined ? {} : { inputs: stringInputs }),
@@ -2080,11 +2158,27 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(forgeFailure));
         return {
           host,
-          repository: targetRepository.toLowerCase(),
+          repository: repository.toLowerCase(),
           workflow: input.workflow,
           ref: input.ref,
           dispatched: true as const,
+          runId: dispatched.runId,
+          runUrl: dispatched.runUrl,
         };
+      }),
+    ),
+    release_list: McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const { project, host, repository } = yield* resolveRepositoryTarget(input);
+        const releases = yield* pullRequests
+          .listReleases({
+            projectId: project.id,
+            host,
+            repository,
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+          })
+          .pipe(Effect.mapError(forgeFailure));
+        return { host, repository: repository.toLowerCase(), releases };
       }),
     ),
   } satisfies McpToolAccess.Handlers<typeof PullRequestsToolkit.tools>;

@@ -1142,6 +1142,59 @@ it.effect(
     }),
 );
 
+it.effect("reads workflow run logs by runId with job filtering and failedOnly behavior", () =>
+  Effect.gen(function* () {
+    const asked: Array<ReadonlyArray<string>> = [];
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listWorkflowRunJobs: () =>
+            Effect.succeed([
+              {
+                id: 101,
+                name: "Lint",
+                status: "completed",
+                conclusion: "success",
+                url: "https://github.com/acme/web/actions/runs/50/job/101",
+              },
+              {
+                id: 102,
+                name: "Build macOS",
+                status: "completed",
+                conclusion: "failure",
+                url: "https://github.com/acme/web/actions/runs/50/job/102",
+              },
+            ]),
+          getCheckLogs: (input) =>
+            Effect.sync(() => {
+              asked.push(input.checks.map((check) => check.name));
+              return input.checks.map((check) => ({
+                ...check,
+                log: "ok",
+                truncated: false,
+                detail: null,
+              }));
+            }),
+        }),
+      ],
+    });
+    const base = { projectId: "p1" as ProjectId, repository: "acme/web", runId: 50, tailLines: 50 };
+    yield* service.workflowRunLogs(base);
+    yield* service.workflowRunLogs({ ...base, failedOnly: false });
+    yield* service.workflowRunLogs({ ...base, job: "macos" });
+    yield* service.workflowRunLogs({ ...base, job: "101" });
+    const missing = yield* Effect.flip(service.workflowRunLogs({ ...base, job: "windows" }));
+    assert.deepStrictEqual(asked, [
+      ["Build macOS"],
+      ["Lint", "Build macOS"],
+      ["Build macOS"],
+      ["Lint"],
+    ]);
+    assert.include(missing.message, "Lint, Build macOS");
+  }),
+);
+
 it.effect("re-reads checks after a rerun instead of serving the failed ones", () =>
   Effect.gen(function* () {
     let rerun = false;

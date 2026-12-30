@@ -175,6 +175,7 @@ import {
   gitHubActionsJobId,
   tailLogLines,
   type ProviderAcrossListCursor,
+  type ProviderApprovedWorkflowRun,
   type ProviderChangeRequestActivity,
   type ProviderRemarkCursor,
   type ProviderChangeRequestSummary,
@@ -184,7 +185,11 @@ import {
   type ProviderCheckReference,
   type ProviderCheckRerun,
   type ProviderListCursor,
+  type ProviderRelease,
   type ProviderUploadedAsset,
+  type ProviderWorkflowDispatchResult,
+  type ProviderWorkflowRun,
+  type ProviderWorkflowRunJob,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 export class GitHubPullRequestReadError extends Schema.TaggedError<GitHubPullRequestReadError>()(
@@ -1008,13 +1013,46 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly checks: ReadonlyArray<ProviderCheckReference>;
     }) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, GitHubPullRequestApiError>;
+    readonly listWorkflowRuns: (input: {
+      readonly cwd: string;
+      readonly host: string;
+      readonly repository: string;
+      readonly workflow?: string | undefined;
+      readonly branch?: string | undefined;
+      readonly event?: string | undefined;
+      readonly status?: string | undefined;
+      readonly limit?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<ProviderWorkflowRun>, GitHubPullRequestApiError>;
+    readonly listWorkflowRunJobs: (input: {
+      readonly cwd: string;
+      readonly host: string;
+      readonly repository: string;
+      readonly runId: number;
+    }) => Effect.Effect<ReadonlyArray<ProviderWorkflowRunJob>, GitHubPullRequestApiError>;
+    readonly approveWorkflowRuns: (
+      input: {
+        readonly cwd: string;
+        readonly host: string;
+        readonly repository: string;
+      } & (
+        | { readonly runId: number; readonly number?: undefined }
+        | { readonly number: number; readonly runId?: undefined }
+      ),
+    ) => Effect.Effect<ReadonlyArray<ProviderApprovedWorkflowRun>, GitHubPullRequestApiError>;
     readonly dispatchWorkflow: (input: {
+      readonly cwd?: string | undefined;
       readonly host: string;
       readonly repository: string;
       readonly workflow: string;
       readonly ref: string;
       readonly inputs?: Readonly<Record<string, string>> | undefined;
-    }) => Effect.Effect<void, GitHubPullRequestApiError>;
+    }) => Effect.Effect<ProviderWorkflowDispatchResult, GitHubPullRequestApiError>;
+    readonly listReleases: (input: {
+      readonly cwd: string;
+      readonly host: string;
+      readonly repository: string;
+      readonly limit?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<ProviderRelease>, GitHubPullRequestApiError>;
     readonly runPullRequestAction: (input: {
       readonly cwd: string;
       readonly repository: string;
@@ -1121,8 +1159,66 @@ const decodeRunJobs = Schema.decodeEffect(
     Schema.Struct({
       total_count: Schema.Number,
       jobs: Schema.Array(
-        Schema.Struct({ id: Schema.Number, conclusion: Schema.NullOr(Schema.String) }),
+        Schema.Struct({
+          id: Schema.Number,
+          name: Schema.optional(Schema.NullOr(Schema.String)),
+          status: Schema.optional(Schema.NullOr(Schema.String)),
+          conclusion: Schema.NullOr(Schema.String),
+          html_url: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
       ),
+    }),
+  ),
+);
+const decodeRunJobsResult = decodeJsonResult(
+  Schema.Struct({
+    total_count: Schema.Number,
+    jobs: Schema.Array(
+      Schema.Struct({
+        id: Schema.Number,
+        name: Schema.optional(Schema.NullOr(Schema.String)),
+        status: Schema.optional(Schema.NullOr(Schema.String)),
+        conclusion: Schema.NullOr(Schema.String),
+        html_url: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  }),
+);
+const decodeWorkflowRunListResult = decodeJsonResult(
+  Schema.Struct({
+    workflow_runs: Schema.Array(
+      Schema.Struct({
+        id: Schema.Number,
+        name: Schema.optional(Schema.NullOr(Schema.String)),
+        status: Schema.optional(Schema.NullOr(Schema.String)),
+        conclusion: Schema.optional(Schema.NullOr(Schema.String)),
+        head_branch: Schema.optional(Schema.NullOr(Schema.String)),
+        head_sha: Schema.optional(Schema.NullOr(Schema.String)),
+        event: Schema.optional(Schema.NullOr(Schema.String)),
+        created_at: Schema.optional(Schema.NullOr(Schema.String)),
+        html_url: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  }),
+);
+const decodeDispatchRunDetails = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      workflow_run_id: Schema.optional(Schema.Number),
+      html_url: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+);
+const decodeReleasesResult = decodeJsonResult(
+  Schema.Array(
+    Schema.Struct({
+      tag_name: Schema.String,
+      name: Schema.optional(Schema.NullOr(Schema.String)),
+      draft: Schema.optional(Schema.Boolean),
+      prerelease: Schema.optional(Schema.Boolean),
+      published_at: Schema.optional(Schema.NullOr(Schema.String)),
+      html_url: Schema.optional(Schema.NullOr(Schema.String)),
+      assets: Schema.optional(Schema.Array(Schema.Struct({ name: Schema.String }))),
     }),
   ),
 );
@@ -2531,6 +2627,72 @@ export const make = Effect.gen(function* () {
       return candidates;
     });
 
+  const approvePullRequestWorkflowRuns = Effect.fn(
+    "GitHubPullRequestApi.approvePullRequestWorkflowRuns",
+  )(function* (input: {
+    readonly cwd: string;
+    readonly host: string;
+    readonly repository: string;
+    readonly number: number;
+  }) {
+    const { owner, name } = parseRepositorySelector(input.repository);
+    const detail = yield* getPullRequestDetail(input);
+    if (detail.headSha == null || detail.headRepositoryOwner == null) {
+      return yield* new GitHubWorkflowApprovalHeadUnavailableError({
+        cwd: input.cwd,
+        number: input.number,
+      });
+    }
+    const expectedHeadSha = detail.headSha;
+    const expectedHeadBranch = detail.headBranch;
+    const expectedHeadRepositoryOwner = detail.headRepositoryOwner;
+    const runs = yield* listWorkflowRunsRequiringApproval({
+      ...input,
+      headSha: expectedHeadSha,
+      headBranch: expectedHeadBranch,
+      headRepositoryOwner: expectedHeadRepositoryOwner,
+      isCrossRepository: detail.isCrossRepository === true,
+    });
+    const approved: Array<ProviderApprovedWorkflowRun> = [];
+    for (const run of runs) {
+      const current = yield* getPullRequestDetail(input);
+      if (current.headSha == null || current.headRepositoryOwner == null) {
+        return yield* new GitHubWorkflowApprovalHeadUnavailableError({
+          cwd: input.cwd,
+          number: input.number,
+        });
+      }
+      if (
+        current.isCrossRepository !== detail.isCrossRepository ||
+        current.headSha !== expectedHeadSha ||
+        current.headBranch !== expectedHeadBranch ||
+        current.headRepositoryOwner.toLowerCase() !== expectedHeadRepositoryOwner.toLowerCase()
+      ) {
+        return yield* new GitHubWorkflowApprovalHeadChangedError({
+          cwd: input.cwd,
+          number: input.number,
+        });
+      }
+      const currentRuns = yield* listWorkflowRunsRequiringApproval({
+        ...input,
+        headSha: current.headSha,
+        headBranch: current.headBranch,
+        headRepositoryOwner: current.headRepositoryOwner,
+        isCrossRepository: detail.isCrossRepository === true,
+      });
+      if (!currentRuns.some((candidate) => candidate.id === run.id)) continue;
+      yield* api.rest({
+        host: input.host,
+        operation: "approveWorkflowRun",
+        method: "POST",
+        path: `repos/${owner}/${name}/actions/runs/${run.id}/approve`,
+        discardSuccessBody: true,
+      });
+      approved.push({ id: run.id, name: run.name, url: run.url });
+    }
+    return approved;
+  });
+
   const simpleActionMutations = {
     ready: (pullRequestId: string, legacy: boolean) =>
       (legacy
@@ -3936,83 +4098,7 @@ export const make = Effect.gen(function* () {
         );
       }
       if (input.action === "approve-workflows") {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        return getPullRequestDetail(input).pipe(
-          Effect.flatMap((detail) => {
-            if (detail.headSha == null || detail.headRepositoryOwner == null) {
-              return Effect.fail(
-                new GitHubWorkflowApprovalHeadUnavailableError({
-                  cwd: input.cwd,
-                  number: input.number,
-                }),
-              );
-            }
-            const expectedHeadSha = detail.headSha;
-            const expectedHeadBranch = detail.headBranch;
-            const expectedHeadRepositoryOwner = detail.headRepositoryOwner;
-            return listWorkflowRunsRequiringApproval({
-              ...input,
-              headSha: expectedHeadSha,
-              headBranch: expectedHeadBranch,
-              headRepositoryOwner: expectedHeadRepositoryOwner,
-              isCrossRepository: detail.isCrossRepository === true,
-            }).pipe(
-              Effect.flatMap((runs) =>
-                Effect.forEach(
-                  runs,
-                  (run) =>
-                    getPullRequestDetail(input).pipe(
-                      Effect.flatMap((current) => {
-                        if (current.headSha == null || current.headRepositoryOwner == null) {
-                          return Effect.fail(
-                            new GitHubWorkflowApprovalHeadUnavailableError({
-                              cwd: input.cwd,
-                              number: input.number,
-                            }),
-                          );
-                        }
-                        if (
-                          current.isCrossRepository !== detail.isCrossRepository ||
-                          current.headSha !== expectedHeadSha ||
-                          current.headBranch !== expectedHeadBranch ||
-                          current.headRepositoryOwner.toLowerCase() !==
-                            expectedHeadRepositoryOwner.toLowerCase()
-                        ) {
-                          return Effect.fail(
-                            new GitHubWorkflowApprovalHeadChangedError({
-                              cwd: input.cwd,
-                              number: input.number,
-                            }),
-                          );
-                        }
-                        return listWorkflowRunsRequiringApproval({
-                          ...input,
-                          headSha: current.headSha,
-                          headBranch: current.headBranch,
-                          headRepositoryOwner: current.headRepositoryOwner,
-                          isCrossRepository: detail.isCrossRepository === true,
-                        });
-                      }),
-                      Effect.flatMap((currentRuns) =>
-                        currentRuns.some((current) => current.id === run.id)
-                          ? api
-                              .rest({
-                                host: input.host,
-                                operation: "approveWorkflowRun",
-                                method: "POST",
-                                path: `repos/${owner}/${name}/actions/runs/${run.id}/approve`,
-                                discardSuccessBody: true,
-                              })
-                              .pipe(Effect.asVoid)
-                          : Effect.void,
-                      ),
-                    ),
-                  { concurrency: 1, discard: true },
-                ),
-              ),
-            );
-          }),
-        );
+        return approvePullRequestWorkflowRuns(input).pipe(Effect.asVoid);
       }
       const action = input.action;
       return Effect.gen(function* () {
@@ -4547,23 +4633,156 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    dispatchWorkflow: Effect.fn("GitHubPullRequestApi.dispatchWorkflow")(function (input) {
+    listWorkflowRuns: Effect.fn("GitHubPullRequestApi.listWorkflowRuns")(function* (input) {
       const { owner, name } = parseRepositorySelector(input.repository);
-      return api
-        .rest({
+      const basePath =
+        input.workflow === undefined
+          ? `repos/${owner}/${name}/actions/runs`
+          : `repos/${owner}/${name}/actions/workflows/${encodeURIComponent(input.workflow)}/runs`;
+      const params = new URLSearchParams();
+      params.set("per_page", String(Math.min(100, Math.max(1, input.limit ?? 20))));
+      if (input.branch !== undefined) params.set("branch", input.branch);
+      if (input.event !== undefined) params.set("event", input.event);
+      if (input.status !== undefined) params.set("status", input.status);
+      const decoded = yield* restRead({
+        cwd: input.cwd,
+        host: input.host,
+        operation: "listWorkflowRuns",
+        path: `${basePath}?${params.toString()}`,
+        decode: decodeWorkflowRunListResult,
+      });
+      return decoded.workflow_runs.map((run) => ({
+        id: run.id,
+        name: run.name?.trim() || `Workflow run ${run.id}`,
+        status: run.status ?? null,
+        conclusion: run.conclusion ?? null,
+        headBranch: run.head_branch ?? null,
+        headSha: run.head_sha ?? null,
+        event: run.event ?? null,
+        createdAt: run.created_at ?? null,
+        url: run.html_url?.trim() || null,
+      }));
+    }),
+
+    listWorkflowRunJobs: Effect.fn("GitHubPullRequestApi.listWorkflowRunJobs")(function* (input) {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      const decoded = yield* restRead({
+        cwd: input.cwd,
+        host: input.host,
+        operation: "listWorkflowRunJobs",
+        path: `repos/${owner}/${name}/actions/runs/${input.runId}/jobs?filter=latest&per_page=100`,
+        decode: decodeRunJobsResult,
+      });
+      return decoded.jobs.map((job) => ({
+        id: job.id,
+        name: job.name?.trim() || `Job ${job.id}`,
+        status: job.status ?? null,
+        conclusion: job.conclusion,
+        url:
+          job.html_url?.trim() ||
+          `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${input.runId}/job/${job.id}`,
+      }));
+    }),
+
+    approveWorkflowRuns: Effect.fn("GitHubPullRequestApi.approveWorkflowRuns")(function* (input) {
+      if (input.runId !== undefined) {
+        const { owner, name } = parseRepositorySelector(input.repository);
+        yield* api.rest({
           host: input.host,
-          operation: "dispatchWorkflow",
+          operation: "approveWorkflowRun",
           method: "POST",
-          path: `repos/${owner}/${name}/actions/workflows/${encodeURIComponent(input.workflow)}/dispatches`,
-          body: {
-            ref: input.ref,
-            ...(input.inputs === undefined || Object.keys(input.inputs).length === 0
-              ? {}
-              : { inputs: input.inputs }),
-          },
+          path: `repos/${owner}/${name}/actions/runs/${input.runId}/approve`,
           discardSuccessBody: true,
-        })
-        .pipe(Effect.asVoid);
+        });
+        return [
+          {
+            id: input.runId,
+            name: null,
+            url: `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${input.runId}`,
+          },
+        ];
+      }
+      return yield* approvePullRequestWorkflowRuns({
+        cwd: input.cwd,
+        host: input.host,
+        repository: input.repository,
+        number: input.number,
+      });
+    }),
+
+    dispatchWorkflow: Effect.fn("GitHubPullRequestApi.dispatchWorkflow")(function* (input) {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      const dispatchedAtMs = yield* Clock.currentTimeMillis;
+      const response = yield* api.rest({
+        host: input.host,
+        operation: "dispatchWorkflow",
+        method: "POST",
+        path: `repos/${owner}/${name}/actions/workflows/${encodeURIComponent(input.workflow)}/dispatches`,
+        body: {
+          ref: input.ref,
+          ...(input.inputs === undefined || Object.keys(input.inputs).length === 0
+            ? {}
+            : { inputs: input.inputs }),
+        },
+      });
+      const trimmedBody = response.body.trim();
+      if (trimmedBody.length > 0) {
+        const direct = decodeDispatchRunDetails(trimmedBody);
+        if (Option.isSome(direct) && direct.value.workflow_run_id !== undefined) {
+          return {
+            runId: direct.value.workflow_run_id,
+            runUrl:
+              direct.value.html_url?.trim() ||
+              `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${direct.value.workflow_run_id}`,
+          };
+        }
+      }
+      // Best-effort lookup of the newly created workflow_dispatch run; never fail a completed dispatch.
+      const normalizedRef = input.ref.replace(/^refs\/(?:heads|tags)\//, "");
+      const runs = yield* restRead({
+        cwd: input.cwd ?? "",
+        host: input.host,
+        operation: "listWorkflowRuns",
+        path: `repos/${owner}/${name}/actions/workflows/${encodeURIComponent(input.workflow)}/runs?event=workflow_dispatch&per_page=10`,
+        decode: decodeWorkflowRunListResult,
+      }).pipe(
+        Effect.map((decoded) => decoded.workflow_runs),
+        Effect.orElseSucceed(() => []),
+      );
+      const matched = runs.find((run) => {
+        if (run.head_branch != null && run.head_branch !== normalizedRef) return false;
+        const createdMs = run.created_at == null ? Number.NaN : Date.parse(run.created_at);
+        return Number.isFinite(createdMs) && createdMs >= dispatchedAtMs - 15_000;
+      });
+      return {
+        runId: matched?.id ?? null,
+        runUrl:
+          matched === undefined
+            ? null
+            : matched.html_url?.trim() ||
+              `https://${normalizeHost(input.host)}/${owner}/${name}/actions/runs/${matched.id}`,
+      };
+    }),
+
+    listReleases: Effect.fn("GitHubPullRequestApi.listReleases")(function* (input) {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      const limit = Math.min(100, Math.max(1, input.limit ?? 20));
+      const decoded = yield* restRead({
+        cwd: input.cwd,
+        host: input.host,
+        operation: "listReleases",
+        path: `repos/${owner}/${name}/releases?per_page=${limit}`,
+        decode: decodeReleasesResult,
+      });
+      return decoded.map((release) => ({
+        tag: release.tag_name,
+        name: release.name?.trim() || null,
+        draft: release.draft === true,
+        prerelease: release.prerelease === true,
+        publishedAt: release.published_at ?? null,
+        url: release.html_url?.trim() || null,
+        assets: (release.assets ?? []).map((asset) => asset.name),
+      }));
     }),
 
     updatePullRequest: Effect.fn("GitHubPullRequestApi.updatePullRequest")(function (input) {

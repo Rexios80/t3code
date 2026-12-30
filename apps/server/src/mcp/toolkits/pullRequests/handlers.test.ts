@@ -2395,5 +2395,135 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(unknown.message).toContain("No reviewer named nobody");
       }),
     );
+
+    it.effect(
+      "lists CI runs, reads run logs by runId, approves runs, dispatches, and lists releases",
+      () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: branchThread,
+            pullRequests: {
+              listWorkflowRuns: (input) =>
+                Effect.succeed([
+                  {
+                    id: 501,
+                    name: input.workflow ?? "CI",
+                    status: "completed",
+                    conclusion: "failure",
+                    headBranch: input.branch ?? "fork",
+                    headSha: "abc123",
+                    event: input.event ?? "push",
+                    createdAt: "2026-12-29T12:00:00Z",
+                    url: "https://github.com/t3tools/t3code/actions/runs/501",
+                  },
+                ]),
+              workflowRunLogs: (input) =>
+                Effect.succeed([
+                  {
+                    name: input.job ?? "test",
+                    url: `https://github.com/t3tools/t3code/actions/runs/${input.runId}/job/9`,
+                    log: "line 1\nerror",
+                    truncated: false,
+                    detail: null,
+                  },
+                ]),
+              approveWorkflowRuns: (input) =>
+                Effect.succeed(
+                  input.runId !== undefined
+                    ? [
+                        {
+                          id: input.runId,
+                          name: null,
+                          url: `https://github.com/t3tools/t3code/actions/runs/${input.runId}`,
+                        },
+                      ]
+                    : [
+                        {
+                          id: 601,
+                          name: "PR CI",
+                          url: "https://github.com/t3tools/t3code/actions/runs/601",
+                        },
+                      ],
+                ),
+              dispatchWorkflow: () =>
+                Effect.succeed({
+                  runId: 701,
+                  runUrl: "https://github.com/t3tools/t3code/actions/runs/701",
+                }),
+              listReleases: () =>
+                Effect.succeed([
+                  {
+                    tag: "v0.1.0",
+                    name: "Release 0.1.0",
+                    draft: false,
+                    prerelease: false,
+                    publishedAt: "2026-12-29T12:00:00Z",
+                    url: "https://github.com/t3tools/t3code/releases/tag/v0.1.0",
+                    assets: ["R5-Code.dmg"],
+                  },
+                ]),
+            },
+          });
+
+          const runs = yield* harness.call("ci_runs", {
+            workflow: "fork-release.yml",
+            branch: "fork",
+          });
+          expect(runs).toMatchObject({
+            host: "github.com",
+            repository: "t3tools/t3code",
+            runs: [{ id: 501, name: "fork-release.yml" }],
+          });
+
+          const logs = yield* harness.call("ci_logs", {
+            runId: 501,
+            job: "build",
+            failedOnly: false,
+          });
+          expect(logs).toMatchObject({
+            host: "github.com",
+            repository: "t3tools/t3code",
+            runId: 501,
+            url: "https://github.com/t3tools/t3code/actions/runs/501",
+            checks: [{ name: "build", log: "line 1\nerror" }],
+          });
+
+          const approvedRun = yield* harness.call("ci_approve", { runId: 555 });
+          expect(approvedRun).toMatchObject({
+            host: "github.com",
+            repository: "t3tools/t3code",
+            approved: [{ id: 555 }],
+          });
+
+          const approvedPr = yield* harness.call("ci_approve", { number: 42 });
+          expect(approvedPr).toMatchObject({
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 42,
+            approved: [{ id: 601, name: "PR CI" }],
+          });
+
+          const dispatched = yield* harness.call("ci_dispatch", {
+            workflow: "fork-release.yml",
+            ref: "fork",
+          });
+          expect(dispatched).toEqual({
+            host: "github.com",
+            repository: "t3tools/t3code",
+            workflow: "fork-release.yml",
+            ref: "fork",
+            dispatched: true,
+            runId: 701,
+            runUrl: "https://github.com/t3tools/t3code/actions/runs/701",
+          });
+
+          const releases = yield* harness.call("release_list", { limit: 5 });
+          expect(releases).toMatchObject({
+            host: "github.com",
+            repository: "t3tools/t3code",
+            releases: [{ tag: "v0.1.0", assets: ["R5-Code.dmg"] }],
+          });
+        }),
+    );
   });
 });
