@@ -190,6 +190,35 @@ const layerBaseSupport = WorkspaceFolders.layer.pipe(
   ),
 );
 
+const makeElicitationClient = (
+  key: string,
+  elicitation: boolean,
+  reply?: { readonly action: string; readonly state: string },
+) => {
+  const request = Ref.makeUnsafe<McpSchema.InputRequired | undefined>(undefined);
+  const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(McpClientInput.McpClientInput, { request }),
+      Effect.provideService(
+        McpSchema.McpRequestContext,
+        McpSchema.McpRequestContext.of({
+          clientId: 1,
+          protocolVersion: "2026-07-28",
+          clientCapabilities: new McpSchema.ClientCapabilities(
+            elicitation ? { elicitation: {} } : {},
+          ),
+          ...(reply === undefined
+            ? {}
+            : {
+                inputResponses: { [key]: { action: reply.action } },
+                requestState: reply.state,
+              }),
+        }),
+      ),
+    );
+  return { request, provide };
+};
+
 const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   options: HarnessOptions = {},
 ) {
@@ -1710,30 +1739,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       const asClient = (
         elicitation: boolean,
         reply?: { readonly action: string; readonly state: string },
-      ) => {
-        const request = Ref.makeUnsafe<McpSchema.InputRequired | undefined>(undefined);
-        const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          effect.pipe(
-            Effect.provideService(McpClientInput.McpClientInput, { request }),
-            Effect.provideService(
-              McpSchema.McpRequestContext,
-              McpSchema.McpRequestContext.of({
-                clientId: 1,
-                protocolVersion: "2026-07-28",
-                clientCapabilities: new McpSchema.ClientCapabilities(
-                  elicitation ? { elicitation: {} } : {},
-                ),
-                ...(reply === undefined
-                  ? {}
-                  : {
-                      inputResponses: { "push-hooks": { action: reply.action } },
-                      requestState: reply.state,
-                    }),
-              }),
-            ),
-          );
-        return { request, provide };
-      };
+      ) => makeElicitationClient("push-hooks", elicitation, reply);
 
       it.effect("a Full access thread pushes as it always has", () =>
         Effect.gen(function* () {
@@ -2609,35 +2615,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             checks: [{ name: "build", log: "line 1\nerror" }],
           });
 
-          const asCiApproveClient = (
-            elicitation: boolean,
-            reply?: { readonly action: string; readonly state: string },
-          ) => {
-            const request = Ref.makeUnsafe<McpSchema.InputRequired | undefined>(undefined);
-            const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-              effect.pipe(
-                Effect.provideService(McpClientInput.McpClientInput, { request }),
-                Effect.provideService(
-                  McpSchema.McpRequestContext,
-                  McpSchema.McpRequestContext.of({
-                    clientId: 1,
-                    protocolVersion: "2026-07-28",
-                    clientCapabilities: new McpSchema.ClientCapabilities(
-                      elicitation ? { elicitation: {} } : {},
-                    ),
-                    ...(reply === undefined
-                      ? {}
-                      : {
-                          inputResponses: { "ci-approve": { action: reply.action } },
-                          requestState: reply.state,
-                        }),
-                  }),
-                ),
-              );
-            return { request, provide };
-          };
-
-          const runPrompt = asCiApproveClient(true);
+          const runPrompt = makeElicitationClient("ci-approve", true);
           yield* harness.call("ci_approve", { runId: 555 }).pipe(runPrompt.provide, Effect.flip);
           const runRequest = Ref.getUnsafe(runPrompt.request);
           expect(runRequest?.inputRequests?.["ci-approve"]).toMatchObject({
@@ -2647,19 +2625,19 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                 'Approve GitHub Actions workflow "Fork CI" (run #555) on t3tools/t3code for contributor alice at commit deadbeef1234567890?',
             },
           });
-          const approvedRun = yield* harness
-            .call("ci_approve", { runId: 555 })
-            .pipe(
-              asCiApproveClient(true, { action: "accept", state: runRequest!.requestState! })
-                .provide,
-            );
+          const approvedRun = yield* harness.call("ci_approve", { runId: 555 }).pipe(
+            makeElicitationClient("ci-approve", true, {
+              action: "accept",
+              state: runRequest!.requestState!,
+            }).provide,
+          );
           expect(approvedRun).toMatchObject({
             host: "github.com",
             repository: "t3tools/t3code",
             approved: [{ id: 555 }],
           });
 
-          const prPrompt = asCiApproveClient(true);
+          const prPrompt = makeElicitationClient("ci-approve", true);
           yield* harness.call("ci_approve", { number: 42 }).pipe(prPrompt.provide, Effect.flip);
           const prRequest = Ref.getUnsafe(prPrompt.request);
           expect(prRequest?.inputRequests?.["ci-approve"]).toMatchObject({
@@ -2669,12 +2647,12 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                 'Approve GitHub Actions workflow "PR CI" (run #601) on t3tools/t3code#42 for contributor bob at commit cafebabe1234567890?',
             },
           });
-          const approvedPr = yield* harness
-            .call("ci_approve", { number: 42 })
-            .pipe(
-              asCiApproveClient(true, { action: "accept", state: prRequest!.requestState! })
-                .provide,
-            );
+          const approvedPr = yield* harness.call("ci_approve", { number: 42 }).pipe(
+            makeElicitationClient("ci-approve", true, {
+              action: "accept",
+              state: prRequest!.requestState!,
+            }).provide,
+          );
           expect(approvedPr).toMatchObject({
             host: "github.com",
             repository: "t3tools/t3code",
@@ -2706,14 +2684,24 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
     );
 
     it.effect(
-      "ci_approve enforces single-use human confirmation, refuses unavailable/declined/changed-SHA approvals, and forwards expectedHeadSha",
+      "ci_approve enforces single-use human confirmation, refuses unavailable/declined/changed-SHA/replayed approvals, and forwards expectedHeadSha and expectedRunIds",
       () =>
         Effect.gen(function* () {
+          const sessions = yield* McpProviderSessions.McpProviderSessions;
+          yield* sessions.showsApprovalRequests(ProviderInstanceId.make("codex"));
           let currentSha = "1111111111111111111111111111111111111111";
+          let pendingPrRuns: ReadonlyArray<{
+            readonly id: number;
+            readonly name: string;
+            readonly headSha: string;
+            readonly contributor: string | null;
+            readonly url: string | null;
+          }> = [];
           const approveCalls: Array<{
             readonly runId?: number | undefined;
             readonly number?: number | undefined;
             readonly expectedHeadSha?: string | undefined;
+            readonly expectedRunIds?: ReadonlyArray<number> | undefined;
           }> = [];
           const harness = yield* makeHarness({
             thread: { ...makeThread([]), runtimeMode: "full-access" },
@@ -2730,13 +2718,14 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                           url: `https://github.com/t3tools/t3code/actions/runs/${input.runId}`,
                         },
                       ]
-                    : [],
+                    : pendingPrRuns,
                 ),
               approveWorkflowRuns: (input) => {
                 approveCalls.push({
                   runId: input.runId,
                   number: input.number,
                   expectedHeadSha: input.expectedHeadSha,
+                  expectedRunIds: input.runId === undefined ? input.expectedRunIds : undefined,
                 });
                 return Effect.succeed([
                   {
@@ -2749,101 +2738,147 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             },
           });
 
-          const asClient = (
-            elicitation: boolean,
-            reply?: { readonly action: string; readonly state: string },
-          ) => {
-            const request = Ref.makeUnsafe<McpSchema.InputRequired | undefined>(undefined);
-            const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          const withSession =
+            (client: ReturnType<typeof makeElicitationClient>) =>
+            <A, E, R>(effect: Effect.Effect<A, E, R>) =>
               effect.pipe(
-                Effect.provideService(McpClientInput.McpClientInput, { request }),
-                Effect.provideService(
-                  McpSchema.McpRequestContext,
-                  McpSchema.McpRequestContext.of({
-                    clientId: 1,
-                    protocolVersion: "2026-07-28",
-                    clientCapabilities: new McpSchema.ClientCapabilities(
-                      elicitation ? { elicitation: {} } : {},
-                    ),
-                    ...(reply === undefined
-                      ? {}
-                      : {
-                          inputResponses: { "ci-approve": { action: reply.action } },
-                          requestState: reply.state,
-                        }),
-                  }),
-                ),
+                Effect.provideService(McpClientInput.McpClientInput, {
+                  request: client.request,
+                  sessions,
+                }),
+                client.provide,
               );
-            return { request, provide };
-          };
 
           // Without elicitation support, ci_approve must refuse even in full-access mode.
           const unavailableErr = yield* harness
             .call("ci_approve", { runId: 777 })
-            .pipe(asClient(false).provide, Effect.flip);
+            .pipe(withSession(makeElicitationClient("ci-approve", false)), Effect.flip);
           expect(unavailableErr.message).toContain("requires explicit human confirmation");
           expect(approveCalls).toEqual([]);
 
           // Empty pending list on PR form returns approved: [] without prompting.
           const emptyPr = yield* harness
             .call("ci_approve", { number: 42 })
-            .pipe(asClient(false).provide);
+            .pipe(withSession(makeElicitationClient("ci-approve", false)));
           expect(emptyPr).toMatchObject({ number: 42, approved: [] });
 
           // Prompt sanitizes newlines in workflow names and asks for confirmation.
-          const promptClient = asClient(true);
-          yield* harness.call("ci_approve", { runId: 777 }).pipe(promptClient.provide, Effect.flip);
+          const question1 =
+            'Approve GitHub Actions workflow "Deploy Spoof" (run #777) on t3tools/t3code for contributor outside-contrib at commit 1111111111111111111111111111111111111111?';
+          const promptClient = makeElicitationClient("ci-approve", true);
+          yield* harness
+            .call("ci_approve", { runId: 777 })
+            .pipe(withSession(promptClient), Effect.flip);
           const req = Ref.getUnsafe(promptClient.request);
           expect(req?.inputRequests?.["ci-approve"]).toMatchObject({
             method: "elicitation/create",
-            params: {
-              message:
-                'Approve GitHub Actions workflow "Deploy Spoof" (run #777) on t3tools/t3code for contributor outside-contrib at commit 1111111111111111111111111111111111111111?',
-            },
+            params: { message: question1 },
           });
 
           // Decline never approves.
-          const declinedErr = yield* harness
-            .call("ci_approve", { runId: 777 })
-            .pipe(
-              asClient(true, { action: "decline", state: req!.requestState! }).provide,
-              Effect.flip,
-            );
+          yield* sessions.answerApprovalRequests(THREAD_ID, question1, false);
+          const declinedErr = yield* harness.call("ci_approve", { runId: 777 }).pipe(
+            withSession(
+              makeElicitationClient("ci-approve", true, {
+                action: "decline",
+                state: req!.requestState!,
+              }),
+            ),
+            Effect.flip,
+          );
           expect(declinedErr.message).toContain("declined");
           expect(approveCalls).toEqual([]);
 
           // Force-push changing headSha between prompt and accept is rejected cleanly.
-          currentSha = "2222222222222222222222222222222222222222";
-          const changedErr = yield* harness
+          const promptShaChange = makeElicitationClient("ci-approve", true);
+          yield* harness
             .call("ci_approve", { runId: 777 })
-            .pipe(
-              asClient(true, { action: "accept", state: req!.requestState! }).provide,
-              Effect.flip,
-            );
+            .pipe(withSession(promptShaChange), Effect.flip);
+          const reqShaChange = Ref.getUnsafe(promptShaChange.request);
+          yield* sessions.answerApprovalRequests(THREAD_ID, question1, true);
+          currentSha = "2222222222222222222222222222222222222222";
+          const changedErr = yield* harness.call("ci_approve", { runId: 777 }).pipe(
+            withSession(
+              makeElicitationClient("ci-approve", true, {
+                action: "accept",
+                state: reqShaChange!.requestState!,
+              }),
+            ),
+            Effect.flip,
+          );
           expect(changedErr.message).toContain("changed after confirmation");
           expect(approveCalls).toEqual([]);
 
-          // Fresh prompt + accept forwards expectedHeadSha and succeeds.
-          const prompt2 = asClient(true);
-          yield* harness.call("ci_approve", { runId: 777 }).pipe(prompt2.provide, Effect.flip);
+          // Fresh prompt + human accept forwards expectedHeadSha and succeeds.
+          const question2 =
+            'Approve GitHub Actions workflow "Deploy Spoof" (run #777) on t3tools/t3code for contributor outside-contrib at commit 2222222222222222222222222222222222222222?';
+          const prompt2 = makeElicitationClient("ci-approve", true);
+          yield* harness.call("ci_approve", { runId: 777 }).pipe(withSession(prompt2), Effect.flip);
           const req2 = Ref.getUnsafe(prompt2.request);
-          const approved = yield* harness
-            .call("ci_approve", { runId: 777 })
-            .pipe(asClient(true, { action: "accept", state: req2!.requestState! }).provide);
+          yield* sessions.answerApprovalRequests(THREAD_ID, question2, true);
+          const approved = yield* harness.call("ci_approve", { runId: 777 }).pipe(
+            withSession(
+              makeElicitationClient("ci-approve", true, {
+                action: "accept",
+                state: req2!.requestState!,
+              }),
+            ),
+          );
           expect(approved).toMatchObject({ approved: [{ id: 777 }] });
+
+          // Single-use: replaying the already-accepted requestState is rejected as unconfirmed.
+          const replayErr = yield* harness.call("ci_approve", { runId: 777 }).pipe(
+            withSession(
+              makeElicitationClient("ci-approve", true, {
+                action: "accept",
+                state: req2!.requestState!,
+              }),
+            ),
+            Effect.flip,
+          );
+          expect(replayErr.message).toContain("no confirmation from the person");
+
+          // PR form forwards both expectedHeadSha and exact confirmed expectedRunIds.
+          pendingPrRuns = [
+            {
+              id: 601,
+              name: "PR CI",
+              headSha: "3333333333333333333333333333333333333333",
+              contributor: "bob",
+              url: "https://github.com/t3tools/t3code/actions/runs/601",
+            },
+          ];
+          const prQuestion =
+            'Approve GitHub Actions workflow "PR CI" (run #601) on t3tools/t3code#42 for contributor bob at commit 3333333333333333333333333333333333333333?';
+          const prPrompt = makeElicitationClient("ci-approve", true);
+          yield* harness
+            .call("ci_approve", { number: 42 })
+            .pipe(withSession(prPrompt), Effect.flip);
+          const prReq = Ref.getUnsafe(prPrompt.request);
+          yield* sessions.answerApprovalRequests(THREAD_ID, prQuestion, true);
+          yield* harness.call("ci_approve", { number: 42 }).pipe(
+            withSession(
+              makeElicitationClient("ci-approve", true, {
+                action: "accept",
+                state: prReq!.requestState!,
+              }),
+            ),
+          );
           expect(approveCalls).toEqual([
             {
               runId: 777,
               number: undefined,
               expectedHeadSha: "2222222222222222222222222222222222222222",
+              expectedRunIds: undefined,
+            },
+            {
+              runId: undefined,
+              number: 42,
+              expectedHeadSha: "3333333333333333333333333333333333333333",
+              expectedRunIds: [601],
             },
           ]);
-
-          // Single-use: a subsequent call without a new confirmation prompts again.
-          const prompt3 = asClient(true);
-          yield* harness.call("ci_approve", { runId: 777 }).pipe(prompt3.provide, Effect.flip);
-          expect(Ref.getUnsafe(prompt3.request)).toBeDefined();
-        }),
+        }).pipe(Effect.provide(McpProviderSessions.layer)),
     );
   });
 });

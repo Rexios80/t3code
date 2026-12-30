@@ -795,6 +795,7 @@ export interface PullRequestProviderApi {
         | {
             readonly number: number;
             readonly expectedHeadSha?: string | undefined;
+            readonly expectedRunIds?: ReadonlyArray<number> | undefined;
             readonly runId?: undefined;
           }
       ),

@@ -1297,7 +1297,8 @@ layer("GitHubPullRequestApi.layer", (it) => {
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse("2026-12-29T12:00:10Z"));
         const dispatchBodies: Array<{ readonly host: string; readonly body: unknown }> = [];
-        let mode: "direct" | "preexisting" | "stale" | "ambiguous" | "ghes-unique" = "direct";
+        let mode: "direct" | "preexisting" | "stale" | "ambiguous" | "ghes-unique" | "pre-fail" =
+          "direct";
         let postHappened = false;
         mockedExecute.mockImplementation((call) => {
           if (call.kind !== "rest") return Effect.succeed(output("{}"));
@@ -1317,6 +1318,27 @@ layer("GitHubPullRequestApi.layer", (it) => {
             return Effect.succeed(output(""));
           }
           if (call.path.includes("/runs?event=workflow_dispatch")) {
+            if (mode === "pre-fail") {
+              if (!postHappened) {
+                return Effect.succeed(
+                  output('{"message":"service unavailable"}', false, false, {}, 503),
+                );
+              }
+              return Effect.succeed(
+                output(
+                  encodeJson({
+                    workflow_runs: [
+                      {
+                        id: 8009,
+                        head_branch: "fork",
+                        created_at: "2026-12-29T12:00:09Z",
+                        html_url: "https://github.com/octo/repo/actions/runs/8009",
+                      },
+                    ],
+                  }),
+                ),
+              );
+            }
             if (mode === "preexisting") {
               return Effect.succeed(
                 output(
@@ -1492,6 +1514,19 @@ layer("GitHubPullRequestApi.layer", (it) => {
           host: "github.enterprise.local",
           body: { ref: "fork" },
         });
+
+        // 6. Fails closed to null when pre-dispatch baseline GET fails
+        mode = "pre-fail";
+        postHappened = false;
+        expect(
+          yield* api.dispatchWorkflow({
+            cwd: "/repo",
+            host: "github.enterprise.local",
+            repository: "octo/repo",
+            workflow: "release.yml",
+            ref: "fork",
+          }),
+        ).toEqual({ runId: null, runUrl: null });
       }),
   );
 
@@ -3405,6 +3440,33 @@ layer("GitHubPullRequestApi.layer", (it) => {
           ["POST", "repos/acme/web/actions/runs/11/approve"],
         ]);
         assert.strictEqual(restCallsTo("actions/runs?").length, 3);
+      }),
+  );
+
+  it.effect(
+    "approveWorkflowRuns by PR number only approves confirmed expectedRunIds on the same headSha",
+    () =>
+      Effect.gen(function* () {
+        workflowApprovalRoutes(
+          () => workflowApprovalDetail("abc123", true),
+          heads([7], true),
+          workflowRuns([10, 11]),
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+        const approved = yield* cli.approveWorkflowRuns({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+          expectedHeadSha: "abc123",
+          expectedRunIds: [10],
+        });
+
+        expect(approved.map((run) => run.id)).toEqual([10]);
+        expect(restCallsTo("/approve").map((call) => call.path)).toEqual([
+          "repos/acme/web/actions/runs/10/approve",
+        ]);
       }),
   );
 

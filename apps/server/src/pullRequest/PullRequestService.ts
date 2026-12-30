@@ -410,6 +410,7 @@ export class PullRequestService extends Context.Service<
           }
         | (PullRequestRef & {
             readonly expectedHeadSha?: string | undefined;
+            readonly expectedRunIds?: ReadonlyArray<number> | undefined;
             readonly runId?: undefined;
           }),
     ) => Effect.Effect<ReadonlyArray<ProviderApprovedWorkflowRun>, PullRequestError>;
@@ -5862,26 +5863,6 @@ const make = Effect.gen(function* () {
 
   const inspectWorkflowRunsForApproval: PullRequestService["Service"]["inspectWorkflowRunsForApproval"] =
     Effect.fn("PullRequestService.inspectWorkflowRunsForApproval")(function* (input) {
-      if (input.runId !== undefined) {
-        const project = yield* requireProject({
-          projectId: input.projectId,
-          host: input.host,
-          repository: input.repository,
-        });
-        const inspect = project.api.inspectWorkflowRunsForApproval;
-        if (inspect === undefined) {
-          return yield* new PullRequestOperationError({
-            operation: "inspectWorkflowRunsForApproval",
-            detail: "This host cannot approve CI workflow runs.",
-          });
-        }
-        return yield* inspect({
-          cwd: project.project.workspaceRoot,
-          repository: project.repository,
-          host: project.host,
-          runId: input.runId,
-        }).pipe(Effect.mapError(toPullRequestError("inspectWorkflowRunsForApproval")));
-      }
       const project = yield* requireProject(input);
       const inspect = project.api.inspectWorkflowRunsForApproval;
       if (inspect === undefined) {
@@ -5890,11 +5871,12 @@ const make = Effect.gen(function* () {
           detail: "This host cannot approve CI workflow runs.",
         });
       }
+      const target = input.runId !== undefined ? { runId: input.runId } : { number: input.number };
       return yield* inspect({
         cwd: project.project.workspaceRoot,
         repository: project.repository,
         host: project.host,
-        number: input.number,
+        ...target,
       }).pipe(Effect.mapError(toPullRequestError("inspectWorkflowRunsForApproval")));
     });
 
@@ -5948,6 +5930,7 @@ const make = Effect.gen(function* () {
       host: project.host,
       number: input.number,
       ...(input.expectedHeadSha === undefined ? {} : { expectedHeadSha: input.expectedHeadSha }),
+      ...(input.expectedRunIds === undefined ? {} : { expectedRunIds: input.expectedRunIds }),
     }).pipe(
       Effect.mapError(toPullRequestError("approveWorkflowRuns")),
       Effect.ensuring(
