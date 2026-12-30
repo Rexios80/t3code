@@ -222,7 +222,11 @@ import {
   ComposerSpeechNotice,
 } from "./ComposerSpeechButton";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
-import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
+import {
+  resolveChatShortcutCommand,
+  shortcutLabelForCommand,
+  type ShortcutMatchContext,
+} from "../../keybindings";
 import {
   type TerminalContextDraft,
   type TerminalContextSelection,
@@ -602,6 +606,7 @@ export interface ChatComposerProps {
   resolvedTheme: "light" | "dark";
   settings: UnifiedSettings;
   keybindings: ResolvedKeybindingsConfig;
+  scriptKeybindings: ResolvedKeybindingsConfig;
   getShortcutContext: (eventTarget: EventTarget | null) => ShortcutMatchContext;
   terminalOpen: boolean;
   gitCwd: string | null;
@@ -813,6 +818,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     resolvedTheme,
     settings,
     keybindings,
+    scriptKeybindings,
     getShortcutContext,
     terminalOpen,
     gitCwd,
@@ -2265,7 +2271,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       removeComposerDraftFile(attachmentDraftTarget, fileId);
     }
     if (attachmentChanges.filesToRestore.length > 0) {
-      addComposerDraftFiles(attachmentDraftTarget, attachmentChanges.filesToRestore);
+      // Each returning chip names its own file, even when another file shares its name and size.
+      addComposerDraftFiles(attachmentDraftTarget, attachmentChanges.filesToRestore, {
+        allowDuplicates: true,
+      });
     }
     for (const attachmentId of attachmentChanges.queuedAttachmentIdsToRemove) {
       onRemoveEditingQueuedAttachment(attachmentId);
@@ -3369,7 +3378,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !activePendingProgress &&
     !projectSelectionRequired &&
     !showProviderUnavailable;
-  const offeredPromptSuggestion = canOfferPromptSuggestion ? promptSuggestion : null;
+  const offer = canOfferPromptSuggestion ? promptSuggestion : null;
+  const offeredPromptSuggestion = offer?.text ?? null;
   const showPromptSuggestionGenerating =
     canOfferPromptSuggestion && offeredPromptSuggestion === null && promptSuggestionGenerating;
 
@@ -3959,8 +3969,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const insertLocalFileFallbackPathsStable = useStableCallback(insertLocalFileFallbackPaths);
 
+  const isPasteAsTextShortcutTaken = () => {
+    const mac = isMacPlatform(navigator.platform);
+    const command = resolveChatShortcutCommand(
+      { key: "v", code: "KeyV", shiftKey: true, altKey: false, metaKey: mac, ctrlKey: !mac },
+      keybindings,
+      scriptKeybindings,
+      {
+        readContext: () => ({
+          ...getShortcutContext(null),
+          composerFocus: true,
+          editableFocus: true,
+          terminalFocus: false,
+          previewFocus: false,
+        }),
+      },
+    );
+    return command !== null;
+  };
+
   const { addComposerAttachments, stageComposerAttachments, removeComposerImage, foldPastedText } =
     useComposerAttachmentIntake({
+      isPasteAsTextShortcutTaken,
       activeThreadId,
       activePendingProgress,
       activePendingIsResponding,
@@ -5493,6 +5523,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                   : m(DEFAULT_COMPOSER_PLACEHOLDER)))
                     }
                     placeholderShimmer={showPromptSuggestionGenerating}
+                    offerId={offer?.runId ?? null}
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (
                         // The placeholder ignores pointer events so clicks reach the editor; only this hint opts back in.

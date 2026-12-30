@@ -31,7 +31,9 @@ interface EnvironmentBatteryState {
   readonly level: HostPressureLevel;
 }
 
-function useEnvironmentBattery(environmentId: EnvironmentId): EnvironmentBatteryState | null {
+export function useEnvironmentBattery(
+  environmentId: EnvironmentId,
+): EnvironmentBatteryState | null {
   const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const resourcesResult = useAtomValue(

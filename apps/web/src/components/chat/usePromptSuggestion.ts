@@ -35,11 +35,7 @@ export function usePromptSuggestion(
   environmentId: EnvironmentId,
   thread: Thread | undefined,
   runs: ReadonlyArray<OrchestrationV2Run>,
-): {
-  readonly suggestion: string | null;
-  readonly generating: boolean;
-  readonly dismiss: () => void;
-} {
+) {
   // Older servers decode the missing setting as false, so true also proves the method exists.
   const enabled = useServerConfigs().get(environmentId)?.settings.promptSuggestionsEnabled === true;
   const { data } = useEnvironmentQuery(
@@ -60,7 +56,7 @@ export function usePromptSuggestion(
       !generating &&
       offered.text.length > 0 &&
       !dismissed.has(dismissKey(environmentId, offered.runId))
-        ? offered.text
+        ? offered
         : null,
     generating,
     dismiss: () => {
