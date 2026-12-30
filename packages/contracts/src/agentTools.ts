@@ -31,12 +31,16 @@ const RESERVED_MCP_SERVER_NAMES: ReadonlySet<string> = new Set([
   T3_MCP_SERVER_NAME,
   "t3-code-direct",
 ]);
+// Antigravity suffixes duplicate session copies of `t3-code` with an 8-hex hash.
+const RESERVED_MCP_SERVER_PATTERN = /^t3-code_[0-9a-f]{8}$/i;
 
 export const McpServerName = TrimmedNonEmptyString.check(
   Schema.isMaxLength(MCP_SERVER_NAME_MAX_CHARS),
   Schema.isPattern(MCP_SERVER_NAME_PATTERN),
   Schema.makeFilter((name: string) =>
-    RESERVED_MCP_SERVER_NAMES.has(name) ? `"${name}" is reserved for T3 Code.` : true,
+    RESERVED_MCP_SERVER_NAMES.has(name) || RESERVED_MCP_SERVER_PATTERN.test(name)
+      ? `"${name}" is reserved for T3 Code.`
+      : true,
   ),
 );
 export type McpServerName = typeof McpServerName.Type;

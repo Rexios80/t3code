@@ -1425,6 +1425,8 @@ describe("extractMcpToolCallIdentity", () => {
       "Running delegate_task",
       "Run mcp_t3-code_delegate_task",
       "Run mcp_t3-code_delegate_task?",
+      "Run mcp_t3-code_3b0e728c_delegate_task",
+      "Run mcp_t3-code_3b0e728c_delegate_task?",
     ]) {
       const toolCall = toolCallFromUpdate({
         sessionUpdate: "tool_call",
@@ -1457,6 +1459,23 @@ describe("extractMcpToolCallIdentity", () => {
       server: "t3-code",
       tool: "html_render",
       input: htmlArgs,
+    });
+
+    expect(
+      extractMcpToolCallIdentity(
+        toolCallFromUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "proxy-1b",
+          kind: "other",
+          title: "Run mcp_t3-code_3b0e728c_tool_call",
+          status: "pending",
+          rawInput: { name: "t3_git_stack", arguments: { args: ["view", "--json"] } },
+        }),
+      ),
+    ).toEqual({
+      server: "t3-code",
+      tool: "t3_git_stack",
+      input: { args: ["view", "--json"] },
     });
 
     expect(

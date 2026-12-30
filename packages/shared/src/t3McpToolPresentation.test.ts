@@ -21,6 +21,8 @@ describe("resolveT3McpToolPresentation", () => {
         "t3_code/",
         "t3code:",
         "mcp_t3-code_",
+        "mcp_t3-code_3b0e728c_",
+        "t3-code_3b0e728c.",
         "T3 Code ",
         "t3-code · ",
       ]) {

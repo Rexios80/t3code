@@ -49,6 +49,28 @@ export function canSuggestPrompt(turn: {
   );
 }
 
+/**
+ * Eligibility for fallback text-generation prompt prediction: allows automated server/provider
+ * wakes (PR watch, background tasks) in normal threads when the assistant hands back to the user.
+ */
+export function canSuggestFallbackPrompt(turn: Parameters<typeof canSuggestPrompt>[0]): boolean {
+  if (canSuggestPrompt(turn)) return true;
+  const { message } = turn;
+  return (
+    !turn.resume &&
+    turn.restartContinuationOfRunId === undefined &&
+    message.createdBy === "agent" &&
+    (message.creationSource === "server" || message.creationSource === "provider") &&
+    message.scheduledTaskId === undefined &&
+    !isDelegatedAppThread(turn.appThread) &&
+    !isCompactionCommandMessage({
+      role: "user",
+      text: message.text,
+      attachments: message.attachments,
+    })
+  );
+}
+
 /** Instruction for providers that predict the next prompt by sampling a throwaway turn. */
 export const PROMPT_SUGGESTION_INSTRUCTION =
   "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools.";
