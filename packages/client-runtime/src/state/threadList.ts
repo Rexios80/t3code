@@ -24,7 +24,7 @@ import {
   type ThreadSearchShell,
   type EnvironmentThreadSearchMatch,
 } from "./threadSearch.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
+import { adjacentGroupMembers } from "./threadGroups.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
 import {
@@ -286,14 +286,8 @@ export function partitionThreadList<T extends PartitionableThread>(
     const isSnoozed = effectiveSnoozed(thread, { now: input.now });
     const isSettled = thread.settledOverride === "settled" && queuedThreadKeys?.has(key) !== true;
     const isPinned = thread.pinnedAt != null;
-    // A group stays in place while its members work, so its threads never wait in Working/Waiting.
     const isAway =
-      !isSnoozed &&
-      !isSettled &&
-      !isPinned &&
-      workingShelfEnabled &&
-      !thread.group &&
-      checkWorking(thread);
+      !isSnoozed && !isSettled && !isPinned && workingShelfEnabled && checkWorking(thread);
     const isWaiting = isAway && checkWaiting(thread);
     const ownSection = resolveThreadListSection({
       snoozed: isSnoozed,
@@ -305,7 +299,7 @@ export function partitionThreadList<T extends PartitionableThread>(
     pushToSection(ownSection, thread, pinned, active, working, waiting, snoozed, settled);
   }
 
-  placePinnedGroups(pinned, active);
+  placeGroupedSections(pinned, active, working, waiting);
   const pinnedThreads = adjacentGroupMembers(
     input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned),
   );
@@ -347,6 +341,26 @@ export function partitionThreadList<T extends PartitionableThread>(
     ],
     nextSnoozeWakeAt,
   };
+}
+
+// Higher-priority sections pull grouped members from lower-priority ones so a group never splits
+// across Pinned, Active, Working, and Waiting. Snoozed and Settled stay per thread.
+function placeGroupedSections<T extends Pick<PartitionableThread, "group">>(...sections: T[][]) {
+  for (let i = 0; i < sections.length - 1; i += 1) {
+    const target = sections[i]!;
+    const groupIds = new Set<string>();
+    for (const thread of target) if (thread.group) groupIds.add(thread.group.id);
+    if (groupIds.size === 0) continue;
+    for (let j = i + 1; j < sections.length; j += 1) {
+      const source = sections[j]!;
+      if (source.length === 0) continue;
+      const stay: T[] = [];
+      for (const thread of source.splice(0)) {
+        (thread.group && groupIds.has(thread.group.id) ? target : stay).push(thread);
+      }
+      source.push(...stay);
+    }
+  }
 }
 
 function pushToSection<T>(
