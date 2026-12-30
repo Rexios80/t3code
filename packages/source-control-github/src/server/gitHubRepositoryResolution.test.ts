@@ -25,6 +25,24 @@ describe("selectGitHubBaseRepository", () => {
       ["upstream", "https://github.com/Acme/Web.git"],
     );
     assert.deepStrictEqual(select({ remotes: fork }), { owner: "acme", name: "web" });
+    assert.deepStrictEqual(
+      selectGitHubBaseRepository({
+        remotes: fork,
+        resolved: "",
+        host: "github.com",
+        preferOrigin: true,
+      }),
+      { owner: "me", name: "web" },
+    );
+    assert.deepStrictEqual(
+      selectGitHubBaseRepository({
+        remotes: fork,
+        resolved: "remote.upstream.gh-resolved base",
+        host: "github.com",
+        preferOrigin: true,
+      }),
+      { owner: "acme", name: "web" },
+    );
     assert.deepStrictEqual(select({ remotes: fork, resolved: "remote.origin.gh-resolved base" }), {
       owner: "me",
       name: "web",

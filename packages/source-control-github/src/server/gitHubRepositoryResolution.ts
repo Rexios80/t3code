@@ -27,6 +27,7 @@ export function selectGitHubBaseRepository(input: {
   readonly remotes: string;
   readonly resolved: string;
   readonly host: string;
+  readonly preferOrigin?: boolean;
 }): { readonly owner: string; readonly name: string } | null {
   const host = input.host.toLowerCase();
   const repositories = new Map<string, { readonly owner: string; readonly name: string }>();
@@ -51,8 +52,11 @@ export function selectGitHubBaseRepository(input: {
     return owner && name && rest.length === 0 ? { owner, name } : null;
   }
   // gh ranks these names case-insensitively; a top-ranked tie has no defined winner.
-  const score = (remoteName: string) =>
-    ["origin", "github", "upstream"].indexOf(remoteName.toLowerCase()) + 1;
+  const order =
+    input.preferOrigin === true
+      ? ["upstream", "github", "origin"]
+      : ["origin", "github", "upstream"];
+  const score = (remoteName: string) => order.indexOf(remoteName.toLowerCase()) + 1;
   const ranked = [...repositories.entries()].toSorted(
     ([left], [right]) => score(right) - score(left),
   );
@@ -68,6 +72,7 @@ export function resolveGitHubRepository(input: {
   readonly resolved: string;
   readonly hostHint: string | undefined;
   readonly defaultHost: string;
+  readonly preferOrigin?: boolean;
 }): { readonly host: string; readonly locator: GitHubRepositoryLocator | null } {
   const fetchRemotes = parseFetchRemotes(input.remotes).map((remote) => ({
     ...remote,
@@ -82,10 +87,15 @@ export function resolveGitHubRepository(input: {
     remotes: input.remotes,
     resolved: input.resolved,
     host,
+    ...(input.preferOrigin === undefined ? {} : { preferOrigin: input.preferOrigin }),
   });
   if (selected !== null) return { host, locator: { host, ...selected } };
   // Match gh's host-filtered priority: upstream, github, origin, then the first remote.
-  const rank = (name: string) => ["upstream", "github", "origin"].indexOf(name.toLowerCase());
+  const order =
+    input.preferOrigin === true
+      ? ["origin", "github", "upstream"]
+      : ["upstream", "github", "origin"];
+  const rank = (name: string) => order.indexOf(name.toLowerCase());
   const candidates = fetchRemotes
     .filter(
       (remote) =>

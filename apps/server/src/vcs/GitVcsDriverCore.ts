@@ -1871,20 +1871,94 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     for (const { name, command, pushEvents } of onPush) {
       parts.push(`hook\0${name}\0${command}\0${pushEvents.join(",")}`);
     }
+    const isWithinDirectory = (candidate: string, root: string): boolean => {
+      const relative = path.relative(root, candidate);
+      return (
+        relative === "" ||
+        (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+      );
+    };
+    const isGlobalHooksPath = Effect.fnUntraced(function* (
+      hookFiles: ReadonlyArray<string>,
+    ): Effect.fn.Return<boolean> {
+      if (commands.length > 0 || hookFiles.length === 0) return false;
+      const scopeResult = yield* executeRaw({
+        operation: "GitVcsDriver.pushHooks.scope",
+        cwd,
+        args: ["config", "--show-scope", "--get", "core.hooksPath"],
+        env: { GIT_CONFIG: undefined },
+        allowNonZeroExit: true,
+      }).pipe(
+        Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "all" }),
+        Effect.orElseSucceed(() => null),
+      );
+      if (scopeResult === null || scopeResult.exitCode !== 0) return false;
+      const line = scopeResult.stdout.replace(/\r?\n$/, "");
+      const tab = line.indexOf("\t");
+      if (tab <= 0) return false;
+      const scope = line.slice(0, tab);
+      const rawValue = line.slice(tab + 1).trim();
+      if (scope !== "global" && scope !== "system") return false;
+      // A relative global core.hooksPath resolves per repository, so keep approvals repo-scoped.
+      const isAbsoluteOrHome =
+        path.isAbsolute(rawValue) ||
+        rawValue === "~" ||
+        rawValue.startsWith("~/") ||
+        rawValue.startsWith("~\\");
+      if (!isAbsoluteOrHome) return false;
+      const repoPaths = yield* executeRaw({
+        operation: "GitVcsDriver.pushHooks.repoPaths",
+        cwd,
+        args: ["rev-parse", "--show-toplevel", "--git-common-dir"],
+        allowNonZeroExit: true,
+      }).pipe(
+        Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "all" }),
+        Effect.orElseSucceed(() => null),
+      );
+      if (repoPaths === null || repoPaths.exitCode !== 0) return false;
+      const [rawTopLevel, rawCommonDir] = repoPaths.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+      if (!rawTopLevel || !rawCommonDir) return false;
+      const resolveReal = (target: string) =>
+        fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
+      const [realTopLevel, realCommonDir] = yield* Effect.all([
+        resolveReal(path.resolve(cwd, rawTopLevel)),
+        resolveReal(path.resolve(cwd, rawCommonDir)),
+      ]);
+      for (const file of hookFiles) {
+        const realFile = yield* resolveReal(file);
+        if (
+          isWithinDirectory(realFile, realTopLevel) ||
+          isWithinDirectory(realFile, realCommonDir)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+    const files = [...covered.keys()];
+    const global = yield* isGlobalHooksPath(files);
     return {
       configured,
       run: {
         hooks,
-        files: [...covered.keys()],
+        files,
         commands,
         digest: yield* sha256Hex(parts.join("\n")),
+        ...(global ? { global: true } : {}),
       },
     };
   });
 
   const pushHooks: GitVcsDriver.GitVcsDriver["Service"]["pushHooks"] = (cwd) =>
     Effect.map(readPushHooks(cwd), ({ run }) =>
-      run === null ? null : { files: run.files, commands: run.commands, digest: run.digest },
+      run === null
+        ? null
+        : {
+            files: run.files,
+            commands: run.commands,
+            digest: run.digest,
+            ...(run.global === true ? { global: true } : {}),
+          },
     );
 
   /**
@@ -1997,6 +2071,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         files: run.files,
         commands: run.commands,
         digest: run.digest,
+        ...(run.global === true ? { global: true } : {}),
       }),
     });
   });

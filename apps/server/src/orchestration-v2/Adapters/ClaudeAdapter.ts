@@ -16908,7 +16908,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
           // The person's answer in the app is what T3 Code's own request goes by, so it is
           // left with the request before the CLI carries a reply back.
-          if (ownRequest !== undefined) {
+          if (ownRequest !== undefined && resolved !== "cancel") {
             yield* mcpSessions.answerApprovalRequests(
               context.input.threadId,
               request.message,

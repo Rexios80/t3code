@@ -169,6 +169,7 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  readonly pushHookApprovals?: PushHookApprovals.PushHookApprovals["Service"];
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -314,7 +315,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       }),
     ),
     NodeServices.layer,
-    PushHookApprovals.layerMemory,
+    options.pushHookApprovals === undefined
+      ? PushHookApprovals.layerMemory
+      : Layer.succeed(PushHookApprovals.PushHookApprovals, options.pushHookApprovals),
     ServerSettings.layerTest({}, options.managedPolicy),
     Layer.succeed(
       ThreadManagement.ThreadManagementService,
@@ -2085,6 +2088,95 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                 message: UNCONFIRMED,
               });
               expect(unconfirmedGit.attempts).toEqual([{ approvedDigest: null }]);
+              yield* sessions.unregisterApprovalHandler(THREAD_ID, handler);
+            }).pipe(Effect.provide(McpProviderSessions.layer)),
+        );
+
+        it.effect(
+          "remembers a global core.hooksPath approval across repositories until the hook digest changes",
+          () =>
+            Effect.gen(function* () {
+              const { sessions, provide } = yield* shown;
+              const sharedApprovals = yield* PushHookApprovals.PushHookApprovals;
+              let currentDigest = "global-digest-1";
+              const unapprovedGlobal = () =>
+                new GitManager.GitPushHooksUnapprovedError({
+                  branch: "tools",
+                  files: ["/Users/rexios/Library/Application Support/ggshield/git-hooks/pre-push"],
+                  commands: [],
+                  digest: currentDigest,
+                  global: true,
+                });
+              const attempts: Array<PushHooks> = [];
+              const git = {
+                createPullRequest: (
+                  input: Parameters<GitManager.GitManager["Service"]["createPullRequest"]>[0],
+                ) =>
+                  Effect.suspend(() => {
+                    attempts.push(input.pushHooks);
+                    const hooks = input.pushHooks;
+                    return hooks === undefined ||
+                      hooks === "off" ||
+                      hooks.approvedDigest === currentDigest
+                      ? Effect.succeed(opened(input.title))
+                      : Effect.fail(unapprovedGlobal());
+                  }),
+              };
+              const repoA = yield* makeHarness({
+                thread: { ...lowerThread(), worktreePath: "/workspace/repo-a" },
+                project: { ...makeProject(), workspaceRoot: "/workspace/repo-a" },
+                git,
+                pushHookApprovals: sharedApprovals,
+              });
+              const globalQuestion =
+                "Push tools and run this repository's hook file /Users/rexios/Library/Application Support/ggshield/git-hooks/pre-push (contents global-d)?";
+              const state = yield* ask(repoA, provide);
+              yield* sessions.answerApprovalRequests(THREAD_ID, globalQuestion, true);
+              const first = yield* repoA
+                .call("pull_request_create", args)
+                .pipe(provide(asClient(true, { action: "accept", state })));
+              expect(first).toMatchObject({ number: 43, created: true });
+
+              // Different repository with the same global hook digest succeeds without re-prompting.
+              const repoB = yield* makeHarness({
+                thread: { ...lowerThread(), worktreePath: "/workspace/repo-b" },
+                project: { ...makeProject(), workspaceRoot: "/workspace/repo-b" },
+                git,
+                pushHookApprovals: sharedApprovals,
+              });
+              const clientB = asClient(true);
+              const second = yield* repoB.call("pull_request_create", args).pipe(provide(clientB));
+              expect(second).toMatchObject({ number: 43, created: true });
+              expect(Ref.getUnsafe(clientB.request)).toBeUndefined();
+
+              // Editing the global hook file produces a new digest and prompts again.
+              currentDigest = "global-digest-2";
+              const clientChanged = asClient(true);
+              yield* repoB
+                .call("pull_request_create", args)
+                .pipe(provide(clientChanged), Effect.flip);
+              expect(Ref.getUnsafe(clientChanged.request)?.requestState).toContain(
+                "global-digest-2 global 1",
+              );
+            }).pipe(
+              Effect.provide(Layer.merge(McpProviderSessions.layer, PushHookApprovals.layerMemory)),
+            ),
+        );
+
+        it.effect(
+          "treats a silent auto-decline without a user answer in the app as unconfirmed rather than declined",
+          () =>
+            Effect.gen(function* () {
+              const { provide } = yield* shown;
+              const git = hooked(() => "digest-1");
+              const harness = yield* makeHarness({ thread: lowerThread(), git });
+              const state = yield* ask(harness, provide);
+
+              const error = yield* harness
+                .call("pull_request_create", args)
+                .pipe(provide(asClient(true, { action: "decline", state })), Effect.flip);
+              expect(error).toMatchObject({ _tag: "PullRequestForgeError", message: UNCONFIRMED });
+              expect(git.attempts).toEqual([{ approvedDigest: null }]);
             }).pipe(Effect.provide(McpProviderSessions.layer)),
         );
       });

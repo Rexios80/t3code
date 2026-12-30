@@ -20,6 +20,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { describe, expect, it } from "@effect/vitest";
 import {
   IssueTrackerError,
+  type IssueTrackerApi,
   type StandaloneIssueTrackerApi,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import * as DateTime from "effect/DateTime";
@@ -152,7 +153,7 @@ const defaultIssueOverrides: Partial<IssueService.IssueService["Service"]> = {
 
 interface HarnessOptions {
   readonly issues?: ReadonlyArray<ThreadIssueLink>;
-  readonly trackers?: ReadonlyArray<StandaloneIssueTrackerApi>;
+  readonly trackers?: ReadonlyArray<IssueTrackerApi>;
   readonly binding?: IssueTrackerProjectBinding;
   readonly issueOverrides?: Partial<IssueService.IssueService["Service"]> | null;
 }
@@ -637,4 +638,50 @@ describe("issue toolkit handlers", () => {
       ),
     );
   });
+
+  it.effect("comments on cross-repo issues by explicit url or repository", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const posted: Array<{
+          readonly scope: string;
+          readonly key: string;
+          readonly body: string;
+        }> = [];
+        const githubTracker: IssueTrackerApi = {
+          kind: GITHUB,
+          capabilities: detail.capabilities,
+          getViewer: () => Effect.succeed("octocat"),
+          listIssues: () => Effect.succeed({ items: [], nextCursor: null }),
+          getIssue: () => Effect.succeed({ ...detail, reactions: [] }),
+          getComments: () => Effect.succeed({ comments: [], nextCursor: null }),
+          comment: (input) =>
+            Effect.sync(() => {
+              posted.push({ scope: input.scope, key: input.key, body: input.body });
+            }),
+        };
+        const harness = yield* makeHarness({
+          trackers: [githubTracker],
+          issueOverrides: null,
+        });
+
+        const byUrl = yield* harness.call("comment_on_issue", {
+          url: "https://github.com/other/repo/issues/99",
+          body: "via url",
+        });
+        expect(byUrl).toMatchObject({ scope: "other/repo", key: "99" });
+
+        const byRepo = yield* harness.call("comment_on_issue", {
+          repository: "other/repo",
+          key: "#100",
+          body: "via repo",
+        });
+        expect(byRepo).toMatchObject({ scope: "other/repo", key: "100" });
+
+        expect(posted).toEqual([
+          { scope: "other/repo", key: "99", body: "via url" },
+          { scope: "other/repo", key: "100", body: "via repo" },
+        ]);
+      }),
+    ),
+  );
 });

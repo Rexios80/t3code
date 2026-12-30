@@ -12459,6 +12459,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           [NodeFS.realpathSync(hook)],
         );
         assert.deepEqual(approved?.commands, []);
+        assert.isUndefined(approved?.global);
         if ((yield* HostProcess.Platform) !== "win32") {
           // A file Git may not execute is not a hook it would run.
           NodeFS.chmodSync(hook, 0o644);
@@ -12488,6 +12489,43 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(NodeFS.readFileSync(ran, "utf8"), "second\n");
         assert.notEqual(yield* pushedTopic, "");
       }),
+    );
+
+    it.effect(
+      "marks pushHooks global when resolved from global core.hooksPath outside the repository",
+      () =>
+        Effect.gen(function* () {
+          if ((yield* HostProcess.Platform) === "win32") return;
+          const globalHooksDir = yield* makeTmpDir("git-global-hooks-");
+          const globalConfigFile = NodePath.join(
+            yield* makeTmpDir("git-global-config-"),
+            "gitconfig",
+          );
+          const globalHook = NodePath.join(globalHooksDir, "pre-push");
+          NodeFS.writeFileSync(globalHook, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+          NodeFS.writeFileSync(globalConfigFile, `[core]\n\thooksPath = ${globalHooksDir}\n`);
+
+          const repoA = yield* makeTmpDir("git-global-hooks-repo-a-");
+          const repoB = yield* makeTmpDir("git-global-hooks-repo-b-");
+          yield* initRepoWithCommit(repoA);
+          yield* initRepoWithCommit(repoB);
+
+          const env = yield* HostProcess.Environment;
+          const withGlobalConfig = Effect.provideService(HostProcess.Environment, {
+            ...env,
+            GIT_CONFIG_GLOBAL: globalConfigFile,
+            GIT_CONFIG_NOSYSTEM: "1",
+          });
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const hooksA = yield* driver.pushHooks(repoA).pipe(withGlobalConfig);
+          const hooksB = yield* driver.pushHooks(repoB).pipe(withGlobalConfig);
+
+          assert.isNotNull(hooksA);
+          assert.isNotNull(hooksB);
+          assert.isTrue(hooksA!.global);
+          assert.isTrue(hooksB!.global);
+          assert.equal(hooksA!.digest, hooksB!.digest);
+        }),
     );
 
     /** A checkout on `topic` with a remote to push to, and `push` under an approval for `digest`. */

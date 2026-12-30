@@ -155,6 +155,7 @@ export class GitPushHooksUnapprovedError extends Schema.TaggedError<GitPushHooks
     files: Schema.Array(Schema.String),
     commands: Schema.Array(Schema.Struct({ name: Schema.String, command: Schema.String })),
     digest: Schema.String,
+    global: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -1135,6 +1136,7 @@ export const make = Effect.gen(function* () {
           files: cause.cause.files,
           commands: cause.cause.commands,
           digest: cause.cause.digest,
+          ...(cause.cause.global === true ? { global: true } : {}),
         })
       : undefined;
   const createPrNeedsPush = Effect.fn("GitManager.createPrNeedsPush")(function* (
@@ -3151,29 +3153,264 @@ export const make = Effect.gen(function* () {
     cwd: string,
     status: { branch: string; upstreamRef: string | null; hasUpstream: boolean },
     changeRequestLabel: string,
+    options?: {
+      readonly requestedBase?: string | undefined;
+      readonly requestedRepository?: string | undefined;
+    },
   ) {
     const target = yield* gitCore.resolvePushTarget(cwd, status);
     if (!target) return;
-    const headContext = yield* resolveBranchHeadContext(cwd, {
+    const rawHeadContext = yield* resolveBranchHeadContext(cwd, {
       branch: status.branch,
       upstreamRef: `${target.remoteName}/${target.branchName}`,
       remoteName: target.remoteName,
     });
-    if (headContext.isCrossRepository) return;
-    const { baseBranch } = yield* resolvePrBase(
-      cwd,
-      status.branch,
-      status.upstreamRef,
-      headContext,
-    );
+    const isCrossRepository =
+      options?.requestedRepository !== undefined &&
+      rawHeadContext.headRepositoryNameWithOwner !== null
+        ? rawHeadContext.headRepositoryNameWithOwner.toLowerCase() !==
+          options.requestedRepository.toLowerCase()
+        : rawHeadContext.isCrossRepository;
+    if (isCrossRepository) return;
+    const headContext = { ...rawHeadContext, isCrossRepository };
+    const baseBranch =
+      options?.requestedBase ??
+      (yield* resolvePrBase(cwd, status.branch, status.upstreamRef, headContext)).baseBranch;
     if (baseBranch !== target.branchName) return;
-    if (yield* findOpenPr(cwd, headContext)) return;
+    if (
+      yield* findOpenPr(
+        cwd,
+        headContext,
+        undefined,
+        options?.requestedBase,
+        options?.requestedRepository,
+      )
+    )
+      return;
     return yield* new GitManagerError({
       operation: "runStackedAction",
       cwd,
       reason: "head-is-base",
       detail: `${baseBranch} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
     });
+  });
+
+  const hasRemoteTrackingBranch = (cwd: string, remoteName: string, branch: string) =>
+    gitCore
+      .execute({
+        operation: "GitManager.hasRemoteTrackingBranch",
+        cwd,
+        args: ["show-ref", "--verify", "--quiet", `refs/remotes/${remoteName}/${branch}`],
+        allowNonZeroExit: true,
+        timeoutMs: 5_000,
+      })
+      .pipe(
+        Effect.map((result) => result.exitCode === 0),
+        Effect.orElseSucceed(() => false),
+      );
+
+  const isOriginHeadNonUpstream = Effect.fn("GitManager.isOriginHeadNonUpstream")(function* (
+    cwd: string,
+  ) {
+    const headRefs = yield* gitCore
+      .execute({
+        operation: "GitManager.isOriginHeadNonUpstream.heads",
+        cwd,
+        args: [
+          "for-each-ref",
+          "--format=%(refname)%09%(symref)",
+          "refs/remotes/origin/HEAD",
+          "refs/remotes/upstream/HEAD",
+        ],
+        allowNonZeroExit: true,
+        timeoutMs: 5_000,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (headRefs === null || headRefs.exitCode !== 0) return false;
+    let originHead: string | null = null;
+    let upstreamHead: string | null = null;
+    for (const line of headRefs.stdout.split(/\r?\n/)) {
+      const [refName, symref] = line.split("\t");
+      if (refName === "refs/remotes/origin/HEAD" && symref?.startsWith("refs/remotes/origin/")) {
+        originHead = symref.slice("refs/remotes/origin/".length) || null;
+      } else if (
+        refName === "refs/remotes/upstream/HEAD" &&
+        symref?.startsWith("refs/remotes/upstream/")
+      ) {
+        upstreamHead = symref.slice("refs/remotes/upstream/".length) || null;
+      }
+    }
+    if (originHead === null || originHead === upstreamHead) return false;
+    const upstreamHasRefs =
+      upstreamHead !== null ||
+      (yield* gitCore
+        .execute({
+          operation: "GitManager.isOriginHeadNonUpstream.upstreamRefs",
+          cwd,
+          args: ["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/upstream"],
+          allowNonZeroExit: true,
+          timeoutMs: 5_000,
+        })
+        .pipe(
+          Effect.map((result) => result.exitCode === 0 && result.stdout.trim().length > 0),
+          Effect.orElseSucceed(() => false),
+        ));
+    if (!upstreamHasRefs) return false;
+    return !(yield* hasRemoteTrackingBranch(cwd, "upstream", originHead));
+  });
+
+  /**
+   * Resolves the target repository and matching local remote before pushing. On a fork checkout
+   * with both `origin` and `upstream` (and no explicit `gh-resolved` override), prefers `origin`
+   * when the requested base exists on `origin` (and not `upstream`) or when `origin/HEAD` points
+   * to a non-upstream branch.
+   */
+  const resolveCreatePullRequestTarget = Effect.fn("GitManager.resolveCreatePullRequestTarget")(
+    function* (
+      cwd: string,
+      requestedRepository: string | undefined,
+      requestedBase: string | undefined,
+    ): Effect.fn.Return<{
+      readonly repository: string | undefined;
+      readonly targetRemote: string | null;
+    }> {
+      const remoteNames = yield* readLookupRemotes(
+        cwd,
+        "GitManager.resolveCreatePullRequestTarget.remotes",
+      ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+      if (requestedRepository !== undefined) {
+        const wanted = requestedRepository.trim().toLowerCase();
+        for (const name of remoteNames) {
+          const context = yield* resolveRemoteRepositoryContext(cwd, name).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (context?.repositoryNameWithOwner?.toLowerCase() === wanted) {
+            return { repository: requestedRepository, targetRemote: name };
+          }
+        }
+        return { repository: requestedRepository, targetRemote: null };
+      }
+
+      const ghResolved = yield* gitCore
+        .execute({
+          operation: "GitManager.resolveCreatePullRequestTarget.ghResolved",
+          cwd,
+          args: ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"],
+          allowNonZeroExit: true,
+          timeoutMs: 5_000,
+        })
+        .pipe(
+          Effect.map((result) => (result.exitCode === 0 ? result.stdout : "")),
+          Effect.orElseSucceed(() => ""),
+        );
+      const markedLines = ghResolved
+        .split("\n")
+        .map((line) => /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim()))
+        .filter((match): match is RegExpExecArray => match !== null);
+
+      const hasOrigin = remoteNames.includes("origin");
+      const hasUpstream = remoteNames.includes("upstream");
+      if (markedLines.length === 0 && hasOrigin && hasUpstream) {
+        const originHeadNonUpstream = yield* isOriginHeadNonUpstream(cwd);
+        let preferOrigin = originHeadNonUpstream;
+        if (requestedBase !== undefined) {
+          const [originHasBase, upstreamHasBase] = yield* Effect.all([
+            hasRemoteTrackingBranch(cwd, "origin", requestedBase),
+            hasRemoteTrackingBranch(cwd, "upstream", requestedBase),
+          ]);
+          if (originHasBase && (!upstreamHasBase || originHeadNonUpstream)) {
+            preferOrigin = true;
+          }
+        }
+        if (preferOrigin) {
+          const originContext = yield* resolveRemoteRepositoryContext(cwd, "origin").pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          return {
+            repository: originContext?.repositoryNameWithOwner ?? undefined,
+            targetRemote: "origin",
+          };
+        }
+      }
+
+      if (markedLines.length === 1 && markedLines[0]![2] === "base") {
+        const markedRemote = markedLines[0]![1]!;
+        if (remoteNames.includes(markedRemote)) {
+          return { repository: undefined, targetRemote: markedRemote };
+        }
+      }
+      const targetRemote = hasUpstream
+        ? "upstream"
+        : hasOrigin
+          ? "origin"
+          : (remoteNames[0] ?? null);
+      return { repository: undefined, targetRemote };
+    },
+  );
+
+  /**
+   * Validates explicit repository / base branch targets before asking for push-hook approval or
+   * pushing, so invalid targets fail fast without side effects.
+   */
+  const validatePullRequestTargetBeforePush = Effect.fn(
+    "GitManager.validatePullRequestTargetBeforePush",
+  )(function* (
+    cwd: string,
+    target: { readonly repository: string | undefined; readonly targetRemote: string | null },
+    requestedRepository: string | undefined,
+    requestedBase: string | undefined,
+  ) {
+    if (requestedRepository === undefined && requestedBase === undefined) return;
+    if (requestedRepository !== undefined && requestedRepository.trim().length === 0) {
+      return yield* new GitManagerError({
+        operation: "createPullRequest",
+        cwd,
+        detail: "Target repository cannot be empty. Nothing was pushed.",
+      });
+    }
+    // Fast local path: if the target repository maps to a local remote and the requested base
+    // branch already exists in its remote-tracking refs, avoid an extra network round-trip.
+    if (
+      requestedBase !== undefined &&
+      target.targetRemote !== null &&
+      (yield* hasRemoteTrackingBranch(cwd, target.targetRemote, requestedBase))
+    ) {
+      return;
+    }
+    const provider = yield* sourceControlProvider(cwd);
+    if (provider.validateChangeRequestTarget !== undefined) {
+      yield* provider.validateChangeRequestTarget({
+        cwd,
+        ...(target.repository === undefined ? {} : { repository: target.repository }),
+        ...(requestedBase === undefined ? {} : { baseRefName: requestedBase }),
+      });
+      return;
+    }
+    if (requestedBase !== undefined && target.targetRemote !== null) {
+      const checked = yield* gitCore
+        .execute({
+          operation: "GitManager.validateBaseBranch",
+          cwd,
+          args: [
+            "ls-remote",
+            "--heads",
+            "--exit-code",
+            "--",
+            target.targetRemote,
+            `refs/heads/${requestedBase}`,
+          ],
+          allowNonZeroExit: true,
+          timeoutMs: 15_000,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (checked?.exitCode === 2) {
+        return yield* new GitManagerError({
+          operation: "createPullRequest",
+          cwd,
+          detail: `Base branch "${requestedBase}" does not exist on ${target.repository ?? target.targetRemote}. Nothing was pushed.`,
+        });
+      }
+    }
   });
 
   const verifyPublishedPrHead = Effect.fn("GitManager.verifyPublishedPrHead")(function* (
@@ -3716,17 +3953,29 @@ export const make = Effect.gen(function* () {
       requireUpstreamDivergence: true,
     });
     yield* requireHeadBranch(input, status.branch);
+    const prTarget = yield* resolveCreatePullRequestTarget(
+      input.cwd,
+      input.repository,
+      input.baseBranch,
+    );
+    yield* validatePullRequestTargetBeforePush(
+      input.cwd,
+      prTarget,
+      input.repository,
+      input.baseBranch,
+    );
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {
-      const hooks = yield* requireApprovedPushHooks(input.cwd, status.branch).pipe(
-        Effect.forkScoped,
-      );
       yield* ensurePrHeadIsNotBase(
         input.cwd,
         { ...status, branch: status.branch },
         (yield* changeRequestTermsFor(input.cwd)).shortLabelWithArticle,
+        {
+          requestedBase: input.baseBranch,
+          requestedRepository: prTarget.repository,
+        },
       );
-      yield* Fiber.join(hooks);
+      yield* requireApprovedPushHooks(input.cwd, status.branch);
     }
     const push = needsPush
       ? yield* pushCurrentBranch(input.cwd, status.branch, input.headBranch).pipe(
@@ -3764,7 +4013,7 @@ export const make = Effect.gen(function* () {
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),
         input.headBranch,
-        input.repository,
+        prTarget.repository,
       );
       if (!status.branch || (push === null && !status.hasUpstream)) return yield* opened;
       return yield* opened.pipe(

@@ -236,6 +236,16 @@ export class SourceControlProvider extends Context.Service<
       readonly context?: SourceControlProviderContext;
       readonly reference: string;
     }) => Effect.Effect<ChangeRequest, SourceControlProviderError>;
+    /**
+     * Validates that the target repository selector and optional base branch exist on the host
+     * before pushing or asking the user to approve push hooks.
+     */
+    readonly validateChangeRequestTarget?: (input: {
+      readonly cwd: string;
+      readonly context?: SourceControlProviderContext;
+      readonly repository?: string;
+      readonly baseRefName?: string;
+    }) => Effect.Effect<void, SourceControlProviderError>;
     /** Returns the change request as the host's reply describes it, or void when the reply lacks it. */
     readonly createChangeRequest: (input: {
       readonly cwd: string;

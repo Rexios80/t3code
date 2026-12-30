@@ -320,12 +320,27 @@ describe("IssueService", () => {
       expect(detail).toMatchObject({ writable: false, scope: "other/backend", key: "7" });
 
       yield* service.comment({ ...own, body: "ok" });
-      const refused = yield* service.comment({ ...external, body: "no" }).pipe(Effect.result);
+      // Cross-repo commenting is allowed on the same host (matching PullRequestService.comment).
+      yield* service.comment({ ...external, body: "cross-repo" });
+      expect(writes).toEqual(["acme/web#1", "other/backend#7"]);
+      // Repo-state mutations on external repositories remain read-only.
+      const refused = yield* service.setState({ ...external, state: "closed" }).pipe(Effect.result);
       expect(refused).toMatchObject({
         _tag: "Failure",
         failure: { _tag: "IssueOperationError", reason: "read-only" },
       });
-      expect(writes).toEqual(["acme/web#1"]);
+
+      expect(
+        yield* service.resolveRepositoryScope({
+          repository: "other/backend",
+          preferredProjectId: "web" as ProjectId,
+        }),
+      ).toMatchObject({
+        projectId: "web",
+        host: "github.com",
+        scope: "other/backend",
+        writable: false,
+      });
 
       // A link's port picks the server: the project bound with it, not a default-port namesake.
       const ported = yield* makeService({
@@ -410,7 +425,7 @@ describe("IssueService", () => {
         scope: "me/web",
         body: "ok",
       });
-      expect(writes).toEqual(["acme/web#1", "me/web#1"]);
+      expect(writes).toEqual(["acme/web#1", "other/backend#7", "me/web#1"]);
 
       // Another host is not reachable through this project's credentials at all.
       const elsewhere = yield* Effect.flip(service.detail({ ...own, host: "ghe.example.test" }));

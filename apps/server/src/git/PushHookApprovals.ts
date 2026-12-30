@@ -24,15 +24,24 @@ const encodePersisted = Schema.encodeSync(PersistedPushHookApprovalsJson);
 interface PushHookApprovalInput {
   readonly repoRoot: string;
   readonly digest: string;
+  /**
+   * When true, the resolved hook lives under global/system `core.hooksPath` outside the repo,
+   * so its approval is keyed globally by its digest (which already binds hookPath + sha256).
+   */
+  readonly global?: boolean | undefined;
 }
 
 const approvalKey = (repoRoot: string, digest: string) =>
   NodeCrypto.createHash("sha256").update(`${repoRoot}\0${digest}`).digest("hex");
 
+const globalApprovalKey = (digest: string) =>
+  NodeCrypto.createHash("sha256").update(`\0global\0${digest}`).digest("hex");
+
 /**
- * Repository-scoped push-hook digests a person has approved in T3 Code's UI, persisted across
- * calls, threads, worktrees, and restarts. Any edit to a covered hook file or configured command
- * produces a new digest and prompts again.
+ * Push-hook digests a person has approved in T3 Code's UI, persisted across calls, threads,
+ * worktrees, and restarts. Repo-local hooks are scoped per repository; hooks under a global
+ * `core.hooksPath` outside the repo are keyed globally by `(hookPath, sha256)`. Any edit to a
+ * covered hook file or configured command produces a new digest and prompts again.
  */
 export class PushHookApprovals extends Context.Service<
   PushHookApprovals,
@@ -53,16 +62,20 @@ const makeStore = Effect.fn("PushHookApprovals.makeStore")(function* (
   const persistLock = yield* Semaphore.make(1);
   const canonicalize =
     options?.canonicalizeRepoRoot ?? ((repoRoot: string) => Effect.succeed(repoRoot));
-  const keyOf = (input: PushHookApprovalInput) =>
+  const repoKeyOf = (input: PushHookApprovalInput) =>
     Effect.map(canonicalize(input.repoRoot), (repoRoot) => approvalKey(repoRoot, input.digest));
 
   return PushHookApprovals.of({
     isApproved: Effect.fn("PushHookApprovals.isApproved")(function* (input) {
-      const key = yield* keyOf(input);
-      return (yield* Ref.get(approved)).has(key);
+      const current = yield* Ref.get(approved);
+      if (input.global === true && current.has(globalApprovalKey(input.digest))) {
+        return true;
+      }
+      const key = yield* repoKeyOf(input);
+      return current.has(key);
     }),
     approve: Effect.fn("PushHookApprovals.approve")(function* (input) {
-      const key = yield* keyOf(input);
+      const key = input.global === true ? globalApprovalKey(input.digest) : yield* repoKeyOf(input);
       yield* persistLock.withPermits(1)(
         Effect.gen(function* () {
           const current = yield* Ref.get(approved);

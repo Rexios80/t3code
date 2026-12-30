@@ -73,6 +73,25 @@ const accepted = Effect.fnUntraced(function* (id: string | undefined, state?: st
 });
 
 /**
+ * Symmetric check for a non-accept reply: where the adapter shows T3 Code's own requests, a
+ * decline counts as "declined" only when the person actually declined in the app; a silent
+ * auto-decline/cancel without a recorded user answer reports "unconfirmed".
+ */
+const declined = Effect.fnUntraced(function* (id: string | undefined, state?: string) {
+  const requests = yield* threadRequests;
+  if (requests === undefined) return "declined" as const;
+  const { sessions, thread } = requests;
+  const request =
+    id === undefined ? undefined : yield* sessions.takeApprovalRequest(thread.threadId, id);
+  if (!(yield* sessions.areApprovalRequestsShown(thread.providerInstanceId))) {
+    return "declined" as const;
+  }
+  return request?.approved === false && (state === undefined || request.state === state)
+    ? ("declined" as const)
+    : ("unconfirmed" as const);
+});
+
+/**
  * Whether an "accepted" approval in this invocation was confirmed by a person in T3 Code's UI
  * rather than self-reported by an outside MCP client or an adapter that does not show requests.
  */
@@ -96,11 +115,7 @@ export const answered = Effect.fn("McpClientInput.answered")(function* (key: str
   if (answer === undefined || context?.requestState === undefined) return undefined;
   const { state, id } = sentState(context.requestState);
   if (answer.action === "accept") return { state, answer: yield* accepted(id, state) };
-  const requests = yield* threadRequests;
-  if (requests !== undefined && id !== undefined) {
-    yield* requests.sessions.forgetApprovalRequest(requests.thread.threadId, id);
-  }
-  return { state, answer: "declined" as const };
+  return { state, answer: yield* declined(id, state) };
 });
 
 /**
@@ -157,10 +172,11 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
       Effect.flatMap((client) => client.elicit(request)),
       Effect.scoped,
       Effect.flatMap(({ action }) =>
-        action === "accept" ? accepted(recorded) : Effect.succeed("declined" as const),
+        action === "accept" ? accepted(recorded) : declined(recorded),
       ),
-      // A request that ends without an answer is not an approval.
-      Effect.catchCause(() => Effect.succeed("declined" as const)),
+      // A failed elicitation was never declined by the person; report it as unconfirmed.
+      Effect.orElseSucceed(() => "unconfirmed" as const),
+      Effect.catchDefect(() => Effect.succeed("unconfirmed" as const)),
       Effect.ensuring(
         requests === undefined || recorded === undefined
           ? Effect.void
@@ -174,10 +190,7 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
   const sent = context.requestState === undefined ? undefined : sentState(context.requestState);
   if (answer !== undefined && sent?.state === input.state) {
     if (answer.action === "accept") return yield* accepted(sent.id, sent.state);
-    if (requests !== undefined && sent.id !== undefined) {
-      yield* requests.sessions.forgetApprovalRequest(requests.thread.threadId, sent.id);
-    }
-    return "declined";
+    return yield* declined(sent.id, sent.state);
   }
   if (requests !== undefined && sent?.id !== undefined) {
     yield* requests.sessions.forgetApprovalRequest(requests.thread.threadId, sent.id);
