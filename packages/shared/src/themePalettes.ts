@@ -1,4 +1,15 @@
-export const BUILT_IN_THEME_IDS = ["t3-chat", "grove", "ocean", "ember", "iris"] as const;
+import { FORK_DEFAULT_THEME_ID, OBSIDIAN_AURORA_THEME } from "./obsidianAuroraTheme.ts";
+
+export { FORK_DEFAULT_THEME_ID, OBSIDIAN_AURORA_THEME };
+
+export const BUILT_IN_THEME_IDS = [
+  "obsidian-aurora",
+  "t3-chat",
+  "grove",
+  "ocean",
+  "ember",
+  "iris",
+] as const;
 
 export const MOBILE_DEFAULT_THEME_ID = "t3-code";
 
@@ -737,6 +748,7 @@ export const IRIS_THEME: ThemeDefinition = {
 };
 
 export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
+  OBSIDIAN_AURORA_THEME,
   T3_CHAT_THEME,
   GROVE_THEME,
   OCEAN_THEME,
