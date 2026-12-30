@@ -15,6 +15,10 @@
   <a href="https://github.com/pingdotgg/t3code">Upstream T3 Code</a>
 </p>
 
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/64c9640b-7b39-4450-a754-04db23fbd51b" alt="R5 Code with the Obsidian Aurora theme" />
+</p>
+
 > [!IMPORTANT]
 > **Unofficial Fork:** R5 Code is an unofficial fork built from the open-source [T3 Code](https://github.com/pingdotgg/t3code) source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. For the official app and support, visit [t3.codes](https://t3.codes) or [pingdotgg/t3code](https://github.com/pingdotgg/t3code).
 
