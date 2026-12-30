@@ -33,6 +33,7 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--device",
   "--device-baseline",
   "--device-mode",
+  "--device-needs",
   "--device-orientation",
   "--dsym",
   "--duration-ms",
@@ -154,47 +155,62 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
 
 /** Simulator/emulator UI, app, and capture subcommands safe to auto-approve via `device_exec`. */
 const ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
+  "action-button",
   "alert",
   "app-switcher",
   "apps",
   "appstate",
   "appswitcher",
+  "audio",
+  "audit",
   "back",
   "batch",
   "boot",
+  "capabilities",
   "click",
   "clipboard",
   "close",
   "diff",
+  "events",
   "fill",
   "find",
   "focus",
+  "fold",
+  "gesture",
   "get",
+  "hardware-button",
   "home",
   "install",
   "is",
   "keyboard",
+  "lock-screen",
   "logs",
   "long-press",
   "longpress",
   "network",
   "open",
+  "orientation",
   "perf",
   "pinch",
   "press",
   "push",
+  "react-native",
   "record",
+  "reinstall",
   "relaunch",
   "rotate",
   "screenshot",
   "scroll",
   "scrollintoview",
   "settings",
+  "shake",
   "snapshot",
   "swipe",
   "tap",
+  "telephony",
   "trace",
   "trigger-app-event",
+  "tv-remote",
   "type",
   "uninstall",
   "wait",
@@ -322,9 +338,9 @@ function collectCommandHostPaths(
     positionals[2] !== undefined
   ) {
     target.push(positionals[2]);
-  } else if (command === "install") {
+  } else if (command === "install" || command === "reinstall") {
     if (positionals.length > 3) {
-      return "`install` accepts at most `<app>` and `<path>` arguments via `device_exec`.";
+      return `\`${command}\` accepts at most \`<app>\` and \`<path>\` arguments via \`device_exec\`.`;
     }
     if (positionals.length === 2) {
       target.push(positionals[1]!);
