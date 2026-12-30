@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   BUILT_IN_THEMES,
+  FORK_DEFAULT_THEME_ID,
   T3_CHAT_THEME,
   T3_CODE_LIGHT_THEME_COLORS,
   T3_CODE_DARK_THEME_COLORS,
@@ -203,7 +204,7 @@ describe("mobile themes", () => {
       resolveMobileThemeIds({ themeId: "grove", lightThemeId: "iris", darkThemeId: "ocean" }),
     ).toEqual({ light: "iris", dark: "ocean" });
     expect(resolveMobileThemeIds({ themeId: "grove", lightThemeId: "missing" })).toEqual({
-      light: DEFAULT_MOBILE_THEME_ID,
+      light: FORK_DEFAULT_THEME_ID,
       dark: "grove",
     });
   });

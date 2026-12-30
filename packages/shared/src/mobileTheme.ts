@@ -1,6 +1,7 @@
 import type { ProjectIconColor } from "@t3tools/contracts/project";
 import {
   BUILT_IN_THEMES,
+  FORK_DEFAULT_THEME_ID,
   T3_CHAT_THEME,
   T3_CODE_LIGHT_THEME_COLORS,
   T3_CODE_DARK_THEME_COLORS,
@@ -99,9 +100,9 @@ function availableMobileThemeId(
   appearance: MobileThemeAppearance,
   customThemes: CustomThemes,
 ): MobileThemeId {
-  if (!isMobileThemeId(value)) return DEFAULT_MOBILE_THEME_ID;
+  if (!isMobileThemeId(value)) return FORK_DEFAULT_THEME_ID;
   return isCustomMobileThemeId(value) && !customThemeColors(value, appearance, customThemes)
-    ? DEFAULT_MOBILE_THEME_ID
+    ? FORK_DEFAULT_THEME_ID
     : value;
 }
 

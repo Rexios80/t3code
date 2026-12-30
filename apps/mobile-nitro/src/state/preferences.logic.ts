@@ -28,7 +28,7 @@ import {
   type MobileThemeId,
   readSavedMobileThemes,
 } from "@t3tools/shared/mobileTheme";
-import type { ThemeDefinition } from "@t3tools/shared/themePalettes";
+import { FORK_DEFAULT_THEME_ID, type ThemeDefinition } from "@t3tools/shared/themePalettes";
 
 import { NAVIGATION_TAB_ORDER, type NavigationTab } from "../navigation/navigationTabs.ts";
 
@@ -349,8 +349,8 @@ export type Preferences = typeof Preferences.Type;
 export const DEFAULT_PREFERENCES: Preferences = {
   language: "en",
   theme: "auto",
-  lightThemeId: "t3-code",
-  darkThemeId: "t3-code",
+  lightThemeId: FORK_DEFAULT_THEME_ID,
+  darkThemeId: FORK_DEFAULT_THEME_ID,
   customThemes: [],
   toolCallVisibility: "showAll",
   fontId: null,

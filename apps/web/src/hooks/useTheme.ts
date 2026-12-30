@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import {
   applyThemePalette,
   CUSTOM_THEMES_STORAGE_KEY,
+  FORK_DEFAULT_THEME_ID,
   invalidateCustomThemes,
   canonicalThemePreference,
   isKnownThemePreference,
@@ -41,7 +42,7 @@ type DesktopThemeBridge = Pick<DesktopBridge, "setTheme">;
 const STORAGE_KEY = "t3code:theme";
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 const DEFAULT_THEME_SNAPSHOT: ThemeSnapshot = {
-  theme: "system",
+  theme: FORK_DEFAULT_THEME_ID,
   resolvedTheme: "light",
   systemDark: false,
   followSystem: true,
@@ -142,8 +143,19 @@ function getSystemDark() {
   );
 }
 
+function hasStoredKnownThemePreference(onReadFailure?: () => void): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    return raw !== null && isKnownThemePreference(raw);
+  } catch {
+    onReadFailure?.();
+    return false;
+  }
+}
+
 function readStoredFollowSystem(theme: Theme, onReadFailure?: () => void): boolean {
-  if (typeof window === "undefined") return theme === "system";
+  if (typeof window === "undefined") return theme === "system" || theme === FORK_DEFAULT_THEME_ID;
 
   try {
     const raw = window.localStorage.getItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY);
@@ -153,7 +165,7 @@ function readStoredFollowSystem(theme: Theme, onReadFailure?: () => void): boole
     onReadFailure?.();
   }
 
-  return theme === "system";
+  return theme === "system" || !hasStoredKnownThemePreference(onReadFailure);
 }
 
 function isThemePreferenceMode(value: string | null): value is ThemePreferenceMode {

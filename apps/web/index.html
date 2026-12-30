@@ -49,9 +49,27 @@
             chrome: "oklch(0.22813 0.020366 307.469)",
           },
         };
+        const FORK_DEFAULT_THEME_ID = "obsidian-aurora";
+        const BUILT_IN_THEME_BASE_APPEARANCES = {
+          "obsidian-aurora": "dark",
+        };
         // Keep this small boot-time copy in sync with the built-in palettes so
         // the selected theme is visible before the app has mounted.
         const BUILT_IN_THEME_PALETTES = {
+          "obsidian-aurora": {
+            light: {
+              background: "#f6f9fc",
+              foreground: "#0f172a",
+              accent: "#0a7c73",
+              chrome: "#ebf1f7",
+            },
+            dark: {
+              background: "#0b0f19",
+              foreground: "#e6eefc",
+              accent: "#2ef2d0",
+              chrome: "#080b13",
+            },
+          },
           "t3-chat": {
             light: {
               background: "oklch(0.982446 0.010114 325.653)",
@@ -133,6 +151,7 @@
           "system",
           "light",
           "dark",
+          "obsidian-aurora",
           "t3-chat",
           "grove",
           "ocean",
@@ -246,9 +265,16 @@
             storedTheme === "dark" ||
             storedTheme === "system" ||
             themeModes !== null;
-          const theme = isKnownTheme && storedTheme ? storedTheme : "system";
-          const isThemed = isKnownTheme && themeModes !== null;
-          const baseAppearance = customTheme ? customTheme.appearance : "light";
+          const usesForkDefault = !isKnownTheme;
+          const theme = isKnownTheme && storedTheme ? storedTheme : FORK_DEFAULT_THEME_ID;
+          const effectiveBaseThemeId = usesForkDefault ? FORK_DEFAULT_THEME_ID : themeId;
+          const effectiveThemeModes = usesForkDefault
+            ? BUILT_IN_THEME_MODES[FORK_DEFAULT_THEME_ID]
+            : themeModes;
+          const isThemed = effectiveThemeModes !== null;
+          const baseAppearance = customTheme
+            ? customTheme.appearance
+            : (BUILT_IN_THEME_BASE_APPEARANCES[effectiveBaseThemeId] ?? "light");
           const systemMode = prefersDark ? "dark" : "light";
           const storedAppearanceMode = window.localStorage.getItem(
             THEME_APPEARANCE_MODE_STORAGE_KEY,
@@ -262,7 +288,7 @@
               ? "system"
               : storedFollowSystem === "false"
                 ? preferenceMode
-                : theme === "system"
+                : theme === "system" || usesForkDefault
                   ? "system"
                   : preferenceMode;
           // A valid mix half for the wanted appearance takes over: it decides
@@ -296,10 +322,10 @@
           const themeMode = !isThemed
             ? null
             : appearanceMode === "system"
-              ? themeModes.includes(systemMode)
+              ? effectiveThemeModes.includes(systemMode)
                 ? systemMode
                 : baseAppearance
-              : themeModes.includes(appearanceMode)
+              : effectiveThemeModes.includes(appearanceMode)
                 ? appearanceMode
                 : baseAppearance;
           const isDark =
@@ -311,7 +337,7 @@
                   ? prefersDark
                   : appearanceMode === "dark";
           const effectiveIsThemed = halfThemeId !== null || isThemed;
-          const effectiveThemeId = halfThemeId ?? themeId;
+          const effectiveThemeId = halfThemeId ?? effectiveBaseThemeId;
           const effectiveCustomTheme = halfThemeId !== null ? halfCustomTheme : customTheme;
           const effectiveThemeMode = halfThemeId !== null ? wantedMode : themeMode;
           const customColors =
@@ -354,7 +380,8 @@
           }
           // A resolved half is a selection even when the base theme is gone
           // (deleting the base leaves the mix pointing at a real theme).
-          const hasSelection = halfThemeId !== null || (isKnownTheme && storedTheme !== null);
+          const hasSelection =
+            halfThemeId !== null || (isKnownTheme && storedTheme !== null) || usesForkDefault;
           if (hasSelection) {
             document.documentElement.dataset.themeSelected = "true";
           } else {
