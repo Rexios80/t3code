@@ -1,7 +1,8 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type {
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2ThreadProjection,
+import {
+  isRuntimeRequestPendingAutoReview,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -785,7 +786,7 @@ export function makePendingRequestsSelector() {
     if (!sameRequests) {
       previousSourceRequests = projection.runtimeRequests;
       pendingRequests = projection.runtimeRequests.filter(
-        (request) => request.status === "pending",
+        (request) => request.status === "pending" && !isRuntimeRequestPendingAutoReview(request),
       );
       pendingIds = new Set(pendingRequests.map((request) => request.id));
     }

@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
@@ -240,6 +241,17 @@ export interface EventSinkV2Shape {
   /** Commits only if the stored subagent still equals expected. */
   readonly writeIfSubagentUnchanged: (input: {
     readonly expected: OrchestrationV2Subagent;
+    readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+  }) => Effect.Effect<
+    {
+      readonly committed: boolean;
+      readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+    },
+    EventSinkV2Error
+  >;
+  /** Commits only if the stored runtime request still equals expected. */
+  readonly writeIfRuntimeRequestUnchanged: (input: {
+    readonly expected: OrchestrationV2RuntimeRequest;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<
     {
@@ -1376,6 +1388,26 @@ const layerBase: Layer.Layer<
       );
     });
 
+    const writeIfRuntimeRequestUnchangedEffect = Effect.fn(
+      "orchestrationV2.EventSink.writeIfRuntimeRequestUnchanged",
+    )(function* (input: Parameters<EventSinkV2Shape["writeIfRuntimeRequestUnchanged"]>[0]) {
+      yield* Effect.annotateCurrentSpan({
+        "orchestration_v2.event_count": input.events.length,
+        "orchestration_v2.runtime_request_id": input.expected.id,
+      });
+      const expectedJson = yield* ProjectionStore.encodeRuntimeRequestPayload(input.expected);
+      return yield* writeIfStoredPayloadMatches(
+        sql<{ readonly payload_json: string }>`
+          SELECT payload_json
+          FROM orchestration_v2_projection_runtime_requests
+          WHERE runtime_request_id = ${input.expected.id}
+          LIMIT 1
+        `,
+        expectedJson,
+        input.events,
+      );
+    });
+
     const existingCommandResult =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (commandId: CommandId) {
@@ -1922,6 +1954,12 @@ const layerBase: Layer.Layer<
         ),
       writeIfSubagentUnchanged: (input) =>
         writeIfSubagentUnchangedEffect(input).pipe(
+          Effect.mapError(
+            (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
+          ),
+        ),
+      writeIfRuntimeRequestUnchanged: (input) =>
+        writeIfRuntimeRequestUnchangedEffect(input).pipe(
           Effect.mapError(
             (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
           ),

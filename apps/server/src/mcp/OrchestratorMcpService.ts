@@ -16,6 +16,7 @@ import {
   sideChatContextThreadId,
   idleCompactionOf,
   isOrchestrationV2WorkActive,
+  isRuntimeRequestPendingAutoReview,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
   type OrchestrationV2ForceStopThreadResult,
@@ -927,6 +928,7 @@ function pendingTaskApproval(
     if (
       request.status !== "pending" ||
       request.responseCapability.type !== "live" ||
+      isRuntimeRequestPendingAutoReview(request) ||
       !isApprovalRequestKind(request.kind)
     ) {
       continue;
@@ -1508,7 +1510,7 @@ function threadDetail(
     runCount,
     itemCount,
     pendingRequestCount: projection.runtimeRequests.filter(
-      (request) => request.status === "pending",
+      (request) => request.status === "pending" && !isRuntimeRequestPendingAutoReview(request),
     ).length,
     ...(pendingQuestionRequestIds.length === 0 ? {} : { pendingQuestionRequestIds }),
     archived: projection.thread.archivedAt !== null,

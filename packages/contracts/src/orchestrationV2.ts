@@ -1693,6 +1693,17 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
+/** True while a live pending request is awaiting server-side auto-review before surfacing to the user. */
+export function isRuntimeRequestPendingAutoReview(
+  request: Pick<OrchestrationV2RuntimeRequest, "status" | "responseCapability">,
+): boolean {
+  return (
+    request.status === "pending" &&
+    request.responseCapability.type === "live" &&
+    request.responseCapability.allowAutoReview === true
+  );
+}
+
 /** Live questions a running provider turn waits on. A message steered into that turn never reaches them. */
 export function liveQuestionRequestIds(projection: {
   readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;

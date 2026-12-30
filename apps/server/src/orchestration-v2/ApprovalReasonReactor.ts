@@ -1,9 +1,10 @@
 import { CommandId, type ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
-import type {
-  OrchestrationV2AppThread,
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2TurnItem,
+import {
+  isRuntimeRequestPendingAutoReview,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -359,6 +360,54 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const escalateAutoReview = Effect.fn("ApprovalReasonReactor.escalateAutoReview")(
+    function* (threadId: ThreadId, requestId: ApprovalRequestTurnItem["requestId"]) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const runtimeRequest = yield* projections.getRuntimeRequest(threadId, requestId);
+        if (
+          runtimeRequest === undefined ||
+          runtimeRequest.status !== "pending" ||
+          runtimeRequest.responseCapability.type !== "live" ||
+          runtimeRequest.responseCapability.allowAutoReview !== true
+        ) {
+          return;
+        }
+        const { allowAutoReview: _omit, ...responseCapability } = runtimeRequest.responseCapability;
+        const id = yield* idAllocator.allocate.event({ threadId });
+        const now = yield* DateTime.now;
+        const write = yield* eventSink.writeIfRuntimeRequestUnchanged({
+          expected: runtimeRequest,
+          events: [
+            {
+              id,
+              type: "runtime-request.updated",
+              threadId,
+              nodeId: runtimeRequest.nodeId,
+              occurredAt: now,
+              payload: {
+                ...runtimeRequest,
+                responseCapability,
+              },
+            },
+          ],
+        });
+        if (write.committed) return;
+      }
+    },
+    (effect, threadId, requestId) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Failed to escalate auto-review runtime request", {
+                threadId,
+                requestId,
+                errorTag: errorTagFromCause(cause),
+              }),
+        ),
+      ),
+  );
+
   const writeApprovalUpdate = Effect.fn("ApprovalReasonReactor.writeApprovalUpdate")(function* (
     threadId: ThreadId,
     expected: ApprovalRequestTurnItem,
@@ -487,7 +536,7 @@ const make = Effect.gen(function* () {
   ) {
     // Uninterruptible so the runtime-request.updated event emitted by our own dispatch
     // cannot interrupt commitCommand/logging via FiberMap.remove in start().
-    yield* Effect.uninterruptible(
+    return yield* Effect.uninterruptible(
       engine
         .dispatch({
           type: "runtime-request.respond",
@@ -506,6 +555,7 @@ const make = Effect.gen(function* () {
               requestKind: item.requestKind,
             }),
           ),
+          Effect.as(true),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.interrupt
@@ -513,7 +563,7 @@ const make = Effect.gen(function* () {
                   threadId,
                   requestId: item.requestId,
                   errorTag: errorTagFromCause(cause),
-                }),
+                }).pipe(Effect.as(false)),
           ),
         ),
     );
@@ -525,7 +575,10 @@ const make = Effect.gen(function* () {
       if (thread === null || thread.deletedAt !== null) return;
 
       const project = yield* projects.get(thread.projectId);
-      if (Option.isNone(project)) return;
+      if (Option.isNone(project)) {
+        yield* escalateAutoReview(threadId, item.requestId);
+        return;
+      }
 
       const key = `${threadId}:${item.requestId}`;
       const worktreePath = thread.worktreePath;
@@ -537,7 +590,10 @@ const make = Effect.gen(function* () {
 
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const pending = yield* loadPendingApproval(threadId, item.id, item.requestId);
-        if (pending === undefined) return;
+        if (pending === undefined) {
+          yield* escalateAutoReview(threadId, item.requestId);
+          return;
+        }
         const { item: initial, allowAutoReview } = pending;
         const contentKey = approvalContentKey(initial);
         recordAttempt(key, contentKey);
@@ -567,7 +623,10 @@ const make = Effect.gen(function* () {
             reason: `Read-only MCP tool (${tier1ToolName}) auto-approved.`,
           });
           if (!write.committed) continue;
-          yield* dispatchAutoApprove(threadId, initial);
+          const approved = yield* dispatchAutoApprove(threadId, initial);
+          if (!approved) {
+            yield* escalateAutoReview(threadId, initial.requestId);
+          }
           return;
         }
         if (initial.reasonGenerating !== true) {
@@ -575,6 +634,9 @@ const make = Effect.gen(function* () {
             reasonGenerating: true,
           });
           if (!startWrite.committed) continue;
+        }
+        if (!classifyAuto && allowAutoReview) {
+          yield* escalateAutoReview(threadId, initial.requestId);
         }
 
         const settings = resolveProjectSettings(
@@ -599,24 +661,36 @@ const make = Effect.gen(function* () {
         );
 
         const currentPending = yield* loadPendingApproval(threadId, item.id, item.requestId);
-        if (currentPending === undefined) return;
+        if (currentPending === undefined) {
+          yield* escalateAutoReview(threadId, item.requestId);
+          return;
+        }
         const { item: current, allowAutoReview: stillAllowed } = currentPending;
         if (approvalContentKey(current) !== contentKey) continue;
 
         const write = yield* writeApprovalUpdate(threadId, current, { reason: result.reason });
         if (write.committed) {
           if (classifyAuto && stillAllowed && result.decision === "allow") {
-            yield* dispatchAutoApprove(threadId, current);
-          } else if (classifyAuto) {
-            yield* Effect.logDebug("Classifier escalated runtime request to user", {
-              threadId,
-              requestId: current.requestId,
-              requestKind: current.requestKind,
-            });
+            const approved = yield* dispatchAutoApprove(threadId, current);
+            if (!approved) {
+              yield* escalateAutoReview(threadId, current.requestId);
+            }
+          } else {
+            if (stillAllowed) {
+              yield* escalateAutoReview(threadId, current.requestId);
+            }
+            if (classifyAuto) {
+              yield* Effect.logDebug("Classifier escalated runtime request to user", {
+                threadId,
+                requestId: current.requestId,
+                requestKind: current.requestKind,
+              });
+            }
           }
           return;
         }
       }
+      yield* escalateAutoReview(threadId, item.requestId);
     },
     (effect, threadId, item) =>
       effect.pipe(
@@ -630,11 +704,14 @@ const make = Effect.gen(function* () {
               }).pipe(
                 Effect.andThen(
                   Effect.gen(function* () {
-                    const current = yield* projections.getTurnItem({ threadId, itemId: item.id });
+                    const current = yield* projections
+                      .getTurnItem({ threadId, itemId: item.id })
+                      .pipe(Effect.orElseSucceed(() => undefined));
                     if (isEligibleApproval(current) && current.reasonGenerating === true) {
-                      yield* writeApprovalUpdate(threadId, current, {});
+                      yield* writeApprovalUpdate(threadId, current, {}).pipe(Effect.ignoreCause);
                     }
-                  }).pipe(Effect.ignoreCause),
+                    yield* escalateAutoReview(threadId, item.requestId);
+                  }),
                 ),
               ),
         ),
@@ -668,6 +745,9 @@ const make = Effect.gen(function* () {
                 return;
               }
               if (!isEligibleApproval(item) || !hasExplainableContent(item)) {
+                if (!(yield* FiberMap.has(runs, key))) {
+                  yield* escalateAutoReview(event.threadId, item.requestId);
+                }
                 return;
               }
               yield* scheduleApproval(event.threadId, item);
@@ -679,14 +759,20 @@ const make = Effect.gen(function* () {
                 yield* FiberMap.remove(runs, key);
                 return;
               }
+              const pendingAutoReview = isRuntimeRequestPendingAutoReview(event.payload);
               // Some adapters publish the turn item before the runtime request; re-run once pending.
               const context = yield* projections
                 .getRuntimeResponseContext(event.threadId, event.payload.id)
                 .pipe(Effect.orElseSucceed(() => undefined));
               const item = context?.item;
+              if (item === undefined) return;
               if (isEligibleApproval(item) && hasExplainableContent(item)) {
-                attempted.delete(key);
-                yield* scheduleApproval(event.threadId, item);
+                if (pendingAutoReview || !attempted.has(key)) {
+                  attempted.delete(key);
+                  yield* scheduleApproval(event.threadId, item);
+                }
+              } else if (pendingAutoReview && !(yield* FiberMap.has(runs, key))) {
+                yield* escalateAutoReview(event.threadId, event.payload.id);
               }
               return;
             }

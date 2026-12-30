@@ -31,6 +31,7 @@ import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   findProviderHandoffAtRewindBoundary,
+  isRuntimeRequestPendingAutoReview,
   type OrchestrationV2ProviderTurn,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -1711,7 +1712,9 @@ export function presentThreadShellFromProjection(
   const runtime =
     live.runtime === null ? null : { ...live.runtime, updatedAt: DateTime.formatIso(updatedAt) };
   const pendingRuntimeRequest =
-    projection.runtimeRequests.findLast((request) => request.status === "pending") ?? null;
+    projection.runtimeRequests.findLast(
+      (request) => request.status === "pending" && !isRuntimeRequestPendingAutoReview(request),
+    ) ?? null;
   // Direct links can hydrate detail before the thread enters the shell index.
   return {
     ...presentThreadShell(environmentId, {
