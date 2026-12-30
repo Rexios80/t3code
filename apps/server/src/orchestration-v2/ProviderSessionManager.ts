@@ -106,7 +106,7 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
-  canSuggestPrompt,
+  canSuggestFallbackPrompt,
   formatPromptSuggestionContext,
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
@@ -4890,7 +4890,7 @@ export const layerWithOptions = (
             if (
               Option.isNone(textGeneration) ||
               Option.isNone(serverSettings) ||
-              !canSuggestPrompt(input)
+              !canSuggestFallbackPrompt(input)
             ) {
               return;
             }
@@ -4919,9 +4919,18 @@ export const layerWithOptions = (
               if (records.thread.deletedAt !== null || records.thread.archivedAt !== null) {
                 return;
               }
-              const conversation = formatPromptSuggestionContext(
-                records.messages.filter((message) => !message.streaming),
-              );
+              const completedMessages = records.messages.filter((message) => !message.streaming);
+              if (
+                !completedMessages.some(
+                  (message) =>
+                    message.role === "assistant" &&
+                    message.runId === input.runId &&
+                    (message.text.trim().length > 0 || message.attachments.length > 0),
+                )
+              ) {
+                return;
+              }
+              const conversation = formatPromptSuggestionContext(completedMessages);
               if (conversation.length === 0) return;
               let emitted = false;
               yield* recordPromptSuggestion(input.appThread.id, input.runId, "", "generating");

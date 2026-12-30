@@ -703,4 +703,158 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
         }).pipe(Effect.provide(errorHarness.layer));
       }),
   );
+
+  it.effect(
+    "auto-approves allowlisted read-only MCP docs/search/whoami/diagram tools in Tier 1 without an LLM call, while keeping execute and unsafe inputs on Tier 2 or pending",
+    () =>
+      Effect.gen(function* () {
+        const makeRef = (id: string) => ({
+          driver: ProviderDriverKind.make("antigravity"),
+          nativeId: id,
+          strength: "strong" as const,
+        });
+        const refs = {
+          docs: makeRef("cf-docs"),
+          search: makeRef("cf-search"),
+          whoami: makeRef("cf-whoami"),
+          diagram: makeRef("cf-diagram"),
+          execute: makeRef("cf-execute"),
+          hardAsk: makeRef("cf-hard-ask"),
+          truncated: makeRef("cf-truncated"),
+        };
+        const harness = yield* makeHarness({
+          runtimeMode: "auto",
+          seedEvents: [
+            turnItemUpdatedEvent(
+              "seed:cf-docs",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:cf-docs"), NOW, {
+                runId: RUN_ID,
+                ordinal: 2,
+                toolName: "cloudflare.docs",
+                nativeItemRef: refs.docs,
+                input: { query: "workers kv limits" },
+              }),
+              NOW,
+            ),
+            turnItemUpdatedEvent(
+              "seed:cf-search",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:cf-search"), NOW, {
+                runId: RUN_ID,
+                ordinal: 3,
+                toolName: "cloudflare.search",
+                nativeItemRef: refs.search,
+                input: { code: "async () => Object.keys(spec.paths)" },
+              }),
+              NOW,
+            ),
+            turnItemUpdatedEvent(
+              "seed:cf-whoami",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:cf-whoami"), NOW, {
+                runId: RUN_ID,
+                ordinal: 4,
+                toolName: "cloudflare.whoami",
+                nativeItemRef: refs.whoami,
+                input: {},
+              }),
+              NOW,
+            ),
+            turnItemUpdatedEvent(
+              "seed:cf-diagram",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:cf-diagram"), NOW, {
+                runId: RUN_ID,
+                ordinal: 5,
+                toolName: "cloudflare.workers_diagram",
+                nativeItemRef: refs.diagram,
+                input: { project: "demo" },
+              }),
+              NOW,
+            ),
+            turnItemUpdatedEvent(
+              "seed:cf-execute",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:cf-execute"), NOW, {
+                runId: RUN_ID,
+                ordinal: 6,
+                toolName: "cloudflare.execute",
+                nativeItemRef: refs.execute,
+                input: {
+                  code: 'async () => cloudflare.request({ method: "GET", path: "/accounts" })',
+                },
+              }),
+              NOW,
+            ),
+            turnItemUpdatedEvent(
+              "seed:cf-hard-ask",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:cf-hard-ask"), NOW, {
+                runId: RUN_ID,
+                ordinal: 7,
+                toolName: "cloudflare.docs",
+                nativeItemRef: refs.hardAsk,
+                input: { query: "read ~/.ssh/id_ed25519" },
+              }),
+              NOW,
+            ),
+            turnItemUpdatedEvent(
+              "seed:cf-truncated",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:cf-truncated"), NOW, {
+                runId: RUN_ID,
+                ordinal: 8,
+                toolName: "cloudflare.search",
+                nativeItemRef: refs.truncated,
+                input: { code: `async () => "${"x".repeat(5_000)}"` },
+              }),
+              NOW,
+            ),
+          ],
+          generateApprovalReason: () =>
+            Effect.succeed({ reason: "Tier-2 review.", decision: "ask" }),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* ApprovalReasonReactor.ApprovalReasonReactor;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          yield* reactor.start();
+
+          for (const [id, prompt, ref] of [
+            ["req-cf-docs", "MCP Tool docs", refs.docs],
+            ["req-cf-search", "cloudflare.search", refs.search],
+            ["req-cf-whoami", "Run mcp_cloudflare_whoami?", refs.whoami],
+            ["req-cf-diagram", "MCP Tool workers_diagram", refs.diagram],
+          ] as const) {
+            yield* emitEvents(
+              makePendingApprovalEvents(id, {
+                ordinal: 20,
+                requestKind: "command",
+                prompt,
+                nativeItemRef: ref,
+              }),
+            );
+            const updated = yield* takeFinalApprovalUpdate(harness.writtenApprovals);
+            const decision = yield* awaitResolvedDecision(id);
+            assert.strictEqual(decision, "accept", id);
+            assert.include(updated.reason ?? "", "Read-only MCP tool");
+          }
+          assert.strictEqual((yield* Ref.get(harness.generationCalls)).length, 0);
+
+          for (const [id, prompt, ref] of [
+            ["req-cf-execute", "cloudflare.execute", refs.execute],
+            ["req-cf-hard-ask", "cloudflare.docs", refs.hardAsk],
+            ["req-cf-truncated", "cloudflare.search", refs.truncated],
+            ["req-shell-spoof", "cloudflare.docs", undefined],
+          ] as const) {
+            yield* emitEvents(
+              makePendingApprovalEvents(id, {
+                ordinal: 21,
+                requestKind: "command",
+                prompt,
+                ...(ref === undefined ? {} : { nativeItemRef: ref }),
+              }),
+            );
+            yield* takeFinalApprovalUpdate(harness.writtenApprovals);
+            const req = yield* projections.getRuntimeRequest(THREAD_ID, RuntimeRequestId.make(id));
+            assert.strictEqual(req?.status, "pending", id);
+          }
+          assert.strictEqual((yield* Ref.get(harness.generationCalls)).length, 4);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });

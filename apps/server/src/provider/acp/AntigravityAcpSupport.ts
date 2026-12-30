@@ -242,8 +242,9 @@ export function antigravityPermissionMode(runtimeMode: RuntimeMode): string {
  * policy, so permission changes apply on the next turn without a restart.
  */
 // Only calls that name T3's server: before agy 1.5.8 "Running <tool>" names no server, so another
-// MCP server's tool of the same name would pass.
-const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_t3-code_(?<tool>[A-Za-z0-9_]+)\??$/;
+// MCP server's tool of the same name would pass. agy also keeps duplicate session copies as `t3-code_<8hex>`.
+const ANTIGRAVITY_T3_MCP_SERVER = /^t3-code(?:_[0-9a-f]{8})?$/;
+const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_t3-code(?:_[0-9a-f]{8})?_(?<tool>[A-Za-z0-9_]+)\??$/;
 
 // call_mcp_tool is the one call whose rawInput names a server and tool; in every other call
 // rawInput is the tool's own arguments.
@@ -270,7 +271,8 @@ function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionReq
   const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
   if (proxiedTool !== undefined) {
     return (
-      rawInput?.ServerName === "t3-code" &&
+      typeof rawInput?.ServerName === "string" &&
+      ANTIGRAVITY_T3_MCP_SERVER.test(rawInput.ServerName) &&
       rawInput.ToolName === proxiedTool &&
       isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments))
     );

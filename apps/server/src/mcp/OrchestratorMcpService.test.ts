@@ -2039,7 +2039,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
-  it.effect("keeps a secret request pending for its ten-minute default", () =>
+  it.effect("keeps a secret request pending for its fifteen-minute default", () =>
     Effect.gen(function* () {
       const pending = yield* Deferred.make<void>();
       const returned = yield* Deferred.make<void>();
@@ -2056,7 +2056,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             Effect.forkChild,
           );
         yield* Deferred.await(pending);
-        yield* TestClock.adjust(Duration.millis(600_000 - 1));
+        yield* TestClock.adjust(Duration.millis(900_000 - 1));
         assert.isFalse(yield* Deferred.isDone(returned));
         assert.deepEqual(yield* Ref.get(statuses), ["pending"]);
         yield* TestClock.adjust(Duration.millis(1));

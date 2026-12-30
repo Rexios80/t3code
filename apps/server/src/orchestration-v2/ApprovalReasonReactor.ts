@@ -75,6 +75,49 @@ const HARD_ASK_PATTERNS: ReadonlyArray<RegExp> = [
   /\b(?:dd\s+[^\n]*\bof=\/dev\/|mkfs(?:\.[a-z0-9]+)?\b|diskutil\s+erase)/i,
 ];
 
+// Strictly read-only MCP documentation/inspection tools eligible for 0 ms Tier-1 allow.
+const TIER1_READ_ONLY_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "docs",
+  "search",
+  "search_docs",
+  "search_documentation",
+  "read_docs",
+  "get_docs",
+  "get_documentation",
+  "whoami",
+  "workers_diagram",
+]);
+
+const MCP_QUALIFIED_TOOL_NAME = /^(?<server>[a-z][a-z0-9_-]*)\.(?<tool>[a-z][a-z0-9_-]*)$/i;
+
+const resolveTier1ReadOnlyMcpTool = (
+  approval: ApprovalRequestTurnItem,
+  matchedTool: DynamicToolTurnItem | undefined,
+): string | undefined => {
+  if (matchedTool === undefined) return undefined;
+  const toolName = matchedTool.toolName?.trim();
+  if (!toolName) return undefined;
+  const match = MCP_QUALIFIED_TOOL_NAME.exec(toolName);
+  const server = match?.groups?.server?.toLowerCase();
+  const tool = match?.groups?.tool?.toLowerCase();
+  if (server === undefined || tool === undefined || !TIER1_READ_ONLY_MCP_TOOL_NAMES.has(tool)) {
+    return undefined;
+  }
+  const rawPrompt = approval.prompt?.trim();
+  if (rawPrompt) {
+    const firstLine = (rawPrompt.split("\n", 1)[0] ?? "").trim().toLowerCase();
+    const matchesPrompt =
+      firstLine === toolName.toLowerCase() ||
+      firstLine === `mcp tool ${tool}` ||
+      firstLine === `mcp tool ${tool}?` ||
+      firstLine === `run mcp_${server}_${tool}` ||
+      firstLine === `run mcp_${server}_${tool}?` ||
+      firstLine === `mcp__${server}__${tool}`;
+    if (!matchesPrompt) return undefined;
+  }
+  return toolName;
+};
+
 const isAutoApproveAllowedForThread = (
   thread: OrchestrationV2AppThread | null,
   managedPolicy: ManagedPolicySummary | undefined,
@@ -510,6 +553,23 @@ const make = Effect.gen(function* () {
         const { recentContext, userMessages, matchedTool, runAllowsAuto } =
           yield* collectApprovalContext(threadId, initial, canAutoApprove);
         const enriched = resolveToolPromptEnrichment(initial, matchedTool);
+        const classifyAuto =
+          canAutoApprove &&
+          runAllowsAuto &&
+          !enriched.truncated &&
+          (enriched.prompt?.length ?? 0) <= MAX_APPROVAL_PROMPT_CHARS &&
+          !isHardAskApproval(enriched.prompt, enriched.appName);
+        const tier1ToolName = classifyAuto
+          ? resolveTier1ReadOnlyMcpTool(initial, matchedTool)
+          : undefined;
+        if (tier1ToolName !== undefined) {
+          const write = yield* writeApprovalUpdate(threadId, initial, {
+            reason: `Read-only MCP tool (${tier1ToolName}) auto-approved.`,
+          });
+          if (!write.committed) continue;
+          yield* dispatchAutoApprove(threadId, initial);
+          return;
+        }
         if (initial.reasonGenerating !== true) {
           const startWrite = yield* writeApprovalUpdate(threadId, initial, {
             reasonGenerating: true,
@@ -521,12 +581,6 @@ const make = Effect.gen(function* () {
           yield* serverSettings.getSettings,
           thread.projectId,
         ).settings;
-        const classifyAuto =
-          canAutoApprove &&
-          runAllowsAuto &&
-          !enriched.truncated &&
-          (enriched.prompt?.length ?? 0) <= MAX_APPROVAL_PROMPT_CHARS &&
-          !isHardAskApproval(enriched.prompt, enriched.appName);
         const result = yield* semaphore.withPermits(1)(
           textGeneration.generateApprovalReason({
             cwd,
