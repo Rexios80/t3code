@@ -64,6 +64,7 @@ export interface ExcerptCommenting {
   }) => void;
   readonly onRemove: (commentId: string) => void;
   readonly onAskAgent: ((comment: ReviewCommentContext, request: string) => void) | null;
+  readonly sendsToAgent?: boolean;
 }
 
 interface ExcerptAnnotation {
@@ -389,13 +390,15 @@ export function GuideCommentDraft({
         commenting.canComment ? gt`Add a comment…` : gt`Ask the agent about these lines…`
       }
       submitLabel={commenting.canComment ? gt`Add to review` : gt`Ask agent`}
-      submitTarget={commenting.canComment ? "review" : "draft"}
+      submitTarget={commenting.canComment ? "review" : commenting.sendsToAgent ? "send" : "draft"}
       {...(commenting.canComment && onAskAgent !== null
         ? {
-            secondaryAction: {
-              label: gt`Ask agent`,
-              onAction: (text: string) => askAgent(text),
-            },
+            secondaryActions: [
+              {
+                label: gt`Ask agent`,
+                onAction: (text: string) => askAgent(text),
+              },
+            ],
           }
         : {})}
       onCancel={onClose}

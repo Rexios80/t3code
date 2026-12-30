@@ -8579,5 +8579,10 @@
   "090873a9148d7a14": "Use no máximo 48 caracteres.",
   "e16b34af251301d1": "Outro tema já tem este nome.",
   "b1735c6043d3add0": ["Insira uma cor, como ", ["example"], "."],
-  "3bc863e1b606f92e": "Colar JSON"
+  "3bc863e1b606f92e": "Colar JSON",
+  "68e0659cf15860dd": "Não foi possível enviar a mensagem",
+  "54137343d1b1da95": "Este tópico ainda está carregando.",
+  "232dc0f8100109e8": "Adicionar ao rascunho",
+  "0c2408352fbf45df": "Falha ao enviar a mensagem.",
+  "bb906d1f07813867": "Rascunho"
 }

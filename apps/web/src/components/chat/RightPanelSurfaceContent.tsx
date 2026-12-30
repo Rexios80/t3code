@@ -98,6 +98,7 @@ interface RightPanelSurfaceContentProps {
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
   ) => void;
+  readonly onSendDirectDraft?: (() => void) | undefined;
   readonly onCloseSurface: (surface: RightPanelSurface) => void;
   readonly terminal: RightPanelTerminalProps;
   readonly pullRequest: RightPanelPullRequestProps;
@@ -285,6 +286,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}
             visible={visible}
+            onSendComment={props.onSendDirectDraft}
           />
         </Suspense>
       );
@@ -346,6 +348,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
               surface,
             )}
             composerDraftTarget={props.composerDraftTarget}
+            onSendToAgent={props.onSendDirectDraft}
             onBack={pullRequest.onBack}
           />
         </Suspense>

@@ -434,6 +434,7 @@ export function PullRequestDetailPanel({
   onClose,
   context = "page",
   composerDraftTarget,
+  onSendToAgent,
   onBack,
   onSelectPullRequest,
   onGuideShown,
@@ -463,6 +464,7 @@ export function PullRequestDetailPanel({
   onClose?: () => void;
   context?: "page" | "thread";
   composerDraftTarget?: ScopedThreadRef | DraftId;
+  onSendToAgent?: (() => void) | undefined;
   onBack?: (() => void) | undefined;
   onGuideShown?: (() => void) | undefined;
   /** A clicked link into this pull request, waiting to be shown. */
@@ -1157,6 +1159,7 @@ export function PullRequestDetailPanel({
   };
 
   const attachTarget = composerDraftTarget ?? null;
+  const canSendToAgent = attachTarget !== null && onSendToAgent !== undefined;
   const canPrepareWorktree = prepareThread.isAllowed && canOperateThread;
   const canFixFindings = attachTarget !== null || canPrepareWorktree;
   const handoffLabels = pullRequestHandoffLabels(attachTarget !== null, resolve);
@@ -1494,21 +1497,23 @@ export function PullRequestDetailPanel({
     options?: { readonly keepGuide?: boolean },
   ) => {
     if (!detail) return;
-    void startAsk(
-      `selection:${selection.comment.id}`,
-      buildAddSelectionToAgentHandoff({
-        number: detail.number,
-        title: detail.title,
-        url: detail.url,
-        headBranch: detail.headBranch,
-        baseBranch: detail.baseBranch,
-        state: detail.state,
-        isDraft: detail.isDraft,
-        comment: selection.comment,
-        request: selection.request,
-      }),
-      options,
-    );
+    const task = buildAddSelectionToAgentHandoff({
+      number: detail.number,
+      title: detail.title,
+      url: detail.url,
+      headBranch: detail.headBranch,
+      baseBranch: detail.baseBranch,
+      state: detail.state,
+      isDraft: detail.isDraft,
+      comment: selection.comment,
+      request: selection.request,
+    });
+    if (canSendToAgent) {
+      writeHandoffToComposer(attachTarget, task);
+      onSendToAgent();
+      return;
+    }
+    void startAsk(`selection:${selection.comment.id}`, task, options);
   };
 
   /**
@@ -2552,6 +2557,7 @@ export function PullRequestDetailPanel({
                   onAskAboutLines={(comment, request) =>
                     addSelectionToAgent({ comment, request }, { keepGuide: true })
                   }
+                  sendsToAgent={canSendToAgent}
                   onAskAboutStop={askAboutGuideStop}
                   onFinishReview={
                     detail.capabilities.review.verdicts.some((verdict) =>
@@ -2616,6 +2622,7 @@ export function PullRequestDetailPanel({
                   <PullRequestCodeTab
                     scrollerRef={scrollerRefs.code}
                     onAddToAgentSelection={addSelectionToAgent}
+                    sendsToAgent={canSendToAgent}
                     environmentId={environmentId}
                     threadRef={threadRef}
                     reference={reference}

@@ -1,11 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   getReviewUnifiedLineNumber,
   getSelectedReviewCommentLines,
   isFileReviewSectionId,
 } from "@t3tools/shared/reviewCommentFormat";
 import { msg, plural, part } from "gt-i18n";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
@@ -13,7 +15,9 @@ import { Text, TextInput, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { addReviewComment } from "../../state/reviewComments.ts";
+import { addReviewComment, buildReviewCommentMessage } from "../../state/reviewComments.ts";
+import { useEnvironmentScope } from "../../state/server.ts";
+import { sendMessage } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -38,8 +42,18 @@ export function ReviewCommentScreen() {
   const theme = useTheme();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const params = useRoute().params as DetailRoutes["ThreadReviewComment"];
+  const canOperate = useEnvironmentScope(params.environmentId, AuthOrchestrationOperateScope);
   const target = useAtomValue(reviewCommentSelectionAtom).target;
   const [comment, setComment] = useState("");
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const diffTheme = useNativeReviewDiffTheme();
 
   if (target === null) {
@@ -86,12 +100,41 @@ export function ReviewCommentScreen() {
   };
 
   const submit = () => {
-    if (!canSubmit) return;
+    if (!canSubmit || sending) return;
     commit(comment);
   };
 
   const quote = () => {
+    if (sending) return;
     commit(comment);
+  };
+
+  const send = async () => {
+    if (!canSubmit || !canOperate || sendingRef.current) return;
+    const message = buildReviewCommentMessage(target, comment);
+    if (message === null) return;
+    sendingRef.current = true;
+    setSending(true);
+    dismissKeyboard();
+    const result = await sendMessage({
+      environmentId: params.environmentId,
+      threadId: params.threadId,
+      text: message.text,
+      context: message.context,
+    });
+    sendingRef.current = false;
+    if (!isMountedRef.current) return;
+    setSending(false);
+    if (result === null) {
+      alert(m(msg("Could not send message")), m(msg("This thread is still loading.")));
+      return;
+    }
+    if (result._tag === "Failure") {
+      alert(m(msg("Could not send message")), atomCommandFailureMessage(result, m));
+      return;
+    }
+    appAtomRegistry.set(reviewCommentSelectionAtom, EMPTY_REVIEW_COMMENT_SELECTION);
+    navigation.goBack();
   };
 
   return (
@@ -174,12 +217,24 @@ export function ReviewCommentScreen() {
         >
           <TextInput
             multiline
+            isUserInteractionEnabled={!sending}
             defaultValue=""
             placeholder={m(msg("Leave a comment..."))}
             onTextChanged={(change) => setComment(change.text)}
             layout={{ height: undefined, minHeight: 132, maxHeight: 320 }}
           />
         </View>
+        {canOperate ? (
+          <PrimaryButton
+            key="send"
+            tone="primary"
+            label={
+              sending ? m(msg("Sending…")) : m(msg({ context: "verb, sends the message" })`Send`)
+            }
+            enabled={canSubmit && !sending}
+            onPress={() => void send()}
+          />
+        ) : null}
         <View key="actions" layout={{ flexDirection: "row", gap: 8 }}>
           <View layout={{ flex: 1 }}>
             <Button
@@ -187,16 +242,27 @@ export function ReviewCommentScreen() {
               icon={quoteIcon}
               tone="secondary"
               fullWidth
+              disabled={sending}
               onPress={quote}
             />
           </View>
           <View layout={{ flex: 1 }}>
-            <PrimaryButton
-              tone="primary"
-              label={m(msg({ context: "verb, submit button" })`Comment`)}
-              enabled={canSubmit}
-              onPress={submit}
-            />
+            {canOperate ? (
+              <Button
+                label={m(msg("Add to draft"))}
+                tone="secondary"
+                fullWidth
+                disabled={!canSubmit || sending}
+                onPress={submit}
+              />
+            ) : (
+              <PrimaryButton
+                tone="primary"
+                label={m(msg({ context: "verb, submit button" })`Comment`)}
+                enabled={canSubmit}
+                onPress={submit}
+              />
+            )}
           </View>
         </View>
       </ScrollPage>

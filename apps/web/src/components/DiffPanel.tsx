@@ -291,6 +291,7 @@ interface DiffPanelProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
   visible: boolean;
+  onSendComment?: (() => void) | undefined;
 }
 
 export default function DiffPanel({
@@ -299,6 +300,7 @@ export default function DiffPanel({
   composerDraftTarget,
   workspaceMutationId,
   visible,
+  onSendComment,
 }: DiffPanelProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -2237,6 +2239,7 @@ export default function DiffPanel({
                     sectionId={reviewSectionId}
                     sectionTitle={reviewSectionTitle}
                     composerDraftTarget={composerDraftTarget}
+                    onSendComment={onSendComment}
                     renderHeaderFilenameSuffix={(fileDiff) => {
                       const path = resolveFileDiffPath(fileDiff);
                       const state = fileStates.get(path);

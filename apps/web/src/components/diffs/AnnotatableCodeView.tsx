@@ -82,6 +82,7 @@ interface DiffCommentDraftComposerProps {
   readonly rangeLabel: string;
   readonly onCancel: (entryId: string) => void;
   readonly onSubmit: (entryId: string, text: string) => void;
+  readonly onSend?: ((entryId: string, text: string) => void) | undefined;
 }
 
 function DiffCommentDraftComposer({
@@ -93,12 +94,21 @@ function DiffCommentDraftComposer({
   rangeLabel,
   onCancel,
   onSubmit,
+  onSend,
 }: DiffCommentDraftComposerProps) {
   const gt = useGT();
   const [text, setText] = useState(() => draftTextStore.get(entryId));
   const handleTextChange = (nextText: string) => {
     draftTextStore.set(entryId, nextText);
     setText(nextText);
+  };
+  const quoteAction = {
+    label: gt({
+      context: "verb, quotes selected code into the prompt",
+    })`Quote`,
+    icon: <QuoteIcon className="size-3" aria-hidden="true" />,
+    allowEmpty: true,
+    onAction: (submittedText: string) => onSubmit(entryId, submittedText),
   };
   return (
     <DiffCommentAnnotation
@@ -110,16 +120,21 @@ function DiffCommentDraftComposer({
       text={text}
       onTextChange={handleTextChange}
       onCancel={() => onCancel(entryId)}
-      onComment={(submittedText) => onSubmit(entryId, submittedText)}
+      onComment={(submittedText) => (onSend ?? onSubmit)(entryId, submittedText)}
       onDelete={() => onCancel(entryId)}
-      secondaryAction={{
-        label: gt({
-          context: "verb, quotes selected code into the prompt",
-        })`Quote`,
-        icon: <QuoteIcon className="size-3" aria-hidden="true" />,
-        allowEmpty: true,
-        onAction: (submittedText) => onSubmit(entryId, submittedText),
-      }}
+      {...(onSend
+        ? {
+            submitLabel: gt({ context: "verb, sends the message" })`Send`,
+            submitTarget: "send" as const,
+            secondaryActions: [
+              quoteAction,
+              {
+                label: gt`Add to draft`,
+                onAction: (submittedText: string) => onSubmit(entryId, submittedText),
+              },
+            ],
+          }
+        : { secondaryActions: [quoteAction] })}
     />
   );
 }
@@ -176,6 +191,7 @@ interface AnnotatableCodeViewProps {
   sectionId: string;
   sectionTitle: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
+  onSendComment?: (() => void) | undefined;
   options: StyledDiffCodeViewOptions<DiffCommentAnnotationGroup>;
   viewerRef?: Ref<AnnotatableCodeViewHandle>;
   onScroll?: CodeViewProps<DiffCommentAnnotationGroup, undefined>["onScroll"];
@@ -209,6 +225,7 @@ export function AnnotatableCodeView({
   sectionId,
   sectionTitle,
   composerDraftTarget,
+  onSendComment,
   options,
   viewerRef,
   onScroll,
@@ -424,6 +441,20 @@ export function AnnotatableCodeView({
   };
   const submitEntryStable = useStableCallback(submitEntry);
 
+  const sendEntry = (entryId: string, text: string) => {
+    if (draft?.comment.id !== entryId) return;
+    draftTextStore.clear(entryId);
+    addReviewComment(
+      composerDraftTarget,
+      { ...draft.comment, text: text.trim() },
+      { insertAtCaret: false },
+    );
+    setSelectedLines(null);
+    setDraft(null);
+    onSendComment?.();
+  };
+  const sendEntryStable = useStableCallback(sendEntry);
+
   const beginComment = (range: SelectedLineRange | null, context: DiffSelectionContext) => {
     if (!range) return;
     const item = context.item;
@@ -523,6 +554,7 @@ export function AnnotatableCodeView({
                     rangeLabel={entry.rangeLabel}
                     onCancel={removeEntryStable}
                     onSubmit={submitEntryStable}
+                    onSend={onSendComment ? sendEntryStable : undefined}
                   />
                 );
               }

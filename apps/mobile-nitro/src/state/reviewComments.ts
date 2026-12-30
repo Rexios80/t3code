@@ -198,6 +198,20 @@ export function pendingReviewCommentsAtom(ref: ScopedThreadRef) {
 
 const isReviewCommentContextRecord = Schema.is(ReviewCommentContextRecord);
 
+/** Builds a standalone review-comment message payload ready for `sendMessage`. */
+export function buildReviewCommentMessage(
+  target: ReviewCommentTarget,
+  comment: string,
+): { readonly text: string; readonly context: OrchestrationMessageContext } | null {
+  const baseRecord = buildReviewCommentContextRecord(target, comment);
+  if (!isReviewCommentContextRecord(baseRecord)) return null;
+  return reidentifyComposerContext(
+    formatComposerContextReference(baseRecord),
+    [baseRecord],
+    randomUUID,
+  );
+}
+
 /** Adds a comment on `target`; false when the draft already holds as many records as a message can. */
 export function addReviewComment(
   ref: ScopedThreadRef,
@@ -209,16 +223,11 @@ export function addReviewComment(
   if (current.length + (inFlight.get(key)?.count ?? 0) >= COMPOSER_CONTEXT_MAX_RECORDS) {
     return false;
   }
-  const baseRecord = buildReviewCommentContextRecord(target, comment);
-  if (!isReviewCommentContextRecord(baseRecord)) return false;
-  const { text, context } = reidentifyComposerContext(
-    formatComposerContextReference(baseRecord),
-    [baseRecord],
-    randomUUID,
-  );
-  const record = context.records[0];
+  const message = buildReviewCommentMessage(target, comment);
+  if (message === null) return false;
+  const record = message.context.records[0];
   if (!record || !isReviewCommentContextRecord(record)) return false;
-  setPending(key, [...current, { reference: text.trim(), record }]);
+  setPending(key, [...current, { reference: message.text.trim(), record }]);
   return true;
 }
 

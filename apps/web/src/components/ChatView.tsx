@@ -3777,6 +3777,10 @@ export default function ChatView(props: ChatViewProps) {
     void onSend(undefined, "auto", "foreground", { annotation, image });
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
+  const sendDirectDraft = () => {
+    void onSend(undefined, "auto", "foreground", { reviewComment: true });
+  };
+  const sendDirectDraftStable = useStableCallback(sendDirectDraft);
   const onComposerResumeStable = useStableCallback(onResume);
   const onComposerCompactContextStable = useStableCallback(onCompactContext);
   // Rebuilt on every item update but only read from key handlers, so the composer can skip those.
@@ -4108,6 +4112,7 @@ export default function ChatView(props: ChatViewProps) {
       filesHead={filesHead}
       getShortcutContext={getShortcutContextStable}
       onSendAnnotation={sendPreviewAnnotationStable}
+      onSendDirectDraft={canOperateThread ? sendDirectDraftStable : undefined}
       onCloseSurface={closeRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
       onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
