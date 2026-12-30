@@ -474,6 +474,20 @@ describe("derivePendingBackgroundWork kinds", () => {
         ],
       });
       expect(backgroundWorkHoldsCompletion(untilMerged)).toBe(true);
+
+      const threadWatch = derivePendingBackgroundWork({
+        latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+        providerThreads: [],
+        turnItems: [],
+        threadWatches: [{ targetThreadId: "thread:other" as never, targetTitle: "Other work" }],
+      });
+      expect(backgroundWorkHoldsCompletion(threadWatch)).toBe(true);
+      expect(
+        monitorHoldsWakeCompletion({
+          latestRunBackgroundWake: true,
+          pendingBackgroundTasks: threadWatch,
+        }),
+      ).toBe(false);
     });
   });
 });

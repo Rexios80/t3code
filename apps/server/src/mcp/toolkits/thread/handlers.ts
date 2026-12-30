@@ -36,6 +36,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import { threadWatchTriggerReason } from "../../../orchestration-v2/ThreadWatchReactor.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
@@ -634,6 +635,92 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         )
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
+    }),
+  ),
+  t3_thread_watch: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { threads, projection: caller } = yield* readThread(undefined);
+      if (caller.thread.lineage.relationshipToParent === "subagent") {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Subagents cannot watch threads.",
+        });
+      }
+      const watching = input.watching ?? true;
+      const wasWatching = (caller.thread.threadWatches ?? []).some(
+        (watch) => watch.targetThreadId === input.threadId,
+      );
+      if (!watching) {
+        yield* threads
+          .dispatch({
+            type: "thread.watch",
+            commandId: yield* newCommandId(),
+            threadId: caller.thread.id,
+            targetThreadId: input.threadId,
+            watching: false,
+          })
+          .pipe(Effect.mapError(dispatchFailure));
+        return { threadId: input.threadId, watching: false, wasWatching };
+      }
+      if (input.threadId === caller.thread.id) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "A thread cannot watch itself.",
+        });
+      }
+      const target = yield* threads
+        .getThreadShell(input.threadId)
+        .pipe(Effect.mapError(unavailable));
+      if (target === null || target.deletedAt !== null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "thread_not_found",
+          message: `Thread ${input.threadId} was not found.`,
+        });
+      }
+      const until = input.until ?? "settled";
+      const already = threadWatchTriggerReason(target, until);
+      if (already !== null) {
+        if (wasWatching) {
+          yield* threads
+            .dispatch({
+              type: "thread.watch",
+              commandId: yield* newCommandId(),
+              threadId: caller.thread.id,
+              targetThreadId: input.threadId,
+              watching: false,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+        }
+        return {
+          threadId: input.threadId,
+          title: target.title,
+          watching: false,
+          wasWatching,
+          until,
+          alreadyMet: true as const,
+          state: already,
+          next: "The watched thread already reached this state. Act now instead of waiting.",
+        };
+      }
+      yield* threads
+        .dispatch({
+          type: "thread.watch",
+          commandId: yield* newCommandId(),
+          threadId: caller.thread.id,
+          targetThreadId: input.threadId,
+          watching: true,
+          until,
+          targetTitle: target.title,
+        })
+        .pipe(Effect.mapError(dispatchFailure));
+      return {
+        threadId: input.threadId,
+        title: target.title,
+        watching: true,
+        wasWatching,
+        until,
+        next: "End your turn; T3 Code will wake this thread when the watched thread reaches this state. Do not poll.",
+      };
     }),
   ),
 });

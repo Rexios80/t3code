@@ -17,6 +17,7 @@ import {
   OrchestrationV2DispatchCommandResult,
   OrchestrationV2RunStatus,
   ThreadGroup,
+  ThreadWatchUntil,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpEnvironmentTarget,
@@ -307,6 +308,36 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadWatchTool = Tool.make("t3_thread_watch", {
+  ...commandTool,
+  description:
+    'Watch another thread on this machine and wake this thread when it reaches `until` ("settled", default: settled/archived/deleted; or "idle": current turn finished). Pass `watching: false` to stop watching. End your turn after watching; do not poll.',
+  parameters: Schema.Struct({
+    threadId: ThreadId.annotate({ description: "Thread to watch." }),
+    watching: Schema.optional(Schema.Boolean).annotate({
+      description: "Default true. Pass false to stop watching.",
+    }),
+    until: Schema.optional(ThreadWatchUntil).annotate({
+      description: '"settled" (default) or "idle".',
+    }),
+  }),
+  success: Schema.Struct({
+    threadId: ThreadId,
+    title: Schema.optional(TrimmedNonEmptyString),
+    watching: Schema.Boolean,
+    wasWatching: Schema.Boolean,
+    until: Schema.optional(ThreadWatchUntil),
+    alreadyMet: Schema.optional(Schema.Literal(true)),
+    state: Schema.optional(Schema.Literals(["settled", "idle", "archived", "deleted"])),
+    next: Schema.optional(Schema.String),
+  }),
+})
+  .annotate(Tool.Title, "Watch a T3 thread")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClientsAndSubagents);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -314,6 +345,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadGroupTool,
+  ThreadWatchTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

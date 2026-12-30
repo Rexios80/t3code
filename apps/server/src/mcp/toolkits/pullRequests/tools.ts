@@ -26,6 +26,7 @@ import {
 import { SourceControlFailureReason } from "@t3tools/contracts/sourceControl";
 import {
   PullRequestWatchUntil,
+  PullRequestWatchWakeOn,
   ThreadPullRequestLinkSource,
 } from "@t3tools/contracts/threadPullRequest";
 import * as Schema from "effect/Schema";
@@ -505,6 +506,12 @@ const WatchPullRequestInput = Schema.Struct({
     PullRequestWatchUntil.annotate({
       description:
         'How long this thread stays working. Omit to keep the current value; a new watch starts at "checks". "checks": until checks finish, for a PR you hand to the user. "merged": until it merges, closes or is unwatched, when you act on it yourself, such as merging after approval.',
+    }),
+  ),
+  wakeOn: Schema.optional(
+    PullRequestWatchWakeOn.annotate({
+      description:
+        'What wakes this thread. Omit to keep current ("all" for a new watch). "all": checks, comments, reviews, conflicts, merge/close. "ended": only merge or close (implies until: "merged").',
     }),
   ),
 });

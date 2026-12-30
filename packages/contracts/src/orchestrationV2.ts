@@ -77,6 +77,7 @@ import {
   ThreadPullRequestStack,
   ThreadPullRequestWatch,
   PullRequestWatchUntil,
+  PullRequestWatchWakeOn,
 } from "./threadPullRequest.ts";
 import {
   ProviderApprovalDecision,
@@ -619,6 +620,17 @@ export const sameThreadGroup = (
   b: ThreadGroup | null | undefined,
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
+export const ThreadWatchUntil = Schema.Literals(["settled", "idle"]);
+export type ThreadWatchUntil = typeof ThreadWatchUntil.Type;
+
+export const ThreadWatch = Schema.Struct({
+  targetThreadId: ThreadId,
+  targetTitle: Schema.optional(TrimmedNonEmptyString),
+  until: ThreadWatchUntil,
+  startedAt: IsoDateTime,
+});
+export type ThreadWatch = typeof ThreadWatch.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -637,6 +649,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   /** Issues linked to this thread; optional so pre-linking servers still decode. */
   issues: Schema.optional(Schema.Array(ThreadIssueLink)),
+  /** Other local threads this thread is asynchronously watching. */
+  threadWatches: Schema.optional(Schema.Array(ThreadWatch)),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
@@ -3982,6 +3996,17 @@ export const OrchestrationV2Command = Schema.Union([
     ...ThreadIssueKey.fields,
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.watch"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    targetThreadId: ThreadId,
+    watching: Schema.Boolean,
+    until: Schema.optional(ThreadWatchUntil),
+    targetTitle: Schema.optional(TrimmedNonEmptyString),
+    /** With `watching: false`, clears only the watch started at this timestamp. */
+    expectedStartedAt: Schema.optional(IsoDateTime),
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.pull-request.watch"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -3989,6 +4014,8 @@ export const OrchestrationV2Command = Schema.Union([
     watching: Schema.Boolean,
     /** With `watching`, sets how long the watch holds its thread; absent keeps the current one. */
     until: Schema.optional(PullRequestWatchUntil),
+    /** With `watching`, sets what wakes the thread; absent keeps the current one. */
+    wakeOn: Schema.optional(PullRequestWatchWakeOn),
     /** Whether CI was pending with no failure yet when the watch started, so any failure is news. */
     checksPending: Schema.optional(Schema.Boolean),
     /**
