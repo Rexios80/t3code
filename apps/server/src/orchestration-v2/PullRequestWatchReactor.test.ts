@@ -2107,4 +2107,108 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.deepEqual(messages, []);
     }),
   );
+
+  it.effect("wakeOn: ended skips checks and comments while open and wakes once on merge", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("pr-watch-ended-only");
+      const projectId = ProjectId.make("pr-watch-ended-only-project");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-ended-only"),
+        threadId,
+        projectId,
+        title: "Docs follow-up",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("watch-ended-only"),
+        threadId,
+        host: "github.com",
+        repository: "acme/repo",
+        number: 77,
+        watching: true,
+        wakeOn: "ended",
+        link: { url: "https://github.com/acme/repo/pull/77", source: "agent" },
+      });
+
+      const started = yield* orchestrator.getThreadShell(threadId);
+      assert.equal(started?.pullRequests?.[0]?.watch?.wakeOn, "ended");
+      assert.equal(started?.pullRequests?.[0]?.watch?.until, "merged");
+
+      let state: "open" | "merged" = "open";
+      let activityReads = 0;
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: () =>
+                Effect.succeed({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: 77,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  state,
+                  mergeability: "conflicting",
+                  ...(state === "merged"
+                    ? {
+                        mergedAt: "2026-10-02T12:30:00.000Z",
+                        mergeCommitSha: "deadbeef",
+                      }
+                    : {}),
+                }),
+              activity: (ref) =>
+                Effect.sync(() => {
+                  if (ref.number === 77) activityReads += 1;
+                  return {
+                    comments: [
+                      {
+                        id: "c1",
+                        kind: "issue-comment",
+                        body: "bot noise",
+                        author: { login: "codecov[bot]", name: null, avatarUrl: null },
+                        createdAt: "2026-10-02T12:05:00.000Z",
+                        editedAt: null,
+                        path: null,
+                        reviewState: null,
+                        url: null,
+                      } satisfies PullRequestComment,
+                    ],
+                    commentCount: 1,
+                    commits: [],
+                    reviewThreads: [],
+                    commentsTruncated: false,
+                    reviewThreadsTruncated: false,
+                  };
+                }),
+              watchFingerprint: () =>
+                Effect.succeed({ status: state, remarks: "r1", coversDetail: true }),
+            }),
+          ),
+        ),
+      );
+
+      yield* reactor.sweep;
+      assert.equal(activityReads, 0);
+      assert.deepEqual((yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages, []);
+
+      state = "merged";
+      yield* reactor.sweep;
+      assert.equal(activityReads, 0);
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.isUndefined(after.thread.pullRequests?.[0]?.watch);
+      assert.equal(after.messages.length, 1);
+      assert.include(after.messages[0]?.text, "was merged into main");
+    }),
+  );
 });

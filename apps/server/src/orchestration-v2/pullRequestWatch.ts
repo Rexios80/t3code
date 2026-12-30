@@ -248,6 +248,9 @@ export function evaluatePullRequestWatch(
   remarks: ReadonlyArray<PullRequestComment> | null,
   now: number,
 ): PullRequestWatchReport {
+  if (watch.wakeOn === "ended") {
+    return { changes: [], currentFailures: [], next: watch, exhausted: false };
+  }
   const changes: Array<PullRequestWatchChange> = [];
   // A read without a head says nothing about pushes, so it keeps the last known one.
   const headSha = detail.headSha ?? watch.headSha;

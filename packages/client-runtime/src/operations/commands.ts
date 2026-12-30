@@ -1171,6 +1171,15 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
           watching: false,
         });
       }
+      for (const watch of projection.thread.threadWatches ?? []) {
+        result = yield* dispatch({
+          type: "thread.watch",
+          commandId: yield* allocateCommandId(result.sequence === 0 ? input : {}),
+          threadId,
+          targetThreadId: watch.targetThreadId,
+          watching: false,
+        });
+      }
       return result;
     }
   }

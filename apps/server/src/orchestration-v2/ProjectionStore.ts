@@ -1123,6 +1123,10 @@ export interface ProjectionStoreV2Shape {
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean; readonly watchCandidatesOnly?: boolean },
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadPullRequests>, ProjectionStoreV2Error>;
+  readonly getThreadsWithThreadWatches: () => Effect.Effect<
+    ReadonlyArray<OrchestrationV2AppThread>,
+    ProjectionStoreV2Error
+  >;
   /** Titles of the given threads that exist, archived ones included. */
   readonly getThreadLinkMetadata: (
     threadIds: ReadonlyArray<ThreadId>,
@@ -2131,6 +2135,7 @@ const decodeSubagentThreadIds = Schema.decodeUnknownEffect(
 
 const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   ...PullRequestThread.fields,
+  threadWatches: fields.threadWatches,
   handoff: fields.handoff,
   activeProviderThreadId: fields.activeProviderThreadId,
   delegatedFrom: fields.delegatedFrom,
@@ -2692,6 +2697,7 @@ export function threadShellFromProjection(
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
     pullRequests: projection.thread.pullRequests,
+    threadWatches: projection.thread.threadWatches,
   });
   const runningSubagentCount = deriveRunningSubagentCount({
     latestRun,
@@ -14166,6 +14172,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     activeProviderThreadId: thread.activeProviderThreadId,
                     hasActiveRun: false,
                     pullRequests: thread.pullRequests,
+                    threadWatches: thread.threadWatches,
                   }),
                 } satisfies ProjectionSettlementCandidate;
               }),
@@ -14275,6 +14282,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
           }
           return threads;
+        },
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+
+    const getThreadsWithThreadWatches: ProjectionStoreV2Shape["getThreadsWithThreadWatches"] =
+      Effect.fn("ProjectionStore.getThreadsWithThreadWatches")(
+        function* () {
+          const rows = yield* sql<ThreadPayloadRow>`
+            SELECT payload_json
+            FROM orchestration_v2_projection_threads
+            WHERE deleted_at IS NULL
+              AND archived_at IS NULL
+              AND instr(payload_json, '"threadWatches"') > 0
+              AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.threadWatches[0]') END) IS NOT NULL
+          `;
+          return yield* Effect.forEach(rows, decodeThreadRow);
         },
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       );
@@ -14426,6 +14449,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             activeProviderThreadId: thread.activeProviderThreadId,
             hasActiveRun: row.active_run_id !== null,
             pullRequests: thread.pullRequests,
+            threadWatches: thread.threadWatches,
           }),
         ];
         const runningSubagentCount = deriveRunningSubagentCount({
@@ -14789,6 +14813,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE json_type(link.value, '$.watch') IS NOT NULL
             )
             ELSE 0 END
+      )
+      OR (
+        instr(t.payload_json, '"threadWatches"') > 0
+        AND CASE WHEN json_valid(t.payload_json)
+          THEN json_type(t.payload_json, '$.threadWatches[0]') IS NOT NULL
+          ELSE 0 END
       )
     `;
 
@@ -15548,6 +15578,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findThread: readOnReader(findThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
+      getThreadsWithThreadWatches: readOnReader(getThreadsWithThreadWatches),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),
       getThreadWorktreePaths: readOnReader(getThreadWorktreePaths),

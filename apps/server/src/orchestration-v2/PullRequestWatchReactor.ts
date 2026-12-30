@@ -171,7 +171,8 @@ interface HeldWake {
   readonly reason?: WatchEndReason;
 }
 
-const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.startedAt}`;
+const watchKey = ({ thread, watch }: WatchTarget) =>
+  `${thread.id} ${watch.startedAt} ${watch.wakeOn ?? "all"}`;
 
 type WatchEndReason =
   | "merged"
@@ -227,16 +228,30 @@ function planRead(
   fingerprint: ProviderChangeRequestWatchFingerprint | null,
   now: number,
 ): ReadPlan {
+  const allEndedOnly = group.targets.every(({ watch }) => watch.wakeOn === "ended");
   if (last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)))) {
-    return { detail: true, activity: true };
+    return { detail: true, activity: !allEndedOnly };
+  }
+  if (allEndedOnly) {
+    if (fingerprint === null) {
+      return {
+        detail: last.fingerprint !== group.fingerprint || now - last.detailAt >= QUIET_REREAD_MS,
+        activity: false,
+      };
+    }
+    return {
+      detail: last.status !== fingerprint.status || now - last.detailAt >= FINGERPRINT_REREAD_MS,
+      activity: false,
+    };
   }
   // Nothing on the host changes when the no-checks deadline passes, or when a push to another
   // branch clears a watch's answer, so either alone prompts a read.
   const checksDue = group.targets.some(
     ({ watch }) =>
-      watch.checksPending === undefined ||
-      (watch.checksAwaitedSince != null &&
-        now - Date.parse(watch.checksAwaitedSince) >= PULL_REQUEST_WATCH_NO_CHECKS_MS),
+      watch.wakeOn !== "ended" &&
+      (watch.checksPending === undefined ||
+        (watch.checksAwaitedSince != null &&
+          now - Date.parse(watch.checksAwaitedSince) >= PULL_REQUEST_WATCH_NO_CHECKS_MS)),
   );
   if (fingerprint === null) {
     const read =
@@ -291,7 +306,8 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.checksAwaitedSince === right.checksAwaitedSince &&
     left.checksPending === right.checksPending &&
     left.checksExpected === right.checksExpected &&
-    left.until === right.until
+    left.until === right.until &&
+    left.wakeOn === right.wakeOn
   );
 }
 
@@ -920,6 +936,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       remarks: fingerprint?.remarks ?? null,
     });
     yield* eachTarget({ ...group, targets }, (target) => {
+      if (target.watch.wakeOn === "ended") return Effect.void;
       const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
       if (report.changes.length > 0) {
         const wake = {
@@ -954,7 +971,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     const last = lastReads.get(group.key);
     if (
       last?.pendingChecks === undefined ||
-      !group.targets.some(({ watch }) => watch.checksPending)
+      !group.targets.some(({ watch }) => watch.checksPending && watch.wakeOn !== "ended")
     )
       return;
     // GitLab's fingerprint sees pipeline changes before its cached detail and checks expire.
@@ -1247,7 +1264,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
           link.watch === undefined ||
           (lives.has(lifeKeyOf(event.threadId, link, link.watch)) &&
-            link.watch.checksPending !== undefined)
+            (link.watch.checksPending !== undefined || link.watch.wakeOn === "ended"))
             ? []
             : [threadPullRequestKeyOf(link)],
         );

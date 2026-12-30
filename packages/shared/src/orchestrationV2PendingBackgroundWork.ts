@@ -144,13 +144,17 @@ function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind
 }
 
 const PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:";
+const THREAD_WATCH_TASK_ID = "thread-watch:";
 
 export const isPullRequestWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
   task.taskId.startsWith(PULL_REQUEST_WATCH_TASK_ID);
 
+export const isThreadWatchTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
+  task.taskId.startsWith(THREAD_WATCH_TASK_ID);
+
 /**
  * A monitor wakes the agent once per line, so a progress wake run's completion waits for the
- * monitor to end. A pull request watch wakes only on news and holds while its checks run.
+ * monitor to end. A pull request or thread watch wakes only on news and holds while active.
  */
 export function monitorHoldsWakeCompletion(
   thread: Pick<OrchestrationV2ThreadShell, "latestRunBackgroundWake" | "pendingBackgroundTasks">,
@@ -158,7 +162,8 @@ export function monitorHoldsWakeCompletion(
   return (
     thread.latestRunBackgroundWake === true &&
     (thread.pendingBackgroundTasks ?? []).some(
-      (task) => task.kind === "monitor" && !isPullRequestWatchTask(task),
+      (task) =>
+        task.kind === "monitor" && !isPullRequestWatchTask(task) && !isThreadWatchTask(task),
     )
   );
 }
@@ -170,6 +175,11 @@ type PendingBackgroundWorkPullRequest = Pick<
   "host" | "repository" | "number" | "url" | "source" | "watch"
 > & {
   readonly snapshot: Pick<NonNullable<ThreadPullRequestLink["snapshot"]>, "state"> | null;
+};
+
+type PendingBackgroundWorkThreadWatch = {
+  readonly targetThreadId: ThreadId;
+  readonly targetTitle?: string | undefined;
 };
 
 type PendingBackgroundWorkProviderThread = Pick<
@@ -316,6 +326,7 @@ export function derivePendingBackgroundWork(input: {
   /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
   readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
   readonly pullRequests?: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined;
+  readonly threadWatches?: ReadonlyArray<PendingBackgroundWorkThreadWatch> | undefined;
 }): ReadonlyArray<PendingBackgroundWorkTask> {
   const hasActiveRun =
     input.hasActiveRun ??
@@ -326,9 +337,9 @@ export function derivePendingBackgroundWork(input: {
   if (hasActiveRun) {
     return [];
   }
-  // A rewind leaves the thread's pull request watches in place.
+  // A rewind leaves the thread's pull request and thread watches in place.
   if (input.latestRun == null || rollbackEndedBackgroundWork(input)) {
-    return pullRequestWatchTasks(input.pullRequests);
+    return [...pullRequestWatchTasks(input.pullRequests), ...threadWatchTasks(input.threadWatches)];
   }
   if (!SETTLED_FOR_BACKGROUND_WAIT_RUN_STATUSES.has(input.latestRun.status)) {
     return [];
@@ -401,6 +412,7 @@ export function derivePendingBackgroundWork(input: {
   }
 
   for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
+  for (const task of threadWatchTasks(input.threadWatches)) byTaskId.set(task.taskId, task);
 
   // Follow-up tasks can share a child thread; the pending list counts agents, not messages.
   const childKeys = new Set<string>();
@@ -501,4 +513,21 @@ function pullRequestWatchTasks(
           },
         ],
   );
+}
+
+function threadWatchTaskId(targetThreadId: ThreadId) {
+  return `${THREAD_WATCH_TASK_ID}${targetThreadId}`;
+}
+
+function threadWatchTasks(
+  threadWatches: ReadonlyArray<PendingBackgroundWorkThreadWatch> | undefined,
+): Array<PendingBackgroundWorkTask> {
+  return (threadWatches ?? []).map((watch) => ({
+    taskId: threadWatchTaskId(watch.targetThreadId),
+    description: watch.targetTitle
+      ? `Watching thread "${watch.targetTitle}"`
+      : `Watching thread ${watch.targetThreadId}`,
+    kind: "monitor" as const,
+    awaited: true as const,
+  }));
 }
