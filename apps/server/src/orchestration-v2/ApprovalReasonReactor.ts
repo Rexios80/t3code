@@ -350,7 +350,7 @@ const make = Effect.gen(function* () {
       const instance = yield* providerInstances
         .getInstance(thread.modelSelection.instanceId)
         .pipe(Effect.orElseSucceed(() => undefined));
-      if (instance === undefined) return false;
+      if (instance === undefined || instance.driverKind !== "antigravity") return false;
       const snapshot = yield* instance.snapshot.getSnapshot.pipe(
         Effect.orElseSucceed(() => undefined),
       );
