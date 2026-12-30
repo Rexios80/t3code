@@ -78,6 +78,10 @@ export const AntigravityProviderCapabilities = {
     supportsModelSwitchInSession: true,
     supportsRuntimeModeSwitchInSession: true,
   },
+  turns: {
+    ...AcpProviderCapabilities.turns,
+    supportsNativeResume: true,
+  },
   tools: {
     ...AcpProviderCapabilities.tools,
     supportsMcpTools: true,
