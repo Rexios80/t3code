@@ -1,3 +1,5 @@
+import { getPartialHunkHighlightPrefix } from "@t3tools/client-runtime/partial-hunk-highlight-prefix";
+
 import { tokenizeCode, type HighlightScheme, type TokenizedCode } from "../../lib/highlights";
 import type { NativeReviewDiffFile, NativeReviewDiffSource } from "./nativeReviewDiffTypes";
 import type { NativeReviewDiffRow, NativeReviewDiffToken } from "./nativeReviewDiffSurface";
@@ -355,13 +357,25 @@ export async function highlightNativeReviewDiffVisibleRows(
       if (!file) continue;
       const tokens = tokenize(
         segment,
-        () => segment.rows.map((row) => row.content).join("\n"),
+        () => {
+          const contents = segment.rows.map((row) => row.content).join("\n");
+          const firstRow = segment.rows[0];
+          const startLine =
+            segment.side === "old" ? firstRow?.oldLineNumber : firstRow?.newLineNumber;
+          const prefix =
+            typeof startLine === "number" && startLine > 1
+              ? getPartialHunkHighlightPrefix(contents, file.language)
+              : null;
+          return prefix ? `${prefix}${contents}` : contents;
+        },
         file.language,
       );
+      const lineOffset = tokens.lineCount > segment.rows.length ? 1 : 0;
       for (let index = firstSelected; index <= lastSelected; index += 1) {
         const row = segment.rows[index]!;
         if (rowIds.has(row.id) && displaySide(row) === segment.side) {
-          out[row.id] = tokens.highlightLine(index, input.scheme) ?? makePlainTokenFallback(row);
+          out[row.id] =
+            tokens.highlightLine(index + lineOffset, input.scheme) ?? makePlainTokenFallback(row);
         }
       }
     }

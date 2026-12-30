@@ -1,3 +1,5 @@
+import { getPartialHunkHighlightPrefix } from "@t3tools/client-runtime/partial-hunk-highlight-prefix";
+
 import { resolveHighlightLanguage } from "../../lib/highlightLanguage";
 import { highlightCode, type HighlightScheme } from "../../lib/highlights";
 import type { ReviewHighlightedToken } from "./reviewHighlightedToken.types";
@@ -91,10 +93,24 @@ export function highlightReviewSelectedLines(input: {
   const language = resolveHighlightLanguage({ path: input.filePath });
   const deletionLines = input.lines.filter((line) => line.change === "delete");
   const additionLikeLines = input.lines.filter((line) => line.change !== "delete");
-  const highlightSide = (lines: ReadonlyArray<ReviewRenderableLineRow>) =>
-    highlightCode(lines.map((line) => line.content).join("\n"), language, input.theme);
-  const deletionTokens = highlightSide(deletionLines);
-  const additionTokens = highlightSide(additionLikeLines);
+  const highlightSide = (lines: ReadonlyArray<ReviewRenderableLineRow>, side: "old" | "new") => {
+    if (lines.length === 0) return [];
+    const contents = lines.map((line) => line.content).join("\n");
+    const first = lines[0]!;
+    const startLine = side === "old" ? first.oldLineNumber : first.newLineNumber;
+    const prefix =
+      typeof startLine === "number" && startLine > 1
+        ? getPartialHunkHighlightPrefix(contents, language)
+        : null;
+    const highlighted = highlightCode(
+      prefix ? `${prefix}${contents}` : contents,
+      language,
+      input.theme,
+    );
+    return prefix ? highlighted.slice(1) : highlighted;
+  };
+  const deletionTokens = highlightSide(deletionLines, "old");
+  const additionTokens = highlightSide(additionLikeLines, "new");
 
   const tokenMap: Record<string, ReadonlyArray<ReviewHighlightedToken>> = {};
   deletionLines.forEach((line, index) => {

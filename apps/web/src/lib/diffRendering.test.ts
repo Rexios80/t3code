@@ -1,5 +1,10 @@
-import { hydratePartialDiff } from "@pierre/diffs";
-import { describe, expect, it } from "vite-plus/test";
+import {
+  disposeHighlighter,
+  getSharedHighlighter,
+  hydratePartialDiff,
+  renderDiffWithHighlighter,
+} from "@pierre/diffs";
+import { afterAll, describe, expect, it } from "vite-plus/test";
 import type { MessageResolver } from "../i18n/messages";
 import { resolveDiffReviewPosition } from "../reviewCommentContext";
 import {
@@ -400,5 +405,60 @@ describe("getRenderablePatchSections", () => {
     ]);
     expect(new Set(parsed.files.map((file) => file.cacheKey)).size).toBe(3);
     expect(new Set(parsed.files.map(buildFileDiffIdentityKey)).size).toBe(3);
+  });
+});
+
+describe("partial hunk unmatched delimiter highlighting", () => {
+  afterAll(() => disposeHighlighter());
+
+  it("does not invert highlighting after an unmatched closing fence", async () => {
+    const highlighter = await getSharedHighlighter({
+      themes: ["pierre-dark"],
+      langs: ["markdown", "dart"],
+      preferredHighlighter: "highlights",
+    });
+
+    const mdPatch = [
+      "diff --git a/README.md b/README.md",
+      "--- a/README.md",
+      "+++ b/README.md",
+      "@@ -22,5 +22,12 @@",
+      " }",
+      " ```",
+      " ",
+      "+## Configuring type IDs",
+      "+",
+      "+```dart",
+      "+final x = 42;",
+      "+```",
+      "+",
+      "+",
+      " ## Ignoring fields",
+      " ",
+    ].join("\n");
+    const parsedMd = getRenderablePatch(mdPatch, "unmatched-md");
+    expect(parsedMd?.kind).toBe("files");
+    if (parsedMd?.kind !== "files") return;
+
+    const mdRendered = renderDiffWithHighlighter(parsedMd.files[0]!, highlighter, {
+      theme: "pierre-dark",
+      tokenizeMaxLineLength: 1000,
+      useTokenTransformer: true,
+      lineDiffType: "none",
+      maxLineDiffLength: 1000,
+    });
+    const childrenOf = (line: (typeof mdRendered.code.additionLines)[number] | undefined) =>
+      line?.type === "element" ? line.children : [];
+    const styleOf = (line: (typeof mdRendered.code.additionLines)[number] | undefined) => {
+      const first = childrenOf(line)[0];
+      return first?.type === "element" ? first.properties.style : undefined;
+    };
+    expect(styleOf(mdRendered.code.additionLines[3])).toBe(
+      styleOf(mdRendered.code.additionLines[10]),
+    );
+    expect(childrenOf(mdRendered.code.additionLines[6]).length).toBeGreaterThan(1);
+    expect(styleOf(mdRendered.code.deletionLines[3])).toBe(
+      styleOf(mdRendered.code.additionLines[10]),
+    );
   });
 });
