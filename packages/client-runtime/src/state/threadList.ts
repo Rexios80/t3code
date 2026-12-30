@@ -299,7 +299,20 @@ export function partitionThreadList<T extends PartitionableThread>(
     pushToSection(ownSection, thread, pinned, active, working, waiting, snoozed, settled);
   }
 
-  placeGroupedSections(pinned, active, working, waiting);
+  if (working.length > 0 || waiting.length > 0) {
+    const actionable: T[] = [];
+    const idle: T[] = [];
+    for (const thread of active.splice(0)) {
+      const isHeld =
+        input.heldRow?.section === "active" &&
+        input.heldRow.key === scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+      (isHeld || isThreadActionable(thread) ? actionable : idle).push(thread);
+    }
+    placeGroupedSections(pinned, actionable, working, waiting, idle);
+    active.push(...actionable, ...idle);
+  } else {
+    placeGroupedSections(pinned, active);
+  }
   const pinnedThreads = adjacentGroupMembers(
     input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned),
   );
@@ -341,6 +354,18 @@ export function partitionThreadList<T extends PartitionableThread>(
     ],
     nextSnoozeWakeAt,
   };
+}
+
+function isThreadActionable(thread: PartitionableThread): boolean {
+  return (
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    thread.pendingSubagentRequest != null ||
+    (thread.pendingGuestMessageCount ?? 0) > 0 ||
+    (thread.interactionMode === "plan" && thread.hasActionableProposedPlan) ||
+    thread.runtime?.lastError != null ||
+    thread.latestRun?.status === "failed"
+  );
 }
 
 // Higher-priority sections pull grouped members from lower-priority ones so a group never splits
