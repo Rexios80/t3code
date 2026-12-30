@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/64c9640b-7b39-4450-a754-04db23fbd51b" alt="R5 Code with the Obsidian Aurora theme" />
+  <img src="./fork/r5-obsidian-aurora.png" alt="R5 Code with the Obsidian Aurora theme" />
 </p>
 
 > [!IMPORTANT]
