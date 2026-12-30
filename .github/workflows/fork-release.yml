@@ -871,6 +871,7 @@ jobs:
 
       - name: Build desktop JS bundle
         env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
           T3CODE_TELEMETRY_CHANNEL: dev
         run: vp run build:desktop:bundle
 
@@ -896,6 +897,7 @@ jobs:
           T3CODE_DESKTOP_PRODUCT_NAME: "R5 Code (Nightly)"
           T3CODE_DESKTOP_APP_ID: "dev.rexios.r5code"
           T3CODE_DESKTOP_ARTIFACT_PREFIX: "R5-Code"
+          T3CODE_DESKTOP_MAINTAINER: "Rexios <rexios@rexios.dev>"
           T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
           T3CODE_TELEMETRY_CHANNEL: dev
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -1133,6 +1135,7 @@ jobs:
 
       - name: Build desktop JS bundle
         env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
           T3CODE_TELEMETRY_CHANNEL: dev
         run: vp run build:desktop:bundle
 
@@ -1359,6 +1362,7 @@ jobs:
 
       - name: Build desktop JS bundle
         env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
           T3CODE_TELEMETRY_CHANNEL: dev
         run: vp run build:desktop:bundle
 
@@ -1603,6 +1607,7 @@ jobs:
 
       - name: Build desktop JS bundle
         env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
           T3CODE_TELEMETRY_CHANNEL: dev
         run: vp run build:desktop:bundle
 
@@ -1628,6 +1633,7 @@ jobs:
           T3CODE_DESKTOP_PRODUCT_NAME: "R5 Code (Nightly)"
           T3CODE_DESKTOP_APP_ID: "dev.rexios.r5code"
           T3CODE_DESKTOP_ARTIFACT_PREFIX: "R5-Code"
+          T3CODE_DESKTOP_MAINTAINER: "Rexios <rexios@rexios.dev>"
           T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
           T3CODE_TELEMETRY_CHANNEL: dev
           VERSION: ${{ needs.prepare.outputs.version }}
