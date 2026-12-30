@@ -1,0 +1,71 @@
+name: Bug report
+description: Report a bug in R5 Code builds or fork patches.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for bugs in R5 Code builds, installers, or fork patches.
+        If the same bug also reproduces in official T3 Code, please report it upstream at [pingdotgg/t3code](https://github.com/pingdotgg/t3code/issues).
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I believe this issue is specific to R5 Code (or I noted whether it also happens in official T3 Code).
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: R5 Code version
+      description: Release tag or version shown in About / Settings.
+      placeholder: v0.1.19-nightly.20261226.43
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Platform and environment
+      description: OS, architecture, build type (DMG, AppImage, deb, NSIS, iOS TestFlight, Android APK), and provider if relevant.
+      placeholder: macOS 15.3 (arm64), DMG
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to trigger the problem.
+      placeholder: |
+        1. Open R5 Code
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Paste relevant logs or attach screenshots. Redact any secrets or personal paths.
+      render: shell
