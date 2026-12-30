@@ -47,9 +47,10 @@ export const COMPACTION_SUGGESTION_MIN_TOKENS = 200_000;
 
 // Fallback TTL: Claude's 1h cache plus slack.
 const CLAUDE_RESUME_COMPACTION_FALLBACK_MS = 70 * 60_000;
+const RESUME_COMPACTION_PROVIDERS = new Set(["claudeAgent", "antigravity"]);
 
 /**
- * When a Claude conversation of this size has sat past its prompt cache, so that compacting it
+ * When a conversation of this size has sat past its prompt cache, so that compacting it
  * before the next message is worth offering. Null when it never is.
  */
 export function resumeCompactionAvailableAtMs(input: {
@@ -59,7 +60,8 @@ export function resumeCompactionAvailableAtMs(input: {
   readonly promptCacheTtlMs?: number | undefined;
 }): number | null {
   if (
-    input.provider !== "claudeAgent" ||
+    !input.provider ||
+    !RESUME_COMPACTION_PROVIDERS.has(input.provider) ||
     (input.usedTokens ?? 0) < COMPACTION_SUGGESTION_MIN_TOKENS
   ) {
     return null;

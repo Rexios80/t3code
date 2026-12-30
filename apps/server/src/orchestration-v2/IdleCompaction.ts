@@ -174,8 +174,13 @@ export function isStaleReturnCompaction(
     thread,
     runs,
     attempts,
+    messages,
+    providerThreads,
     providerTurns,
-  }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "attempts" | "providerTurns">,
+  }: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "attempts" | "messages" | "providerThreads" | "providerTurns"
+  >,
   nowMs: number,
 ): boolean {
   if (runs.some((run) => run.status === "queued" || isActiveRun(run))) return true;
@@ -187,10 +192,13 @@ export function isStaleReturnCompaction(
     );
   // A rewound run's usage describes context the conversation dropped.
   if (latestRun === null || latestRun.status === "rolled_back") return false;
+  const providerThread = providerThreads.find(
+    (candidate) => candidate.id === thread.activeProviderThreadId,
+  );
   const attemptIds = new Set(
     attempts.filter((attempt) => attempt.runId === latestRun.id).map((attempt) => attempt.id),
   );
-  const usage = providerTurns
+  const turnUsage = providerTurns
     .filter(
       (turn) =>
         turn.providerThreadId === thread.activeProviderThreadId &&
@@ -205,8 +213,35 @@ export function isStaleReturnCompaction(
           : latest,
       undefined,
     );
-  if (usage === undefined) return false;
+  const usage =
+    turnUsage ??
+    (providerThread !== undefined &&
+    providerThread.driver !== "claudeAgent" &&
+    providerThread.id === latestRun.providerThreadId &&
+    latestRun.status === "completed" &&
+    latestRun.completedAt !== null &&
+    providerThread.contextUsage != null
+      ? {
+          usedTokens: providerThread.contextUsage.usedTokens,
+          updatedAt: DateTime.formatIso(latestRun.completedAt),
+        }
+      : undefined);
+  if (usage === undefined) {
+    // ACP clears contextUsage on compaction, so a completed /compact run proves it already ran.
+    return (
+      providerThread !== undefined &&
+      providerThread.driver !== "claudeAgent" &&
+      latestRun.status === "completed" &&
+      messages
+        .find((candidate) => candidate.id === latestRun.userMessageId)
+        ?.text.trim()
+        .toLowerCase() === "/compact"
+    );
+  }
   if (usage.usedTokens < MIN_CONTEXT_TOKENS) return true;
-  const availableAt = resumeCompactionAvailableAtMs({ provider: "claudeAgent", ...usage });
+  const availableAt = resumeCompactionAvailableAtMs({
+    provider: providerThread?.driver ?? "claudeAgent",
+    ...usage,
+  });
   return availableAt !== null && nowMs < availableAt;
 }

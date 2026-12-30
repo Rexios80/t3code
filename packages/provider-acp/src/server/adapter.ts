@@ -584,6 +584,8 @@ export interface AcpAdapterFlavor {
   readonly preferResumeSession?: boolean;
   /** How long an idle session stays open before T3 releases the agent process. */
   readonly idleTimeoutMs?: number;
+  /** Release an idle session on network change when it can resume later. */
+  readonly releaseOnNetworkChange?: boolean;
   /**
    * Cancel a freshly resumed session before its first restart-continuation prompt when no detached
    * subagents are running, clearing any auto-resume the agent started before `session/resume`
@@ -1131,6 +1133,7 @@ function negotiatedCapabilities(
   const canSwitchModel =
     modelOptionArrivesLate || canSwitchModelInSession(setup.configOptions, setup.models);
   const canLoad = agent.loadSession === true;
+  const canResume = session?.resume != null;
   const canFork = session?.fork != null;
   return {
     ...base,
@@ -1146,6 +1149,7 @@ function negotiatedCapabilities(
     },
     turns: {
       ...base.turns,
+      supportsNativeResume: base.turns.supportsNativeResume === true && (canLoad || canResume),
       supportsActiveSteering: base.turns.supportsActiveSteering || steersWithPrompt,
     },
     tools: {
@@ -12166,16 +12170,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;
           const userText =
-            flavor.rewriteUserText === undefined
-              ? turnInput.message.text
-              : yield* flavor
-                  .rewriteUserText(turnInput.message.text, turnInput)
-                  .pipe(
-                    Effect.provideService(
-                      ChildProcessSpawner.ChildProcessSpawner,
-                      childProcessSpawner,
-                    ),
-                  );
+            turnInput.resume === true
+              ? "Continue from where you left off."
+              : flavor.rewriteUserText === undefined
+                ? turnInput.message.text
+                : yield* flavor
+                    .rewriteUserText(turnInput.message.text, turnInput)
+                    .pipe(
+                      Effect.provideService(
+                        ChildProcessSpawner.ChildProcessSpawner,
+                        childProcessSpawner,
+                      ),
+                    );
           const messageText = yield* providerMessageTextWithAttachmentPaths({
             text: userText,
             attachments: turnInput.message.attachments,
@@ -12204,11 +12210,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             delivered.instructions.digest === instructionsDigest;
           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
           const deliveredContext = (yield* Ref.get(deliveredAppContext)).get(sessionId);
-          const appContextEntries = unsentAcpAppContext(
-            turnInput.appContext,
-            deliveredContext,
-            isNativeSlashCommand,
-          );
+          const appContextEntries =
+            turnInput.resume === true
+              ? []
+              : unsentAcpAppContext(turnInput.appContext, deliveredContext, isNativeSlashCommand);
           const text = isNativeSlashCommand
             ? messageText
             : t3AcpPromptWithInstructions({
@@ -12884,7 +12889,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (
                 freshlyResumed &&
                 flavor.cancelResumedSessionBeforeRestartContinuation === true &&
-                turnInput.restartContinuationOfRunId !== undefined
+                (turnInput.restartContinuationOfRunId !== undefined || turnInput.resume === true)
               ) {
                 const detachedSubagents =
                   flavor.outlivingSubagentsAtWork === undefined
@@ -13099,26 +13104,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               driver,
               providerThread: activeProviderThread,
             });
-            yield* rememberSnapshotMessage({
-              createdBy: turnInput.message.createdBy,
-              creationSource: turnInput.message.creationSource,
-              ...(turnInput.message.scheduledTaskId === undefined
-                ? {}
-                : { scheduledTaskId: turnInput.message.scheduledTaskId }),
-              ...(turnInput.message.senderThreadId === undefined
-                ? {}
-                : { senderThreadId: turnInput.message.senderThreadId }),
-              id: turnInput.message.messageId,
-              threadId: turnInput.threadId,
-              runId: turnInput.runId,
-              nodeId: turnInput.rootNodeId,
-              role: "user",
-              text: turnInput.message.text,
-              attachments: [...turnInput.message.attachments],
-              streaming: false,
-              createdAt: startedAt,
-              updatedAt: startedAt,
-            });
+            if (turnInput.resume !== true) {
+              yield* rememberSnapshotMessage({
+                createdBy: turnInput.message.createdBy,
+                creationSource: turnInput.message.creationSource,
+                ...(turnInput.message.scheduledTaskId === undefined
+                  ? {}
+                  : { scheduledTaskId: turnInput.message.scheduledTaskId }),
+                ...(turnInput.message.senderThreadId === undefined
+                  ? {}
+                  : { senderThreadId: turnInput.message.senderThreadId }),
+                id: turnInput.message.messageId,
+                threadId: turnInput.threadId,
+                runId: turnInput.runId,
+                nodeId: turnInput.rootNodeId,
+                role: "user",
+                text: turnInput.message.text,
+                attachments: [...turnInput.message.attachments],
+                streaming: false,
+                createdAt: startedAt,
+                updatedAt: startedAt,
+              });
+            }
             yield* emitSkippedMcpServersNotice(context);
             if (followsAgentWorkState)
               yield* runtimeCallbackPermit.withPermit(syncNativeChildren(context));
@@ -14028,6 +14035,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           },
           canResumeAfterRestart: canLoadSession || canResumeSession,
           ...(flavor.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: flavor.idleTimeoutMs }),
+          ...(flavor.releaseOnNetworkChange === true && (canLoadSession || canResumeSession)
+            ? { releaseOnNetworkChange: Effect.sync(() => parkedSubagentsBySession().length === 0) }
+            : {}),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
           ...(flavor.postSettleCommandHold === undefined
@@ -14198,6 +14208,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ),
           ),
           startTurn,
+          ...(capabilities.turns.supportsNativeResume === true
+            ? {
+                resumeTurn: (resumeInput: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
+                  startTurn(ProviderAdapter.resumeTurnInput(resumeInput)),
+              }
+            : {}),
           ...(compactsContext
             ? {
                 compactThread: Effect.fn("AcpAdapter.compactThread")(function* (
