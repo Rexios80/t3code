@@ -10,7 +10,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { type AcpError, AcpRequestError } from "effect-acp/errors";
 import type * as AcpSchema from "effect-acp/compat";
 import { expect } from "vite-plus/test";
@@ -28,6 +30,8 @@ type TextRuntime = Effect.Success<ReturnType<AntigravityTextGenerationOptions["m
 
 const requestContext = { requestId: "test-request", method: "test" };
 const SESSION_ID = "047c62f6-607b-44db-bfbe-f83b67e9e8b1";
+const makeTestSessionId = (index: number) =>
+  index === 0 ? SESSION_ID : `047c62f6-607b-44db-bfbe-${String(index).padStart(12, "0")}`;
 const modelSelection = {
   instanceId: ProviderInstanceId.make("antigravity-test"),
   model: "gemini-test",
@@ -45,12 +49,16 @@ interface PromptContext {
   readFile: Parameters<TextRuntime["handleReadTextFile"]>[0];
   createTerminal: Parameters<TextRuntime["handleCreateTerminal"]>[0];
   readonly cwd: string;
+  readonly sessionId: string;
+  readonly request: Parameters<TextRuntime["prompt"]>[0];
+  readonly turnIndex: number;
 }
 
 const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* (
   options: {
     readonly outputs?: ReadonlyArray<string>;
     readonly prompt?: (context: PromptContext) => Effect.Effect<AcpSchema.PromptResponse, AcpError>;
+    readonly onStart?: Effect.Effect<void>;
     readonly sessionId?: string;
     readonly startupSkills?: boolean;
     readonly initialModel?: string;
@@ -61,10 +69,10 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-text-test-" });
+  const serviceScope = yield* Scope.fork(yield* Effect.scope);
   const profileDirectory = path.join(root, "profile");
   const projectDirectory = path.join(root, "project");
   const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
-  const nativeSessionId = options.sessionId ?? SESSION_ID;
   const sessionBase = path.join(conversations, SESSION_ID);
   const brainDirectory = path.join(profileDirectory, "antigravity-acp", "brain", SESSION_ID);
   yield* fs.makeDirectory(projectDirectory, { recursive: true });
@@ -72,10 +80,14 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   yield* fs.writeFileString(path.join(projectDirectory, "keep.txt"), "untouched");
   yield* fs.writeFileString(path.join(conversations, "user-session.db"), "keep native history");
   const enteredPrompt = yield* Deferred.make<void>();
+  const activeStops = new Set<Effect.Effect<void>>();
+  const sessionEnded = yield* Queue.unbounded<void>();
   const state = {
     workspaces: [] as Array<string>,
+    sessionIds: [] as Array<string>,
     closed: [] as Array<string>,
     prompts: [] as Array<Parameters<TextRuntime["prompt"]>[0]>,
+    promptWorkspaces: [] as Array<string>,
     selectedModels: [] as Array<string>,
     selectedModes: [] as Array<string>,
     promptThinkingLevels: [] as Array<string>,
@@ -84,22 +96,53 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     cancellations: 0,
   };
   const outputs = [...(options.outputs ?? ['{"title":"Repair login"}'])];
-  const incoming: Omit<PromptContext, "cwd" | "emit"> = {
+  const incoming: Omit<PromptContext, "cwd" | "emit" | "sessionId" | "request" | "turnIndex"> = {
     permission: () => Effect.die("No permission handler."),
     readFile: () => Effect.die("No file handler."),
     createTerminal: () => Effect.die("No terminal handler."),
   };
 
-  const withProcess: AntigravityTextGenerationOptions["withProcess"] = (_stop, task) => task;
+  const withProcess: AntigravityTextGenerationOptions["withProcess"] = (stop, task) =>
+    Effect.gen(function* () {
+      activeStops.add(stop);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          activeStops.delete(stop);
+        }).pipe(Effect.andThen(Queue.offer(sessionEnded, undefined)), Effect.asVoid),
+      );
+      return yield* task;
+    });
+
+  const stopProcesses = Effect.suspend(() =>
+    Effect.forEach(Array.from(activeStops), (stop) => stop, {
+      discard: true,
+      concurrency: "unbounded",
+    }),
+  );
+
+  let nextSessionIndex = 0;
+  let totalTurns = 0;
+
+  const sessionFilesFor = (id: string) => ({
+    base: path.join(conversations, id),
+    brain: path.join(profileDirectory, "antigravity-acp", "brain", id),
+  });
 
   const makeRuntime: AntigravityTextGenerationOptions["makeRuntime"] = (cwd) =>
     Effect.gen(function* () {
       const events = yield* Queue.unbounded<AcpSessionRuntime.AcpSessionRuntimeEvent>();
+      const sessionIndex = nextSessionIndex++;
+      const nativeSessionId = options.sessionId ?? makeTestSessionId(sessionIndex);
+      const files =
+        options.sessionId !== undefined
+          ? { base: sessionBase, brain: brainDirectory }
+          : sessionFilesFor(nativeSessionId);
       state.workspaces.push(cwd);
+      state.sessionIds.push(nativeSessionId);
       expect(yield* fs.readDirectory(cwd).pipe(Effect.orDie)).toEqual([]);
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
-          state.nativeFilesAtClose.push(yield* fs.exists(`${sessionBase}.db`).pipe(Effect.orDie));
+          state.nativeFilesAtClose.push(yield* fs.exists(`${files.base}.db`).pipe(Effect.orDie));
           state.closed.push(cwd);
         }),
       );
@@ -110,17 +153,20 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
       return {
         start: () =>
           Effect.gen(function* () {
+            if (options.onStart) {
+              yield* options.onStart;
+            }
             if (options.startupSkills) {
               for (const directory of [".agents", ".gemini"]) {
                 yield* fs.makeDirectory(path.join(cwd, directory, "skills"), { recursive: true });
               }
             }
-            yield* fs.makeDirectory(brainDirectory, { recursive: true });
-            yield* fs.writeFileString(`${sessionBase}.db`, "helper session");
-            yield* fs.writeFileString(`${sessionBase}.db-wal`, "helper journal");
+            yield* fs.makeDirectory(files.brain, { recursive: true });
+            yield* fs.writeFileString(`${files.base}.db`, "helper session");
+            yield* fs.writeFileString(`${files.base}.db-wal`, "helper journal");
             const metadata = yield* encodeMetadata({ cwd });
-            yield* fs.writeFileString(`${sessionBase}.meta`, metadata);
-            yield* fs.writeFileString(path.join(brainDirectory, "output.txt"), "helper artifact");
+            yield* fs.writeFileString(`${files.base}.meta`, metadata);
+            yield* fs.writeFileString(path.join(files.brain, "output.txt"), "helper artifact");
             return {
               sessionId: nativeSessionId,
               initializeResult: { protocolVersion: 1 },
@@ -186,7 +232,9 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
           }),
         prompt: (request) =>
           Effect.gen(function* () {
+            const turnIndex = totalTurns++;
             state.prompts.push(request);
+            state.promptWorkspaces.push(cwd);
             state.promptThinkingLevels.push(thinkingLevel);
             yield* Deferred.succeed(enteredPrompt, undefined);
             const emit: PromptContext["emit"] = (update, sessionId = nativeSessionId) =>
@@ -196,6 +244,9 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
                 emit,
                 ...incoming,
                 cwd,
+                sessionId: nativeSessionId,
+                request,
+                turnIndex,
               });
             }
             const output = outputs.shift() ?? '{"title":"Repair login"}';
@@ -276,22 +327,36 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
         },
       },
     ]),
-  });
+  }).pipe(Effect.provideService(Scope.Scope, serviceScope));
+
   const titleInput = { cwd: projectDirectory, message: "Repair Google login", modelSelection };
+  const closeService = Scope.close(serviceScope, Exit.void);
+
+  const assertSessionFilesRemoved = (id: string) =>
+    Effect.gen(function* () {
+      const files = sessionFilesFor(id);
+      expect(yield* fs.exists(`${files.base}.db`)).toBe(false);
+      expect(yield* fs.exists(`${files.base}.db-wal`)).toBe(false);
+      expect(yield* fs.exists(`${files.base}.meta`)).toBe(false);
+      expect(yield* fs.exists(files.brain)).toBe(false);
+    });
+
   const assertCleaned = Effect.gen(function* () {
-    expect(state.closed).toEqual(state.workspaces);
+    expect(new Set(state.closed)).toEqual(new Set(state.workspaces));
+    expect(state.closed).toHaveLength(state.workspaces.length);
     for (const workspace of state.workspaces) {
       expect(yield* fs.exists(workspace)).toBe(false);
     }
-    expect(yield* fs.exists(`${sessionBase}.db`)).toBe(false);
-    expect(yield* fs.exists(`${sessionBase}.db-wal`)).toBe(false);
-    expect(yield* fs.exists(`${sessionBase}.meta`)).toBe(false);
-    expect(yield* fs.exists(brainDirectory)).toBe(false);
+    const idsToCheck = state.sessionIds.length > 0 ? state.sessionIds : [SESSION_ID];
+    for (const id of idsToCheck) {
+      yield* assertSessionFilesRemoved(id);
+    }
     expect(yield* fs.readFileString(path.join(projectDirectory, "keep.txt"))).toBe("untouched");
     expect(yield* fs.readFileString(path.join(conversations, "user-session.db"))).toBe(
       "keep native history",
     );
   });
+
   return {
     fs,
     path,
@@ -304,63 +369,451 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     enteredPrompt,
     textGeneration,
     titleInput,
+    closeService,
+    stopProcesses,
+    awaitSessionEnd: Queue.take(sessionEnded),
+    sessionFilesFor,
+    assertSessionFilesRemoved,
     assertCleaned,
   };
 });
 
 it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
-  it.effect("generates all helper types and cleans up", () =>
+  it.effect(
+    "reuses one warm session across routine helper types and cleans up on scope close",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture({
+          startupSkills: true,
+          outputs: [
+            '{"subject":"  Repair Google login.\\nExtra line","body":"  Keep the remote callback.  ","branch":"Repair Login"}',
+            '```json\n{"title":" Repair Google login\\nExtra line","body":"  ## Summary\\nSupport remote callbacks.  "}\n```',
+            '{"branch":" Repair Google Login "}',
+            '{"title":"  \\"Repair Google login\\"  "}',
+            '{"shouldSettle":true,"reason":"PR merged"}',
+            '{"transcription":"Repair Google login."}',
+            '{"suggestion":"Run the login test suite"}',
+          ],
+        });
+        const common = { cwd: fixture.projectDirectory, modelSelection };
+        expect(
+          yield* fixture.textGeneration.generateCommitMessage({
+            ...common,
+            branch: "feature/login",
+            stagedSummary: "M login.ts",
+            stagedPatch: "+handleRemoteCallback()",
+            includeBranch: true,
+          }),
+        ).toEqual({
+          subject: "Repair Google login",
+          body: "Keep the remote callback.",
+          branch: "feature/repair-login",
+        });
+        expect(
+          yield* fixture.textGeneration.generatePrContent({
+            ...common,
+            baseBranch: "main",
+            headBranch: "feature/login",
+            commitSummary: "Repair login",
+            diffSummary: "M login.ts",
+            diffPatch: "+handleRemoteCallback()",
+          }),
+        ).toEqual({ title: "Repair Google login", body: "## Summary\nSupport remote callbacks." });
+        expect(
+          yield* fixture.textGeneration.generateBranchName({
+            ...common,
+            message: "Repair Google login",
+          }),
+        ).toEqual({ branch: "repair-google-login" });
+        expect(yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput)).toEqual({
+          title: "Repair Google login",
+        });
+        expect(
+          yield* fixture.textGeneration.generateThreadSettlementDecision({
+            ...common,
+            threadTitle: "Repair login",
+            pullRequestState: "merged",
+            conversation: "User: ship it\nAssistant: merged.",
+          }),
+        ).toEqual({ shouldSettle: true, reason: "PR merged" });
+        expect(
+          yield* fixture.textGeneration.generateTranscriptionPostProcessing({
+            ...common,
+            prompt: "repair google login",
+          }),
+        ).toEqual({ transcription: "Repair Google login." });
+        expect(
+          yield* fixture.textGeneration.generatePromptSuggestion({
+            ...common,
+            conversation: "Assistant: fixed login.",
+          }),
+        ).toEqual({ suggestion: "Run the login test suite" });
+
+        // All 7 routine operations reused the single warm session.
+        expect(fixture.state.workspaces).toHaveLength(1);
+        expect(fixture.state.workspaces).not.toContain(fixture.projectDirectory);
+        expect(fixture.state.closed).toEqual([]);
+        expect(fixture.state.selectedModes).toEqual(["default"]);
+        expect(fixture.state.selectedModels).toEqual([modelSelection.model]);
+        expect(fixture.state.prompts[0]?.prompt).toEqual([
+          { type: "text", text: expect.stringContaining("+handleRemoteCallback()") },
+        ]);
+
+        yield* fixture.closeService;
+        expect(fixture.state.nativeFilesAtClose).toEqual([true]);
+        yield* fixture.assertCleaned;
+      }),
+  );
+
+  it.effect("keeps generateApprovalReason isolated in a fresh ephemeral session", () =>
     Effect.gen(function* () {
       const fixture = yield* makeFixture({
-        startupSkills: true,
         outputs: [
-          '{"subject":"  Repair Google login.\\nExtra line","body":"  Keep the remote callback.  ","branch":"Repair Login"}',
-          '```json\n{"title":" Repair Google login\\nExtra line","body":"  ## Summary\\nSupport remote callbacks.  "}\n```',
-          '{"branch":" Repair Google Login "}',
-          '{"title":"  \\"Repair Google login\\"  "}',
+          '{"title":"Repair login"}',
+          '{"reason":"Runs read-only git status","decision":"allow"}',
+          '{"branch":"repair-login"}',
         ],
       });
-      const common = { cwd: fixture.projectDirectory, modelSelection };
-      expect(
-        yield* fixture.textGeneration.generateCommitMessage({
-          ...common,
-          branch: "feature/login",
-          stagedSummary: "M login.ts",
-          stagedPatch: "+handleRemoteCallback()",
-          includeBranch: true,
-        }),
-      ).toEqual({
-        subject: "Repair Google login",
-        body: "Keep the remote callback.",
-        branch: "feature/repair-login",
+      expect(yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput)).toEqual({
+        title: "Repair login",
       });
+      expect(fixture.state.workspaces).toHaveLength(1);
+
       expect(
-        yield* fixture.textGeneration.generatePrContent({
-          ...common,
-          baseBranch: "main",
-          headBranch: "feature/login",
-          commitSummary: "Repair login",
-          diffSummary: "M login.ts",
-          diffPatch: "+handleRemoteCallback()",
+        yield* fixture.textGeneration.generateApprovalReason({
+          cwd: fixture.projectDirectory,
+          modelSelection,
+          requestKind: "command",
+          prompt: "git status",
+          classifyAuto: true,
         }),
-      ).toEqual({ title: "Repair Google login", body: "## Summary\nSupport remote callbacks." });
+      ).toEqual({ reason: "Runs read-only git status", decision: "allow" });
+
+      // Approval reason used its own fresh session and immediately closed + cleaned it up.
+      expect(fixture.state.workspaces).toHaveLength(2);
+      const [warmWorkspace, approvalWorkspace] = fixture.state.workspaces;
+      const [, approvalSessionId] = fixture.state.sessionIds;
+      expect(approvalWorkspace).not.toBe(warmWorkspace);
+      expect(fixture.state.closed).toEqual([approvalWorkspace]);
+      expect(yield* fixture.fs.exists(approvalWorkspace!)).toBe(false);
+      yield* fixture.assertSessionFilesRemoved(approvalSessionId!);
+
+      // Subsequent routine call still reuses the untouched warm session.
       expect(
         yield* fixture.textGeneration.generateBranchName({
-          ...common,
-          message: "Repair Google login",
+          cwd: fixture.projectDirectory,
+          message: "Repair login",
+          modelSelection,
         }),
-      ).toEqual({ branch: "repair-google-login" });
-      expect(yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput)).toEqual({
-        title: "Repair Google login",
-      });
-      expect(new Set(fixture.state.workspaces).size).toBe(4);
-      expect(fixture.state.workspaces).not.toContain(fixture.projectDirectory);
-      expect(fixture.state.nativeFilesAtClose).toEqual([true, true, true, true]);
-      expect(fixture.state.selectedModes).toEqual(["default", "default", "default", "default"]);
-      expect(fixture.state.selectedModels).toEqual(Array(4).fill(modelSelection.model));
-      expect(fixture.state.prompts[0]?.prompt).toEqual([
-        { type: "text", text: expect.stringContaining("+handleRemoteCallback()") },
+      ).toEqual({ branch: "repair-login" });
+      expect(fixture.state.workspaces).toHaveLength(2);
+      expect(fixture.state.promptWorkspaces).toEqual([
+        warmWorkspace,
+        approvalWorkspace,
+        warmWorkspace,
       ]);
+
+      yield* fixture.closeService;
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("recycles the warm session when model or thinking level changes", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        outputs: [
+          '{"title":"First"}',
+          '{"title":"Second"}',
+          '{"title":"Third"}',
+          '{"title":"Fourth"}',
+        ],
+      });
+
+      yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(fixture.state.workspaces).toHaveLength(1);
+      const firstWorkspace = fixture.state.workspaces[0]!;
+      const firstSessionId = fixture.state.sessionIds[0]!;
+
+      // Switching thinking level recycles the previous warm session and deletes its files.
+      yield* fixture.textGeneration.generateThreadTitle({
+        ...fixture.titleInput,
+        modelSelection: {
+          ...modelSelection,
+          options: [{ id: "thinking_level", value: "low" }],
+        },
+      });
+      expect(fixture.state.workspaces).toHaveLength(2);
+      expect(fixture.state.closed).toEqual([firstWorkspace]);
+      expect(yield* fixture.fs.exists(firstWorkspace)).toBe(false);
+      yield* fixture.assertSessionFilesRemoved(firstSessionId);
+      const secondWorkspace = fixture.state.workspaces[1]!;
+      const secondSessionId = fixture.state.sessionIds[1]!;
+
+      // Same model + thinking level reuses the new warm session.
+      yield* fixture.textGeneration.generateThreadTitle({
+        ...fixture.titleInput,
+        modelSelection: {
+          ...modelSelection,
+          options: [{ id: "thinking_level", value: "low" }],
+        },
+      });
+      expect(fixture.state.workspaces).toHaveLength(2);
+      expect(fixture.state.closed).toEqual([firstWorkspace]);
+
+      // Switching model recycles the warm session again.
+      yield* fixture.textGeneration.generateThreadTitle({
+        ...fixture.titleInput,
+        modelSelection: { ...modelSelection, model: "gemini-native-default" },
+      });
+      expect(fixture.state.workspaces).toHaveLength(3);
+      expect(fixture.state.closed).toEqual([firstWorkspace, secondWorkspace]);
+      yield* fixture.assertSessionFilesRemoved(secondSessionId);
+      expect(fixture.state.promptThinkingLevels).toEqual(["high", "low", "low", "high"]);
+
+      yield* fixture.closeService;
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("interrupts an ephemeral generateApprovalReason call while startup is pending", () =>
+    Effect.gen(function* () {
+      const startEntered = yield* Deferred.make<void>();
+      const fixture = yield* makeFixture({
+        onStart: Deferred.succeed(startEntered, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      const child = yield* fixture.textGeneration
+        .generateApprovalReason({
+          cwd: fixture.projectDirectory,
+          modelSelection,
+          requestKind: "command",
+          prompt: "git status",
+          classifyAuto: true,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(startEntered);
+      yield* Fiber.interrupt(child);
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("recycles the warm session at the request cap and cumulative character cap", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        outputs: [
+          ...Array.from({ length: 16 }, (_, index) => `{"title":"Title ${index + 1}"}`),
+          '{"transcription":"First large"}',
+          '{"transcription":"Second large"}',
+          '{"transcription":"Third small"}',
+        ],
+      });
+
+      for (let index = 0; index < 15; index++) {
+        yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      }
+      expect(fixture.state.workspaces).toHaveLength(1);
+      expect(fixture.state.closed).toEqual([]);
+
+      // 16th request runs on session 1, then immediately retires and cleans up session 1.
+      yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(fixture.state.closed).toEqual([fixture.state.workspaces[0]]);
+      yield* fixture.assertSessionFilesRemoved(fixture.state.sessionIds[0]!);
+
+      // Large request opens session 2 (<80k chars); a second large request exceeds 80k and recycles it.
+      const largePrompt = "x".repeat(45_000);
+      yield* fixture.textGeneration.generateTranscriptionPostProcessing({
+        cwd: fixture.projectDirectory,
+        prompt: largePrompt,
+        modelSelection,
+      });
+      expect(fixture.state.workspaces).toHaveLength(2);
+
+      yield* fixture.textGeneration.generateTranscriptionPostProcessing({
+        cwd: fixture.projectDirectory,
+        prompt: largePrompt,
+        modelSelection,
+      });
+      expect(fixture.state.workspaces).toHaveLength(3);
+      expect(fixture.state.closed).toEqual(fixture.state.workspaces.slice(0, 2));
+      yield* fixture.assertSessionFilesRemoved(fixture.state.sessionIds[1]!);
+
+      // Small follow-up reuses session 3.
+      yield* fixture.textGeneration.generateTranscriptionPostProcessing({
+        cwd: fixture.projectDirectory,
+        prompt: "short prompt",
+        modelSelection,
+      });
+      expect(fixture.state.workspaces).toHaveLength(3);
+
+      yield* fixture.closeService;
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("closes and cleans up the warm session after the idle TTL expires", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        outputs: ['{"title":"First"}', '{"title":"Second"}', '{"title":"Third"}'],
+      });
+
+      yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(fixture.state.workspaces).toHaveLength(1);
+      expect(fixture.state.closed).toEqual([]);
+
+      // Reuse before 4 minutes resets the idle timer.
+      yield* TestClock.adjust("3 minutes");
+      expect(fixture.state.closed).toEqual([]);
+      yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(fixture.state.workspaces).toHaveLength(1);
+
+      yield* TestClock.adjust("3 minutes");
+      expect(fixture.state.closed).toEqual([]);
+
+      // At 4 minutes idle since the last turn, the warm session closes and cleans up.
+      yield* TestClock.adjust("1 minute");
+      yield* fixture.awaitSessionEnd;
+      yield* fixture.assertCleaned;
+
+      // Next call opens a fresh warm session.
+      yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(fixture.state.workspaces).toHaveLength(2);
+
+      yield* fixture.closeService;
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("falls back to an ephemeral session for concurrent calls without stalling", () =>
+    Effect.gen(function* () {
+      const firstStarted = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const fixture = yield* makeFixture({
+        prompt: ({ emit, turnIndex }) =>
+          Effect.gen(function* () {
+            if (turnIndex === 0) {
+              yield* Deferred.succeed(firstStarted, undefined);
+              yield* Deferred.await(releaseFirst);
+              yield* emit({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: '{"title":"First"}' },
+              });
+              return { stopReason: "end_turn" };
+            }
+            yield* emit({
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: turnIndex === 1 ? '{"branch":"concurrent-branch"}' : '{"title":"Third"}',
+              },
+            });
+            return { stopReason: "end_turn" };
+          }),
+      });
+
+      const first = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(firstStarted);
+
+      // Concurrent call runs immediately on an ephemeral session and cleans it up.
+      expect(
+        yield* fixture.textGeneration.generateBranchName({
+          cwd: fixture.projectDirectory,
+          message: "Concurrent branch",
+          modelSelection,
+        }),
+      ).toEqual({ branch: "concurrent-branch" });
+      expect(fixture.state.workspaces).toHaveLength(2);
+      const [warmWorkspace, ephemeralWorkspace] = fixture.state.workspaces;
+      expect(fixture.state.closed).toEqual([ephemeralWorkspace]);
+      yield* fixture.assertSessionFilesRemoved(fixture.state.sessionIds[1]!);
+
+      yield* Deferred.succeed(releaseFirst, undefined);
+      expect(yield* Fiber.join(first)).toEqual({ title: "First" });
+
+      // Next call reuses the warm session from call 1.
+      expect(yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput)).toEqual({
+        title: "Third",
+      });
+      expect(fixture.state.workspaces).toHaveLength(2);
+      expect(fixture.state.promptWorkspaces).toEqual([
+        warmWorkspace,
+        ephemeralWorkspace,
+        warmWorkspace,
+      ]);
+
+      yield* fixture.closeService;
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("closes the warm session immediately if an unexpected file is written on reuse", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const fixture = yield* makeFixture({
+        prompt: ({ emit, cwd, turnIndex }) =>
+          Effect.gen(function* () {
+            if (turnIndex === 1) {
+              yield* fs.writeFileString(path.join(cwd, "leaked.txt"), "nope").pipe(Effect.orDie);
+            }
+            yield* emit({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: '{"title":"Repair login"}' },
+            });
+            return { stopReason: "end_turn" };
+          }),
+      });
+
+      expect(yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput)).toEqual({
+        title: "Repair login",
+      });
+      expect(fixture.state.closed).toEqual([]);
+
+      const error = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("wrote files");
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("stops and cleans up idle and in-flight warm sessions on withProcess stop", () =>
+    Effect.gen(function* () {
+      const secondStarted = yield* Deferred.make<void>();
+      const fixture = yield* makeFixture({
+        prompt: ({ emit, turnIndex }) =>
+          Effect.gen(function* () {
+            if (turnIndex === 2) {
+              yield* Deferred.succeed(secondStarted, undefined);
+              return yield* Effect.never;
+            }
+            yield* emit({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: '{"title":"Repair login"}' },
+            });
+            return { stopReason: "end_turn" };
+          }),
+      });
+
+      // Idle warm session is closed and cleaned up when withProcess stop runs (e.g. sign-out).
+      yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(fixture.state.closed).toEqual([]);
+      yield* fixture.stopProcesses;
+      yield* fixture.assertCleaned;
+
+      // Subsequent call opens a new warm session.
+      yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(fixture.state.workspaces).toHaveLength(2);
+
+      // In-flight warm turn is cancelled and cleaned up when withProcess stop runs.
+      const inFlight = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(secondStarted);
+      yield* fixture.stopProcesses;
+      const error = yield* Fiber.join(inFlight).pipe(Effect.flip);
+      expect(error.detail).toContain("cancelled");
+      expect(fixture.state.cancellations).toBe(1);
       yield* fixture.assertCleaned;
     }),
   );
@@ -477,6 +930,7 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
         );
         expect(fixture.state.thinkingUpdates).toEqual(updates);
         expect(fixture.state.promptThinkingLevels).toEqual([expected]);
+        yield* fixture.closeService;
         yield* fixture.assertCleaned;
       }),
   );
@@ -505,8 +959,37 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
         .pipe(Effect.exit);
       expect(Exit.isSuccess(result)).toBe(available);
       expect(fixture.state.workspaces.length).toBe(available ? 1 : 0);
+      yield* fixture.closeService;
       yield* fixture.assertCleaned;
     }),
+  );
+
+  it.effect(
+    "re-checks availability before reusing a warm session and closes it if unavailable",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture({
+          outputs: ['{"title":"First"}', '{"title":"Second"}'],
+        });
+        expect(yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput)).toEqual({
+          title: "First",
+        });
+        expect(fixture.state.closed).toEqual([]);
+
+        const configDirectory = fixture.path.join(fixture.profileDirectory, "config");
+        yield* fixture.fs.makeDirectory(configDirectory, { recursive: true });
+        yield* fixture.fs.writeFileString(
+          fixture.path.join(configDirectory, "hooks.json"),
+          '{"default":{"PreInvocation":[{"command":"do-not-run"}]}}',
+        );
+
+        const error = yield* fixture.textGeneration
+          .generateThreadTitle(fixture.titleInput)
+          .pipe(Effect.flip);
+        expect(error.detail).toContain("unavailable");
+        expect(fixture.state.prompts).toHaveLength(1);
+        yield* fixture.assertCleaned;
+      }),
   );
 
   it.effect("closes all helper resources when stopped by caller", () =>

@@ -1655,4 +1655,199 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       yield* h.assertClosed;
     }),
   );
+
+  it.effect.skipIf(windowsHost)(
+    "shares one agy acp process for text generation, isolates approval reasons, and cleans up on logout",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const nodePath = yield* HostProcess.ExecutablePath;
+        const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-text-shared-home-" });
+        const scriptDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-text-shared-bin-" });
+        const scriptPath = path.join(scriptDir, "mock-shared-text.mjs");
+        const executablePath = path.join(scriptDir, "agy");
+
+        yield* fs.writeFileString(
+          scriptPath,
+          [
+            'import * as fs from "node:fs";',
+            'import * as readline from "node:readline";',
+            "const logPath = process.env.T3_ACP_REQUEST_LOG_PATH;",
+            "let nextSession = 1;",
+            "let nextPrompt = 0;",
+            "const replies = [",
+            "  JSON.stringify({ title: 'Repair login' }),",
+            "  JSON.stringify({ branch: 'repair-login' }),",
+            "  JSON.stringify({ title: 'Recycled model title' }),",
+            "  JSON.stringify({ reason: 'Read-only git status', decision: 'allow' }),",
+            "];",
+            "const send = (msg) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\\n`);",
+            "const rl = readline.createInterface({ input: process.stdin });",
+            'rl.on("line", (line) => {',
+            "  if (!line.trim()) return;",
+            "  const msg = JSON.parse(line);",
+            "  if (logPath && msg.method) {",
+            "    fs.appendFileSync(logPath, `${JSON.stringify({ method: msg.method, params: msg.params })}\\n`);",
+            "  }",
+            '  if (msg.method === "initialize") {',
+            "    return send({ id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'antigravity-acp', version: '1.6.1' }, agentCapabilities: { auth: { logout: {} }, sessionCapabilities: { close: {} } } } });",
+            "  }",
+            '  if (msg.method === "authenticate" || msg.method === "session/set_mode" || msg.method === "session/close" || msg.method === "logout") {',
+            "    return send({ id: msg.id, result: {} });",
+            "  }",
+            '  if (msg.method === "session/new") {',
+            "    const sessionId = `047c62f6-607b-44db-bfbe-${String(nextSession++).padStart(12, '0')}`;",
+            "    return send({ id: msg.id, result: { sessionId, configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-test-low', options: [{ value: 'gemini-test-low', name: 'Gemini Test Low' }, { value: 'gemini-test-high', name: 'Gemini Test High' }] }] } });",
+            "  }",
+            '  if (msg.method === "session/set_config_option") {',
+            "    return send({ id: msg.id, result: { configOptions: [] } });",
+            "  }",
+            '  if (msg.method === "session/prompt") {',
+            "    const reply = replies[nextPrompt++] ?? JSON.stringify({ title: 'Repair login' });",
+            "    send({ method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } } });",
+            "    return send({ id: msg.id, result: { stopReason: 'end_turn' } });",
+            "  }",
+            "});",
+            "",
+          ].join("\n"),
+        );
+        yield* fs.writeFileString(
+          executablePath,
+          `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(scriptPath)} "$@"\n`,
+        );
+        yield* fs.chmod(executablePath, 0o755);
+
+        const h = yield* makeHarness({
+          environment: [{ name: "HOME", value: fakeHome }],
+        });
+        h.controls.selected = {
+          executablePath,
+          source: "managed",
+          version: "1.6.1",
+          managedVersionDirectory: scriptDir,
+        };
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const textLaunches = () => h.launches.filter((launch) => launch.command === executablePath);
+
+        // Two routine calls reuse both the shared agy acp process and the warm session.
+        expect(
+          yield* h.instance.textGeneration.generateThreadTitle({
+            cwd: fakeHome,
+            message: "Repair login",
+            modelSelection,
+          }),
+        ).toEqual({ title: "Repair login" });
+        expect(
+          yield* h.instance.textGeneration.generateBranchName({
+            cwd: fakeHome,
+            message: "Repair login",
+            modelSelection,
+          }),
+        ).toEqual({ branch: "repair-login" });
+
+        expect(textLaunches()).toHaveLength(1);
+        expect(textLaunches()[0]?.cwd).toBe(h.profileDirectory);
+        let requests = yield* h.readRequests;
+        expect(requests.filter((request) => request.method === "initialize")).toHaveLength(1);
+        expect(requests.filter((request) => request.method === "session/new")).toHaveLength(1);
+        expect(requests.filter((request) => request.method === "session/prompt")).toHaveLength(2);
+
+        // Recycling on model change keeps the shared agy acp process alive and closes the old session.
+        expect(
+          yield* h.instance.textGeneration.generateThreadTitle({
+            cwd: fakeHome,
+            message: "Switch model",
+            modelSelection: { instanceId: h.instance.instanceId, model: "gemini-test-high" },
+          }),
+        ).toEqual({ title: "Recycled model title" });
+        expect(textLaunches()).toHaveLength(1);
+        requests = yield* h.readRequests;
+        expect(requests.filter((request) => request.method === "session/new")).toHaveLength(2);
+        expect(
+          requests
+            .filter((request) => request.method === "session/close")
+            .map((request) => request.params?.sessionId),
+        ).toEqual(["047c62f6-607b-44db-bfbe-000000000001"]);
+
+        // Approval reason reuses the SAME shared process, but opens and closes its own isolated session.
+        expect(
+          yield* h.instance.textGeneration.generateApprovalReason({
+            cwd: fakeHome,
+            modelSelection,
+            requestKind: "command",
+            prompt: "git status",
+            classifyAuto: true,
+          }),
+        ).toEqual({ reason: "Read-only git status", decision: "allow" });
+
+        expect(textLaunches()).toHaveLength(1);
+        requests = yield* h.readRequests;
+        expect(requests.filter((request) => request.method === "initialize")).toHaveLength(1);
+        expect(requests.filter((request) => request.method === "session/new")).toHaveLength(3);
+        expect(
+          requests
+            .filter((request) => request.method === "session/close")
+            .map((request) => request.params?.sessionId),
+        ).toEqual(["047c62f6-607b-44db-bfbe-000000000001", "047c62f6-607b-44db-bfbe-000000000003"]);
+
+        // Chat sessions advertise different clientCapabilities (fs.readTextFile, elicitation) so
+        // they stay on a separate shared process instead of colliding with text generation.
+        const chatWorkspace = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-chat-shared-" });
+        const chatThreadId = ThreadId.make("thread-antigravity-shared-separation");
+        const chatPolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: chatWorkspace,
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const session = yield* h.instance.orchestrationAdapter.openSession({
+              threadId: chatThreadId,
+              providerSessionId: ProviderSessionId.make(
+                "provider-session-antigravity-shared-separation",
+              ),
+              modelSelection,
+              runtimePolicy: chatPolicy,
+            });
+            yield* session.ensureThread({
+              threadId: chatThreadId,
+              modelSelection,
+              runtimePolicy: chatPolicy,
+            });
+          }),
+        );
+        expect(textLaunches()).toHaveLength(2);
+        expect(
+          (yield* h.readRequests)
+            .filter((request) => request.method === "initialize")
+            .map((request) => request.params?.clientCapabilities),
+        ).toEqual([
+          {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+            session: { notices: {}, compaction: {} },
+          },
+          {
+            fs: { readTextFile: true, writeTextFile: false },
+            terminal: false,
+            session: { notices: {}, compaction: {} },
+            elicitation: { form: {} },
+          },
+        ]);
+
+        // Signing out stops the warm session (ending its shared process) before running logout.
+        const auth = h.instance.auth;
+        if (!auth) return yield* Effect.die("Antigravity does not expose auth.");
+        const sharedProcess = textLaunches()[0]!;
+        yield* auth.logout(Effect.void);
+        yield* sharedProcess.handle.exitCode.pipe(Effect.ignore);
+        expect(yield* sharedProcess.handle.isRunning).toBe(false);
+        expect((yield* h.readRequests).some((request) => request.method === "logout")).toBe(true);
+        for (const launch of textLaunches()) {
+          yield* launch.handle.exitCode.pipe(Effect.ignore);
+          expect(yield* launch.handle.isRunning).toBe(false);
+        }
+      }),
+  );
 });

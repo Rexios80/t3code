@@ -131,6 +131,8 @@ const sharedProcessKey = (
   executable: AntigravityInstallation.AntigravityExecutable,
   { process, session }: ReturnType<typeof splitSessionEnvironment>,
   mcpServers: ReadonlyArray<McpServer>,
+  clientFileReads: boolean,
+  clientCapabilities: AntigravityAcpRuntimeInput["clientCapabilities"],
 ) =>
   JSON.stringify([
     executable.executablePath,
@@ -142,6 +144,8 @@ const sharedProcessKey = (
         return url.startsWith(`${session.T3_ACP_MCP_ENDPOINT}/`) ? String(server.name) : url;
       })
       .toSorted(),
+    clientFileReads,
+    clientCapabilities ?? null,
   ]);
 
 const RememberedRuntimeModes = Schema.fromJsonString(
@@ -883,7 +887,13 @@ export const AntigravityDriver: ProviderDriver<
               threadId: shared.session.T3CODE_THREAD_ID,
               connect: sharedProcesses
                 .connect({
-                  key: sharedProcessKey(executable, shared, mcpServers),
+                  key: sharedProcessKey(
+                    executable,
+                    shared,
+                    mcpServers,
+                    runtimeInput.clientFileReads === true,
+                    runtimeInput.clientCapabilities,
+                  ),
                   start: startSharedProcess(
                     spawnAcpAgent,
                     // The process outlives this thread, so it must not hold on to its worktree.
@@ -1397,10 +1407,13 @@ export const AntigravityDriver: ProviderDriver<
             models,
             withProcess: authFlow.withProcess,
             makeRuntime: (cwd) =>
-              makeRuntime({
-                cwd,
-                mcpServers: [],
-              }),
+              makeRuntime(
+                {
+                  cwd,
+                  mcpServers: [],
+                },
+                { shareProcess: true },
+              ),
           }),
         ),
       ),
