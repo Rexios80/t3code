@@ -1,3 +1,13 @@
+import {
+  deriveSideChatProviderModelRows,
+  SIDE_CHAT_SAME_AS_PARENT_EFFORTS,
+  SIDE_CHAT_SAME_AS_PARENT_VALUE,
+  sideChatProviderPatchForModelChange,
+  sideChatProviderPatchForModelOptionsChange,
+  sideChatProviderPatchForSameAsParentEffortChange,
+  sideChatResetPatch,
+  sideChatSettingsAreCustomized,
+} from "@t3tools/client-runtime/settings-models";
 import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -29,13 +39,13 @@ import {
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
-  SideChatDefaultEffort,
   ToolCallVisibility,
   type IdleCompactionMode,
   type SidebarProjectGroupingMode,
   type DiffLayout,
   type ResponseStreamingMode,
   type QuitConfirmationMode,
+  type SideChatDefaultEffort,
 } from "@t3tools/contracts/settings";
 import {
   managedUpdatesDenial,
@@ -59,6 +69,7 @@ import {
   manualUpdateGuidance,
   resolveDesktopUpdateButtonAction,
 } from "../../components/desktopUpdate.logic";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
@@ -131,9 +142,11 @@ import {
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
   SettingResetButton,
+  SettingsInertControl,
   SettingsPageContainer,
   SettingsRow,
   SettingsSection,
+  useSettingsControlLock,
 } from "./settingsLayout";
 import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
@@ -2597,73 +2610,210 @@ export function ThreadsSettingsPanel() {
   );
 }
 
-const SIDE_CHAT_DEFAULT_EFFORT_OPTIONS = SideChatDefaultEffort.literals;
-const SIDE_CHAT_DEFAULT_EFFORT_LABELS: Record<SideChatDefaultEffort, string> = {
+const SIDE_CHAT_EFFORT_LABELS: Record<SideChatDefaultEffort, string> = {
   low: msg("Low"),
-  inherit: msg("Inherit from main chat"),
   medium: msg("Medium"),
   high: msg("High"),
+  inherit: msg("Same as parent"),
 };
 
 function SideChatSettingsSection() {
   const setting = useSearchableSetting();
   const subsection = useSettingsSubsection();
+  const { targets, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["sideChat"]);
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
+  const { reason: lockReason, unavailable } = useSettingsControlLock({
+    serverScoped: true,
+    settingKeys: ["sideChat"],
+  });
   const gt = useGT();
   const messages = useMessages();
+
+  const customized = sideChatSettingsAreCustomized(targets);
+  const policyByEnvironment = new Map(
+    connectedEnvironments.map((environment) => [
+      environment.environmentId,
+      environment.serverConfig?.managedPolicy,
+    ]),
+  );
+  const providerRows = deriveSideChatProviderModelRows(
+    targets.map((target) => ({
+      settings: target.settings,
+      providers: providersByEnvironment.get(target.environmentId) ?? null,
+      managedPolicy: policyByEnvironment.get(target.environmentId),
+    })),
+    { providerModelPreferences: settings.providerModelPreferences },
+  );
+  const driverCounts = new Map<ProviderDriverKind, number>();
+  for (const row of providerRows) {
+    driverCounts.set(row.driver, (driverCounts.get(row.driver) ?? 0) + 1);
+  }
+  const rowsContent =
+    providerRows.length === 0 ? (
+      <p className="mt-2 pb-2 text-xs text-muted-foreground">
+        {gt`No enabled providers with selectable models.`}
+      </p>
+    ) : (
+      <div className="mt-2 mb-2 divide-y divide-border/50 rounded-lg border border-border/60 bg-background/40">
+        {providerRows.map((row) => {
+          const selectValue = row.mixed
+            ? null
+            : (row.selectedModel ?? SIDE_CHAT_SAME_AS_PARENT_VALUE);
+          return (
+            <div
+              key={row.instanceId}
+              className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <ProviderInstanceIcon
+                  driverKind={row.driver}
+                  displayName={row.displayName}
+                  accentColor={row.accentColor}
+                  acpRegistryAgentId={row.acpRegistryAgentId}
+                  acpRegistryIconUrl={row.acpRegistryIconUrl}
+                  showBadge={(driverCounts.get(row.driver) ?? 0) > 1}
+                  className="size-4 shrink-0"
+                />
+                <span className="min-w-0 truncate text-sm text-foreground">{row.displayName}</span>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <Select
+                  value={selectValue}
+                  onValueChange={(value) => {
+                    if (value === null) return;
+                    const nextModel = value === SIDE_CHAT_SAME_AS_PARENT_VALUE ? null : value;
+                    updateSettings({
+                      sideChat: {
+                        byProviderInstance: {
+                          [row.instanceId]: sideChatProviderPatchForModelChange({
+                            row,
+                            targets,
+                            nextModel,
+                          }),
+                        },
+                      },
+                    });
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="w-full sm:w-48"
+                    aria-label={gt`Side chat model for ${{ provider: row.displayName }}`}
+                  >
+                    <SelectValue>
+                      {(value: string | null) =>
+                        value === null
+                          ? gt({ context: "values differ across targets" })`Mixed`
+                          : value === SIDE_CHAT_SAME_AS_PARENT_VALUE
+                            ? gt`Same as parent`
+                            : (row.selectedLabel ?? value)
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value={SIDE_CHAT_SAME_AS_PARENT_VALUE}>
+                      {gt`Same as parent`}
+                    </SelectItem>
+                    {row.models.map((model) => (
+                      <SelectItem key={model.slug} value={model.slug}>
+                        {model.isUnavailable
+                          ? gt`${{ model: model.name }} (unavailable)`
+                          : model.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                {!row.mixed && row.selectedModel === null && row.sameAsParentEffort !== null ? (
+                  <Select
+                    value={row.sameAsParentEffort}
+                    onValueChange={(value) => {
+                      if (value === null) return;
+                      updateSettings({
+                        sideChat: {
+                          byProviderInstance: {
+                            [row.instanceId]: sideChatProviderPatchForSameAsParentEffortChange({
+                              targets,
+                              effort: value,
+                            }),
+                          },
+                        },
+                      });
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="w-full sm:w-36"
+                      aria-label={gt`Side chat effort for ${{ provider: row.displayName }}`}
+                    >
+                      <SelectValue>
+                        {(value: SideChatDefaultEffort) => messages(SIDE_CHAT_EFFORT_LABELS[value])}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {SIDE_CHAT_SAME_AS_PARENT_EFFORTS.map((effort) => (
+                        <SelectItem key={effort} value={effort}>
+                          {messages(SIDE_CHAT_EFFORT_LABELS[effort])}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                ) : !row.mixed && row.selectedModel !== null ? (
+                  <TraitsPicker
+                    provider={row.driver}
+                    models={row.catalogModels}
+                    model={row.selectedModel}
+                    modelOptions={row.selectedModelOptions}
+                    closeOnClick={false}
+                    allowPromptInjectedEffort={false}
+                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    onModelOptionsChange={(nextOptions) =>
+                      updateSettings({
+                        sideChat: {
+                          byProviderInstance: {
+                            [row.instanceId]: sideChatProviderPatchForModelOptionsChange({
+                              model: row.selectedModel!,
+                              options: nextOptions,
+                            }),
+                          },
+                        },
+                      })
+                    }
+                  />
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
 
   return (
     <SettingsSection {...subsection("side-chats")}>
       <SettingsRow
         serverScoped
         settingKeys={["sideChat"]}
-        {...setting("side-chat-default-effort")}
-        description={gt`Reasoning effort for new side chats. Models without effort levels are used as-is.`}
+        {...setting("side-chat-model-by-provider")}
+        description={gt`Choose the starting model and effort for side chats per provider. Leave a provider on Same as parent to keep prompt cache hits on providers that fork natively.`}
         resetAction={
-          mixed ||
-          settings.sideChat.defaultEffort !== DEFAULT_UNIFIED_SETTINGS.sideChat.defaultEffort ? (
+          mixed || customized ? (
             <SettingResetButton
-              ariaLabel={gt`Reset default side chat effort to default`}
-              onClick={() =>
-                updateSettings({
-                  sideChat: { defaultEffort: DEFAULT_UNIFIED_SETTINGS.sideChat.defaultEffort },
-                })
-              }
+              ariaLabel={gt`Reset side chat settings to default`}
+              onClick={() => updateSettings({ sideChat: sideChatResetPatch(targets) })}
             />
           ) : null
         }
-        control={
-          <Select
-            value={mixed ? null : settings.sideChat.defaultEffort}
-            onValueChange={(value) => {
-              if (value !== null) {
-                updateSettings({ sideChat: { defaultEffort: value } });
-              }
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              className="w-full sm:w-52"
-              aria-label={gt`Default side chat effort`}
-            >
-              <SelectValue>
-                {(value: SideChatDefaultEffort | null) =>
-                  value === null ? gt`Mixed` : messages(SIDE_CHAT_DEFAULT_EFFORT_LABELS[value])
-                }
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {SIDE_CHAT_DEFAULT_EFFORT_OPTIONS.map((effort) => (
-                <SelectItem key={effort} value={effort}>
-                  {messages(SIDE_CHAT_DEFAULT_EFFORT_LABELS[effort])}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        }
-      />
+      >
+        {!unavailable && lockReason !== undefined ? (
+          <SettingsInertControl reason={lockReason} className="block w-full">
+            {rowsContent}
+          </SettingsInertControl>
+        ) : (
+          rowsContent
+        )}
+      </SettingsRow>
     </SettingsSection>
   );
 }

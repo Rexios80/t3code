@@ -144,7 +144,12 @@ vi.mock("../../components/ui/ScopedSwitchRow", () => ({
     </button>
   ),
 }));
-vi.mock("./ModelSetting", () => ({ ModelSettingRow: () => null }));
+vi.mock("../../components/ui/Menu", () => ({ Menu: Children }));
+vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
+vi.mock("./ModelSetting", () => ({
+  ModelSettingRow: () => null,
+  useSideChatProviderModelRows: () => [],
+}));
 vi.mock("./TextSetting", () => ({ TextSettingRow: () => null, TextSettingSheet: () => null }));
 vi.mock("./WorktreeSettings", () => ({
   BRANCH_NAMING_CHOICES: [{ mode: "custom", label: "Custom", description: "" }],

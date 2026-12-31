@@ -59,7 +59,7 @@ const AGENT_FEEDBACK_MODE_LABELS: Record<string, string> = {
 
 const SIDE_CHAT_DEFAULT_EFFORT_LABELS: Record<string, string> = {
   low: msg("Low"),
-  inherit: msg("Inherit from main chat"),
+  inherit: msg("Same as parent"),
   medium: msg("Medium"),
   high: msg("High"),
 };
@@ -145,7 +145,23 @@ function formatValue(
     }
     if (key === "sideChat" && "defaultEffort" in value && typeof value.defaultEffort === "string") {
       const label = SIDE_CHAT_DEFAULT_EFFORT_LABELS[value.defaultEffort];
-      return label ? resolve(label) : value.defaultEffort;
+      const effortText = label ? resolve(label) : value.defaultEffort;
+      const overrideCount =
+        "byProviderInstance" in value &&
+        typeof value.byProviderInstance === "object" &&
+        value.byProviderInstance !== null
+          ? Object.keys(value.byProviderInstance).length
+          : 0;
+      if (overrideCount === 0) return effortText;
+      return resolve(
+        msg`${{ effort: effortText }} · ${plural(
+          { count: overrideCount },
+          {
+            one: part`${{ count: overrideCount }} provider`,
+            other: part`${{ count: overrideCount }} providers`,
+          },
+        )}`,
+      );
     }
     if ("model" in value && typeof value.model === "string") return value.model;
     if ("mode" in value && typeof value.mode === "string") {
@@ -275,15 +291,38 @@ function ApplyToAll({
   settingKey,
   field,
   source,
+  targets,
 }: {
   settingKey: keyof ServerSettings;
   field: SettingField | undefined;
   source: ScopedSettingsTarget;
+  targets: readonly ScopedSettingsTarget[];
 }) {
   const updateSettings = useUpdateScopedSettings();
   const value = settingValueForLayer(source.settings, settingKey);
+  let patchValue = pickSettingField(value, typeof field === "string" ? [field] : field);
+  if (
+    settingKey === "sideChat" &&
+    field === undefined &&
+    typeof patchValue === "object" &&
+    patchValue !== null
+  ) {
+    const sourceOverrides = source.settings.sideChat.byProviderInstance;
+    const providerPatch: Record<string, unknown> = { ...sourceOverrides };
+    for (const target of targets) {
+      for (const instanceId of Object.keys(target.settings.sideChat.byProviderInstance)) {
+        if (!Object.hasOwn(sourceOverrides, instanceId)) {
+          providerPatch[instanceId] = null;
+        }
+      }
+    }
+    patchValue = {
+      ...(patchValue as Record<string, unknown>),
+      byProviderInstance: providerPatch,
+    };
+  }
   const patch: ServerSettingsPatch = {
-    [settingKey]: pickSettingField(value, typeof field === "string" ? [field] : field),
+    [settingKey]: patchValue,
   };
   return (
     <Button size="xs" variant="outline" onClick={() => updateSettings(patch, { source })}>
@@ -546,7 +585,7 @@ export function SettingInheritance({
                 ) &&
                 winningLayer?.key === (target.projectId === null ? "environment" : "project") ? (
                   <div className="px-2.5 pt-1.5">
-                    <ApplyToAll settingKey={key} field={field} source={target} />
+                    <ApplyToAll settingKey={key} field={field} source={target} targets={targets} />
                   </div>
                 ) : null}
                 {(() => {

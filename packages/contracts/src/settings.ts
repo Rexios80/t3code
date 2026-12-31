@@ -1288,12 +1288,35 @@ export type AgentFeedbackMode = typeof AgentFeedbackMode.Type;
 export const SideChatDefaultEffort = Schema.Literals(["low", "inherit", "medium", "high"]);
 export type SideChatDefaultEffort = typeof SideChatDefaultEffort.Type;
 
+export const SideChatProviderOverride = Schema.Struct({
+  /** Concrete model slug for side chats on this provider, or null/omitted to inherit the parent model. */
+  model: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  /** Reasoning effort used when inheriting the parent model (defaults to `sideChat.defaultEffort` / `"low"`). */
+  effort: Schema.optionalKey(SideChatDefaultEffort),
+  /** Native model option selections when a concrete `model` is set. */
+  options: Schema.optionalKey(ProviderOptionSelections),
+});
+export type SideChatProviderOverride = typeof SideChatProviderOverride.Type;
+
 export const SideChatSettings = Schema.Struct({
+  /** Legacy global default effort; fallback for providers without an explicit entry in `byProviderInstance`. */
   defaultEffort: SideChatDefaultEffort.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed("low" as const)),
   ),
+  /** Per-provider side-chat model and effort/traits overrides. */
+  byProviderInstance: Schema.Record(ProviderInstanceId, SideChatProviderOverride).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed({})),
+  ),
 });
 export type SideChatSettings = typeof SideChatSettings.Type;
+
+export const SideChatSettingsPatch = Schema.Struct({
+  defaultEffort: Schema.optionalKey(SideChatDefaultEffort),
+  byProviderInstance: Schema.optionalKey(
+    Schema.Record(ProviderInstanceId, Schema.NullOr(SideChatProviderOverride)),
+  ),
+});
+export type SideChatSettingsPatch = typeof SideChatSettingsPatch.Type;
 
 const StorageRetentionDays = Schema.NullOr(
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3650 })),
@@ -1715,7 +1738,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Predict the next prompt after completed turns, using native provider support where available and the text generation model otherwise. On unless stored false; see `ServerSettingsFullWire`. Open Claude and ACP threads pick up a change after restarting. */
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  /** Default reasoning effort for side chats. */
+  /** Default reasoning effort and per-provider model overrides for side chats. */
   sideChat: SideChatSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Beta: harnesses compact a thread's context beside the turn. Codex threads follow a change at their next turn. */
   backgroundCompactionEnabled: Schema.Boolean.pipe(
@@ -2497,11 +2520,7 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
-  sideChat: Schema.optionalKey(
-    Schema.Struct({
-      defaultEffort: Schema.optionalKey(SideChatDefaultEffort),
-    }),
-  ),
+  sideChat: Schema.optionalKey(SideChatSettingsPatch),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   eagerMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
   setMcpServerEager: Schema.optionalKey(

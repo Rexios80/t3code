@@ -12,6 +12,8 @@ import {
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  decodeSparseServerSettings,
+  encodeSparseServerSettings,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -403,3 +405,67 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("sideChat settings", () => {
+  it("preserves PR #92 defaultEffort configs, defaults byProviderInstance to empty, and round-trips sparse settings", () => {
+    const antigravity = ProviderInstanceId.make("antigravity");
+    expect(decodeServerSettings({ sideChat: { defaultEffort: "medium" } }).sideChat).toEqual({
+      defaultEffort: "medium",
+      byProviderInstance: {},
+    });
+
+    expect(
+      decodeServerSettingsPatch({
+        sideChat: {
+          byProviderInstance: {
+            [antigravity]: {
+              model: "gemini-4-helium",
+              options: [{ id: "thinking_level", value: "low" }],
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      sideChat: {
+        byProviderInstance: {
+          [antigravity]: {
+            model: "gemini-4-helium",
+            options: [{ id: "thinking_level", value: "low" }],
+          },
+        },
+      },
+    });
+    expect(
+      decodeServerSettingsPatch({
+        sideChat: { byProviderInstance: { [antigravity]: null } },
+      }),
+    ).toEqual({
+      sideChat: { byProviderInstance: { [antigravity]: null } },
+    });
+
+    const configured: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      sideChat: {
+        defaultEffort: "low",
+        byProviderInstance: {
+          [antigravity]: {
+            model: "gemini-4-helium",
+            options: [{ id: "thinking_level", value: "low" }],
+          },
+        },
+      },
+    };
+    const sparse = encodeSparseServerSettings(configured);
+    expect(sparse).toEqual({
+      sideChat: {
+        byProviderInstance: {
+          [antigravity]: {
+            model: "gemini-4-helium",
+            options: [{ id: "thinking_level", value: "low" }],
+          },
+        },
+      },
+    });
+    expect(decodeSparseServerSettings(sparse).sideChat).toEqual(configured.sideChat);
+  });
+});

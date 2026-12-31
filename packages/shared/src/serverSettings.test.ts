@@ -823,3 +823,52 @@ describe("resolveReviewGuideModelSelection", () => {
     ).toBe(openCode);
   });
 });
+
+describe("sideChat settings patch merging", () => {
+  it("merges per-provider overrides independently and clears entries set to null", () => {
+    const antigravity = ProviderInstanceId.make("antigravity");
+    const codex = ProviderInstanceId.make("codex");
+
+    const withAntigravity = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      sideChat: {
+        byProviderInstance: {
+          [antigravity]: {
+            model: "gemini-4-helium",
+            options: [{ id: "thinking_level", value: "low" }],
+          },
+        },
+      },
+    });
+    expect(withAntigravity.sideChat).toEqual({
+      defaultEffort: "low",
+      byProviderInstance: {
+        [antigravity]: {
+          model: "gemini-4-helium",
+          options: [{ id: "thinking_level", value: "low" }],
+        },
+      },
+    });
+
+    const withBoth = applyServerSettingsPatch(withAntigravity, {
+      sideChat: { byProviderInstance: { [codex]: { effort: "inherit" } } },
+    });
+    expect(withBoth.sideChat).toEqual({
+      defaultEffort: "low",
+      byProviderInstance: {
+        [antigravity]: {
+          model: "gemini-4-helium",
+          options: [{ id: "thinking_level", value: "low" }],
+        },
+        [codex]: { effort: "inherit" },
+      },
+    });
+
+    const afterClearOne = applyServerSettingsPatch(withBoth, {
+      sideChat: { byProviderInstance: { [antigravity]: null } },
+    });
+    expect(afterClearOne.sideChat).toEqual({
+      defaultEffort: "low",
+      byProviderInstance: { [codex]: { effort: "inherit" } },
+    });
+  });
+});
