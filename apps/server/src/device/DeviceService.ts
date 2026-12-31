@@ -1525,7 +1525,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const detail: DeviceService["Service"]["detail"] = Effect.fn("DeviceService.detail")(
     function* (input) {
       const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
-      const read = yield* readDeviceDetail(ready, device.platform, device.id);
+      const read = yield* readDeviceDetail(ready, device.platform, device.id, {
+        version: device.version,
+      });
       return {
         hostId: ready.hostId,
         deviceId: device.id,
@@ -1539,7 +1541,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const action: DeviceService["Service"]["action"] = Effect.fn("DeviceService.action")(
     function* (input) {
       const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
-      yield* runDeviceAction(ready, device.platform, input);
+      yield* runDeviceAction(ready, device.platform, input, { version: device.version });
       return yield* detail({ hostId: ready.hostId, deviceId: device.id });
     },
   );

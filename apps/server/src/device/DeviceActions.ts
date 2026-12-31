@@ -62,9 +62,21 @@ const IOS_TOGGLES = new Set([
 ]);
 const ANDROID_TOGGLES = new Set(["reduceMotion", "networkEnabled"]);
 
-const supportsAction = (platform: DevicePlatform, input: DeviceActionInput): boolean => {
+export const isNonIosAppleSimulator = (platform: DevicePlatform, version?: string): boolean =>
+  platform === "ios" && /^(?:watchOS|visionOS)\b/.test(version ?? "");
+
+const supportsAction = (
+  platform: DevicePlatform,
+  input: DeviceActionInput,
+  version?: string,
+): boolean => {
   const actions = platform === "ios" ? IOS_ACTIONS : ANDROID_ACTIONS;
   if (!actions.has(input.type)) return false;
+  if (isNonIosAppleSimulator(platform, version)) {
+    // serve-sim-ax-settings is an iOS-simulator Mach-O binary that aborts in dyld on watchOS/visionOS.
+    if (input.type === "setLiquidGlass" || input.type === "setColorFilter") return false;
+    if (input.type === "setToggle") return input.setting === "increaseContrast";
+  }
   if (input.type === "setToggle") {
     return (platform === "ios" ? IOS_TOGGLES : ANDROID_TOGGLES).has(input.setting);
   }
@@ -182,8 +194,9 @@ export const runDeviceAction = Effect.fn("DeviceActions.run")(function* (
   ready: DeviceHostReady,
   platform: DevicePlatform,
   input: DeviceActionInput,
+  options?: { readonly version?: string | undefined },
 ) {
-  if (!supportsAction(platform, input)) {
+  if (!supportsAction(platform, input, options?.version)) {
     return yield* new DeviceActionUnavailableError({
       operation: input.type,
       platform,
@@ -471,9 +484,10 @@ export const readDeviceDetail = Effect.fn("DeviceActions.readDetail")(function* 
   ready: DeviceHostReady,
   platform: DevicePlatform,
   deviceId: string,
+  options?: { readonly version?: string | undefined },
 ): Effect.fn.Return<{ settings: DeviceSettings; foregroundApp: DeviceForegroundApp | null }> {
   return platform === "ios"
-    ? yield* readIos(ready, deviceId)
+    ? yield* readIos(ready, deviceId, isNonIosAppleSimulator(platform, options?.version))
     : yield* readAndroid(ready.run, deviceId);
 });
 
@@ -483,6 +497,7 @@ const quiet = <A, E>(effect: Effect.Effect<A, E>) =>
 const readIos = Effect.fn("DeviceActions.readIos")(function* (
   ready: DeviceHostReady,
   udid: string,
+  skipAxSettings = false,
 ) {
   const { run } = ready;
   const uiValue = (option: string) =>
@@ -494,7 +509,9 @@ const readIos = Effect.fn("DeviceActions.readIos")(function* (
       uiValue("appearance"),
       uiValue("content_size"),
       uiValue("increase_contrast"),
-      quiet(axSettings(ready, udid, ["status"]).pipe(Effect.flatMap(decodeAxStatus))),
+      skipAxSettings
+        ? Effect.undefined
+        : quiet(axSettings(ready, udid, ["status"]).pipe(Effect.flatMap(decodeAxStatus))),
     ],
     { concurrency: 4 },
   );

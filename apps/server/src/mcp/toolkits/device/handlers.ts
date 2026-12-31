@@ -20,6 +20,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
+import { isNonIosAppleSimulator } from "../../../device/DeviceActions.ts";
 import { validateAgentDeviceExecArgs } from "../../../device/agentDeviceExec.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
@@ -249,17 +250,29 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
       .filter((session) => session.hostId === hostId && session.threadId !== input.threadId)
       .map((session) => session.deviceId),
   );
-  const choosePreferred = (pool: ReadonlyArray<DeviceSummary>) =>
+  const pickFrom = (pool: ReadonlyArray<DeviceSummary>) =>
     pool.find((device) => device.booted && ownOpenIds.has(device.id)) ??
     pool.find((device) => device.booted && !otherOpenIds.has(device.id)) ??
     pool.find((device) => device.booted) ??
     pool.find((device) => ownOpenIds.has(device.id)) ??
-    pool[0]!;
+    pool[0];
+  // Prefer a thread's own open booted device, then primary iOS simulators over watchOS/visionOS.
+  const choosePreferred = (pool: ReadonlyArray<DeviceSummary>) => {
+    const primary = pool.filter(
+      (device) => !isNonIosAppleSimulator(device.platform, device.version),
+    );
+    return (
+      primary.find((device) => device.booted && ownOpenIds.has(device.id)) ??
+      pool.find((device) => device.booted && ownOpenIds.has(device.id)) ??
+      pickFrom(primary) ??
+      pickFrom(pool)!
+    );
+  };
   const platforms = new Set(candidates.map((device) => device.platform));
   if (input.platform === undefined && platforms.size > 1) {
     const ownBooted = candidates.filter((device) => device.booted && ownOpenIds.has(device.id));
     if (new Set(ownBooted.map((device) => device.platform)).size === 1) {
-      return ownBooted[0]!;
+      return choosePreferred(ownBooted);
     }
     const booted = candidates.filter((device) => device.booted);
     if (new Set(booted.map((device) => device.platform)).size === 1) {

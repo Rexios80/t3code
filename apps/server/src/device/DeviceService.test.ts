@@ -798,9 +798,13 @@ it.effect("lists never-booted simulators from simctl and keeps hub rows while si
     });
     const listed = yield* service.list;
     expect(listed.devices.find((device) => device.id === "BBBB-2222")?.version).toBe("iOS 26.1");
+    expect(listed.devices.find((device) => device.id === "CCCC-3333")?.version).toBe(
+      "watchOS 11.0",
+    );
     expect(iosRows(listed)).toEqual([
       { id: "AAAA-1111", booted: true },
       { id: "BBBB-2222", booted: false },
+      { id: "CCCC-3333", booted: false },
     ]);
 
     yield* Ref.set(simctlResult, simctlFails);
@@ -813,6 +817,7 @@ it.effect("lists never-booted simulators from simctl and keeps hub rows while si
     const failed = yield* service.list;
     expect(iosRows(failed)).toEqual([
       { id: "BBBB-2222", booted: false },
+      { id: "CCCC-3333", booted: false },
       { id: "AAAA-1111", booted: false },
       { id: "DDDD-4444", booted: true },
     ]);

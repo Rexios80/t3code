@@ -1,9 +1,9 @@
-/** agent-device 0.22.0's flags that take a value, so subcommand and flag parsing can skip them. */
-const VALUE_FLAGS: ReadonlySet<string> = new Set([
+/** agent-device 0.22.21's flags that take a value, so subcommand and flag parsing can skip them. */
+export const AGENT_DEVICE_VALUE_FLAGS: ReadonlyArray<string> = [
   "--activity",
-  "--all",
   "--android-device-allowlist",
   "--app",
+  "--app-group",
   "--app-url",
   "--appium-version",
   "--artifact",
@@ -16,10 +16,13 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "-b",
   "--baseline",
   "--bearer-token",
+  "--build-key-env",
+  "--builder",
   "--bundle-url",
   "--button",
   "--capture-backend",
   "--config",
+  "--configuration",
   "--count",
   "--crop-on",
   "--custom-network",
@@ -47,7 +50,6 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--hold-ms",
   "--host",
   "--image-tag",
-  "--in-app",
   "--include",
   "--interval-ms",
   "--ios-simulator-device-set",
@@ -57,6 +59,7 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--jitter-px",
   "--keyframes",
   "--kind",
+  "--label",
   "--language",
   "--launch-args",
   "--launch-console",
@@ -64,8 +67,11 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--lease-backend",
   "--lease-id",
   "--level",
+  "--limit",
   "--listen-host",
   "--locale",
+  "--match",
+  "--max-build-minutes",
   "--max-minutes",
   "--max-passes",
   "--max-steps",
@@ -73,6 +79,7 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--metro-host",
   "--metro-kind",
   "--metro-port",
+  "--modifiers",
   "--needs",
   "--network-profile",
   "--on-error",
@@ -97,6 +104,7 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--provider-custom-network",
   "--provider-device-orientation",
   "--provider-device-type",
+  "--provider-egress-hosts",
   "--provider-geo-location",
   "--provider-language",
   "--provider-locale",
@@ -122,9 +130,11 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--runtime-file",
   "-s",
   "--scale",
+  "--scheme",
   "--scope",
   "--screen-mask",
   "--search-path",
+  "--send-file",
   "--serial",
   "--session",
   "--session-isolation",
@@ -138,7 +148,6 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--steps",
   "--steps-file",
   "--surface",
-  "--system",
   "--target",
   "--target-app",
   "--template",
@@ -151,7 +160,10 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--until",
   "--vendor",
   "--wait",
-]);
+  "--xcode",
+];
+
+const VALUE_FLAGS: ReadonlySet<string> = new Set(AGENT_DEVICE_VALUE_FLAGS);
 
 /** Simulator/emulator UI, app, and capture subcommands safe to auto-approve via `device_exec`. */
 const ALLOWED_COMMANDS: ReadonlySet<string> = new Set([
@@ -252,6 +264,7 @@ const DISALLOWED_FLAGS: ReadonlySet<string> = new Set([
   "--remote-config",
   "--report-junit",
   "--runtime-file",
+  "--save-script",
   "-s",
   "--search-path",
   "--serial",
@@ -270,7 +283,9 @@ const HOST_PATH_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--baseline",
   "--device-baseline",
   "--dsym",
+  "--launch-console",
   "--out",
+  "--send-file",
 ]);
 
 function splitFlag(arg: string): { readonly flag: string; readonly inlineValue?: string } {
@@ -286,7 +301,7 @@ function parseAgentDeviceArgs(args: ReadonlyArray<string>) {
   const positionals: Array<string> = [];
   const hostPaths: Array<string> = [];
   const disallowedFlags: Array<string> = [];
-  let stepsJson: string | undefined;
+  const stepsJsons: Array<string> = [];
 
   for (let index = 0; index < options.length; index++) {
     const arg = options[index]!;
@@ -297,14 +312,14 @@ function parseAgentDeviceArgs(args: ReadonlyArray<string>) {
       }
       if (inlineValue !== undefined) {
         if (HOST_PATH_VALUE_FLAGS.has(flag) && inlineValue !== "") hostPaths.push(inlineValue);
-        if (flag === "--steps") stepsJson = inlineValue;
+        if (flag === "--steps") stepsJsons.push(inlineValue);
         continue;
       }
       if (VALUE_FLAGS.has(flag)) {
         const value = options[index + 1];
         if (value !== undefined) {
           if (HOST_PATH_VALUE_FLAGS.has(flag) && value !== "") hostPaths.push(value);
-          if (flag === "--steps") stepsJson = value;
+          if (flag === "--steps") stepsJsons.push(value);
           index++;
         }
       }
@@ -322,7 +337,7 @@ function parseAgentDeviceArgs(args: ReadonlyArray<string>) {
       ALLOWED_COMMANDS.has(args[0]!) &&
       (args[1] === "--help" || args[1] === "-h"));
 
-  return { end, options, name, positionals, hostPaths, disallowedFlags, stepsJson, informational };
+  return { end, options, name, positionals, hostPaths, disallowedFlags, stepsJsons, informational };
 }
 
 function collectCommandHostPaths(
@@ -460,7 +475,7 @@ export function validateAgentDeviceExecArgs(args: ReadonlyArray<string>): {
       hostPaths: [],
     };
   }
-  const { name, positionals, hostPaths, disallowedFlags, stepsJson, informational } =
+  const { name, positionals, hostPaths, disallowedFlags, stepsJsons, informational } =
     parseAgentDeviceArgs(args);
   if (disallowedFlags.length > 0) {
     return {
@@ -479,10 +494,12 @@ export function validateAgentDeviceExecArgs(args: ReadonlyArray<string>): {
   if (pathError !== undefined) {
     return { error: pathError, hostPaths: [] };
   }
-  if (name === "batch" && stepsJson !== undefined) {
-    const batchError = inspectBatchSteps(stepsJson, hostPaths);
-    if (batchError !== undefined) {
-      return { error: batchError, hostPaths: [] };
+  if (name === "batch") {
+    for (const stepsJson of stepsJsons) {
+      const batchError = inspectBatchSteps(stepsJson, hostPaths);
+      if (batchError !== undefined) {
+        return { error: batchError, hostPaths: [] };
+      }
     }
   }
   return { hostPaths };
