@@ -57,6 +57,17 @@ install_brand_assets() {
     cp "$icons/nightly-windows.ico" assets/nightly/nightly-windows.ico
   elif [[ "$platform" == "mac" ]]; then
     cp "$bundle_dir/dmg-background-nightly.svg" apps/desktop/resources/dmg/dmg-background-nightly.svg
+    rm -rf assets/nightly/app-icon.icon assets/nightly/Assets.car assets/nightly/app-icon.icns
+    cp -R fork/app-icon.icon assets/nightly/app-icon.icon
+    xcrun actool assets/nightly/app-icon.icon \
+      --compile assets/nightly \
+      --app-icon app-icon \
+      --output-partial-info-plist /dev/null \
+      --target-device mac \
+      --platform macosx \
+      --minimum-deployment-target 26.0
+    rm -f assets/nightly/app-icon.icns
+    test -f assets/nightly/Assets.car
   fi
   cp assets/nightly/nightly-web-favicon.ico apps/web/public/favicon.ico
   cp assets/nightly/nightly-web-favicon-16x16.png apps/web/public/favicon-16x16.png

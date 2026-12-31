@@ -149,6 +149,7 @@ jobs:
           ref: fork
           path: .fork-mobile-assets
           sparse-checkout: |
+            fork/app-icon.icon
             fork/mobile-assets
             fork/scripts/ci-helpers.sh
 
@@ -158,6 +159,8 @@ jobs:
           set -euo pipefail
           src=".fork-mobile-assets/fork/mobile-assets"
           cp ".fork-mobile-assets/fork/scripts/ci-helpers.sh" "$RUNNER_TEMP/ci-helpers.sh"
+          rm -rf assets/prod/app-icon.icon
+          cp -R ".fork-mobile-assets/fork/app-icon.icon" assets/prod/app-icon.icon
           cp "$src/r5-ios-1024.png" assets/prod/black-ios-1024.png
           cp "$src/r5-apple-touch-180.png" assets/prod/t3-black-web-apple-touch-180.png
           cp "$src/android-icon-foreground.png" apps/mobile/assets/android-icon-foreground.png
@@ -423,6 +426,7 @@ jobs:
           ref: fork
           path: .fork-mobile-assets
           sparse-checkout: |
+            fork/app-icon.icon
             fork/mobile-assets
             fork/scripts/ci-helpers.sh
 
@@ -432,6 +436,8 @@ jobs:
           set -euo pipefail
           src=".fork-mobile-assets/fork/mobile-assets"
           cp ".fork-mobile-assets/fork/scripts/ci-helpers.sh" "$RUNNER_TEMP/ci-helpers.sh"
+          rm -rf assets/prod/app-icon.icon
+          cp -R ".fork-mobile-assets/fork/app-icon.icon" assets/prod/app-icon.icon
           cp "$src/r5-ios-1024.png" assets/prod/black-ios-1024.png
           cp "$src/r5-apple-touch-180.png" assets/prod/t3-black-web-apple-touch-180.png
           cp "$src/android-icon-foreground.png" apps/mobile/assets/android-icon-foreground.png
