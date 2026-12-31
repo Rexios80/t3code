@@ -805,8 +805,18 @@ export const AntigravityDriver: ProviderDriver<
       spawn: AcpSessionRuntime.AcpSpawnInput & { readonly env: NodeJS.ProcessEnv },
       logFile: string | undefined,
     ) {
+      // Antigravity's macOS Seatbelt sandbox blocks executing or reading files under stateDir,
+      // while permitting /tmp (/private/tmp). Create an owner-only mkdtemp directory directly in /tmp.
+      const userId = yield* HostProcess.UserId;
+      const shellLocation =
+        hostPlatform === "darwin"
+          ? {
+              directory: "/tmp",
+              prefix: `t3-antigravity-shells-${userId ?? "user"}-`,
+            }
+          : { directory: directories.shells };
       const shell = yield* makeAntigravitySessionShell({
-        directory: directories.shells,
+        ...shellLocation,
         environment: spawn.env,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),

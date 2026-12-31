@@ -50,14 +50,20 @@ const SIMCTL_LIST_TIMEOUT_MS = 30_000;
 // expo-device-hub 0.19.1 reports a failed simulator listing only as text; its error ids are hashes.
 const SIMULATOR_LIST_FAILED =
   /^\[apple-utils\] (?:Failed to (?:run `xcrun simctl list devices|parse JSON output:|list devices:)|`xcrun simctl list devices --json` did not respond within )/;
-// The hub passes numeric display IDs that Xcode 26 rejects; iOS 27 needs them for multiple displays.
 // expo-device-hub 0.22.1 returns no Android devices when avdmanager fails, before it runs adb.
 const AVDMANAGER_LIST_FAILED = "[android-utils] Failed to run `avdmanager list avd`";
 // expo-device-hub 0.26.1 starts its boot error with this when the emulator process already ended.
 const HUB_EMULATOR_PROCESS_ENDED = "The emulator process for ";
 const GETPROP_LINE = /^\[([^\]]+)\]: \[(.*)\]$/;
-const IOS_SIMULATOR_RUNTIME_PREFIX = "com.apple.CoreSimulator.SimRuntime.iOS-";
-const runsOnXcode26Runtime = (version: string) => Number(/^iOS (\d+)/.exec(version)?.[1]) <= 26;
+const APPLE_SIMULATOR_RUNTIMES = [
+  { prefix: "com.apple.CoreSimulator.SimRuntime.iOS-", label: "iOS" },
+  { prefix: "com.apple.CoreSimulator.SimRuntime.watchOS-", label: "watchOS" },
+  { prefix: "com.apple.CoreSimulator.SimRuntime.visionOS-", label: "visionOS" },
+  { prefix: "com.apple.CoreSimulator.SimRuntime.xrOS-", label: "visionOS" },
+] as const;
+// The hub passes numeric display IDs that Xcode 26 rejects; iOS 27 needs them for multiple displays.
+const runsOnXcode26Runtime = (version: string) =>
+  Number(/^(?:iOS|watchOS|visionOS) (\d+)/.exec(version)?.[1]) <= 26;
 const DEFAULT_DISPLAY_SCREENSHOT = `f=$(mktemp -t t3-screenshot) || exit 1
 trap 'rm -f "$f"' 0
 xcrun simctl io "$1" screenshot --type=png "$f" >/dev/null && base64 -i "$f"`;
@@ -74,11 +80,12 @@ const SimctlDeviceList = Schema.Struct({
 const decodeSimctlDeviceList = Schema.decodeUnknownOption(Schema.fromJsonString(SimctlDeviceList));
 
 const iosSimulatorVersion = (runtimeIdentifier: string): string | null => {
-  if (!runtimeIdentifier.startsWith(IOS_SIMULATOR_RUNTIME_PREFIX)) return null;
-  const osVersion = runtimeIdentifier
-    .slice(IOS_SIMULATOR_RUNTIME_PREFIX.length)
-    .replaceAll("-", ".");
-  return osVersion ? `iOS ${osVersion}` : "iOS";
+  for (const runtime of APPLE_SIMULATOR_RUNTIMES) {
+    if (!runtimeIdentifier.startsWith(runtime.prefix)) continue;
+    const osVersion = runtimeIdentifier.slice(runtime.prefix.length).replaceAll("-", ".");
+    return osVersion ? `${runtime.label} ${osVersion}` : runtime.label;
+  }
+  return null;
 };
 
 const HubDevice = Schema.Struct({
@@ -234,8 +241,8 @@ export const makeDeviceHubOperations = (options: {
     );
   });
 
-  // expo-device-hub omits iOS simulators without a CoreSimulator lastUsedAt/lastBootedAt
-  // timestamp (such as never-booted iPads), so supplement from simctl.
+  // expo-device-hub omits watchOS/visionOS simulators and iOS simulators without a CoreSimulator
+  // lastUsedAt/lastBootedAt timestamp (such as never-booted iPads), so supplement from simctl.
   const listIosSimulators = Effect.gen(function* () {
     const listed = yield* run("xcrun", ["simctl", "list", "devices", "available", "--json"], {
       timeoutMs: SIMCTL_LIST_TIMEOUT_MS,

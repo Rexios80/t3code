@@ -41,22 +41,36 @@ exec ${quote(shell)} "$@"
  * without the variables.
  */
 export const makeAntigravitySessionShell = Effect.fn("makeAntigravitySessionShell")(
-  function* (input: { readonly directory: string; readonly environment: NodeJS.ProcessEnv }) {
+  function* (input: {
+    readonly directory: string;
+    readonly environment: NodeJS.ProcessEnv;
+    /** When sharing a system temp dir (e.g. `/tmp`), scope creation and crash-sweep to this prefix. */
+    readonly prefix?: string;
+  }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    yield* fs.makeDirectory(input.directory, { recursive: true, mode: 0o700 });
+    const prefix = input.prefix ?? "";
+    if (prefix === "") {
+      yield* fs.makeDirectory(input.directory, { recursive: true, mode: 0o700 });
+    }
+    const baseDirectory = yield* fs
+      .realPath(input.directory)
+      .pipe(Effect.orElseSucceed(() => input.directory));
     // A server that crashed left its folders. A running one, or an instance that drains, needs its.
-    for (const entry of yield* fs.readDirectory(input.directory)) {
-      const owner = /^(\d+)-/.exec(entry)?.[1];
+    for (const entry of yield* fs
+      .readDirectory(baseDirectory)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))) {
+      if (!entry.startsWith(prefix)) continue;
+      const owner = /^(\d+)-/.exec(entry.slice(prefix.length))?.[1];
       if (owner !== undefined && !isRunning(Number(owner))) {
         yield* fs
-          .remove(path.join(input.directory, entry), { recursive: true, force: true })
+          .remove(path.join(baseDirectory, entry), { recursive: true, force: true })
           .pipe(Effect.ignore);
       }
     }
     const directory = yield* fs.makeTempDirectoryScoped({
-      directory: input.directory,
-      prefix: `${process.pid}-`,
+      directory: baseDirectory,
+      prefix: `${prefix}${process.pid}-`,
     });
     const bin = path.join(directory, "bin");
     const sessions = path.join(directory, "sessions");
