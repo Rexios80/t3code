@@ -1,4 +1,5 @@
 import { ContextTransferId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OrchestrationV2Actor,
   OrchestrationV2AppThread,
@@ -61,6 +62,7 @@ export interface ThreadForkServiceV2Shape {
     readonly targetThreadId: ThreadId;
     readonly title?: string;
     readonly sideChat?: boolean;
+    readonly modelSelection?: ModelSelection;
     /** The group the fork joins: its source's, or one made for both. Not for a side chat. */
     readonly group?: ThreadGroup;
     readonly createdBy: OrchestrationV2Actor;
@@ -121,6 +123,12 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
+        ...(input.modelSelection === undefined
+          ? {}
+          : {
+              modelSelection: input.modelSelection,
+              providerInstanceId: input.modelSelection.instanceId,
+            }),
         ...(input.group === undefined ? {} : { group: input.group }),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(

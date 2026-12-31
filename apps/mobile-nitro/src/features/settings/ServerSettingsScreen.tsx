@@ -29,6 +29,7 @@ import {
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
+  type SideChatDefaultEffort,
   codexMcpToolApprovalKey,
   DEFAULT_SERVER_SETTINGS,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
@@ -162,6 +163,29 @@ const AUTO_INSTALL_IDLE_CHOICES: ReadonlyArray<{
     value: minutes,
     title: autoInstallIdleLabel(minutes),
   })),
+];
+
+const SIDE_CHAT_DEFAULT_EFFORT_CHOICES: ReadonlyArray<Choice<SideChatDefaultEffort>> = [
+  {
+    value: "low",
+    title: msg("Low"),
+    description: msg("Start side chats at low effort."),
+  },
+  {
+    value: "inherit",
+    title: msg("Inherit from main chat"),
+    description: msg("Use the same effort level as the main chat."),
+  },
+  {
+    value: "medium",
+    title: msg("Medium"),
+    description: msg("Start side chats at medium effort."),
+  },
+  {
+    value: "high",
+    title: msg("High"),
+    description: msg("Start side chats at high effort."),
+  },
 ];
 
 const WORKSPACE_CHOICES: ReadonlyArray<Choice<ThreadEnvMode | null>> = [
@@ -796,6 +820,41 @@ export function ServerSettingsScreen() {
                 m(msg("Let agents use the browser")),
               )}
             </GroupedSection>
+            {projectSelected ? null : (
+              <GroupedSection
+                separated
+                title={m(msg("Side chats"))}
+                {...footerOf(
+                  managed("sideChat") ?? m(msg("Models without effort levels are used as-is.")),
+                )}
+              >
+                <ChoiceMenuRow
+                  icon="bolt.circle"
+                  label={m(msg("Default effort"))}
+                  options={SIDE_CHAT_DEFAULT_EFFORT_CHOICES.map((option) => ({
+                    ...option,
+                    id: option.value,
+                  }))}
+                  selected={
+                    displayTargets.some(
+                      (entry) =>
+                        entry.settings.sideChat.defaultEffort !==
+                        reference.settings.sideChat.defaultEffort,
+                    )
+                      ? null
+                      : reference.settings.sideChat.defaultEffort
+                  }
+                  unselected={m(msg({ context: "values differ across targets" })`Mixed`)}
+                  disabled={disabledFor("sideChat")}
+                  onSelect={(id) => {
+                    const option = SIDE_CHAT_DEFAULT_EFFORT_CHOICES.find(
+                      ({ value }) => value === id,
+                    );
+                    if (option) write({ sideChat: { defaultEffort: option.value } });
+                  }}
+                />
+              </GroupedSection>
+            )}
             {!projectSelected && autoSettleRef !== null ? (
               <GroupedSection
                 separated

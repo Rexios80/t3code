@@ -29,6 +29,7 @@ import {
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
+  SideChatDefaultEffort,
   ToolCallVisibility,
   type IdleCompactionMode,
   type SidebarProjectGroupingMode,
@@ -2277,6 +2278,8 @@ export function ThreadsSettingsPanel() {
 
       <ProjectDefaultsSettings category="general" />
 
+      {!isProjectScope ? <SideChatSettingsSection /> : null}
+
       {!isProjectScope ? (
         <SettingsSection id="snooze" title={gt`Snooze`}>
           <SnoozePresetsRow />
@@ -2591,6 +2594,77 @@ export function ThreadsSettingsPanel() {
         </AdvancedSettings>
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+const SIDE_CHAT_DEFAULT_EFFORT_OPTIONS = SideChatDefaultEffort.literals;
+const SIDE_CHAT_DEFAULT_EFFORT_LABELS: Record<SideChatDefaultEffort, string> = {
+  low: msg("Low"),
+  inherit: msg("Inherit from main chat"),
+  medium: msg("Medium"),
+  high: msg("High"),
+};
+
+function SideChatSettingsSection() {
+  const setting = useSearchableSetting();
+  const subsection = useSettingsSubsection();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["sideChat"]);
+  const gt = useGT();
+  const messages = useMessages();
+
+  return (
+    <SettingsSection {...subsection("side-chats")}>
+      <SettingsRow
+        serverScoped
+        settingKeys={["sideChat"]}
+        {...setting("side-chat-default-effort")}
+        description={gt`Reasoning effort for new side chats. Models without effort levels are used as-is.`}
+        resetAction={
+          mixed ||
+          settings.sideChat.defaultEffort !== DEFAULT_UNIFIED_SETTINGS.sideChat.defaultEffort ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset default side chat effort to default`}
+              onClick={() =>
+                updateSettings({
+                  sideChat: { defaultEffort: DEFAULT_UNIFIED_SETTINGS.sideChat.defaultEffort },
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Select
+            value={mixed ? null : settings.sideChat.defaultEffort}
+            onValueChange={(value) => {
+              if (value !== null) {
+                updateSettings({ sideChat: { defaultEffort: value } });
+              }
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-52"
+              aria-label={gt`Default side chat effort`}
+            >
+              <SelectValue>
+                {(value: SideChatDefaultEffort | null) =>
+                  value === null ? gt`Mixed` : messages(SIDE_CHAT_DEFAULT_EFFORT_LABELS[value])
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {SIDE_CHAT_DEFAULT_EFFORT_OPTIONS.map((effort) => (
+                <SelectItem key={effort} value={effort}>
+                  {messages(SIDE_CHAT_DEFAULT_EFFORT_LABELS[effort])}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+    </SettingsSection>
   );
 }
 

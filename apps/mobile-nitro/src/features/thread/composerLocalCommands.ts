@@ -32,6 +32,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { stripAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
+import { resolveSideChatModelSelectionForConfig } from "@t3tools/shared/sideChatEffort";
 import { hasProviderUsageLimits } from "@t3tools/shared/usageLimits";
 import * as Atom from "effect/reactivity/Atom";
 import { useNavigation } from "nitro-ui-navigation";
@@ -43,7 +44,7 @@ import { useThreadPicks } from "../modelPicker/ModelPicker.tsx";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useEnvironmentScope } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import {
   armLiveActivityForThread,
   isCurrentQueuedRunEdit,
@@ -325,6 +326,13 @@ export async function startSideChat(
   }
   const turnId = CommandId.make(randomUUID());
   const messageId = MessageId.make(randomUUID());
+  const resolvedModelSelection =
+    input.modelSelection === null
+      ? null
+      : resolveSideChatModelSelectionForConfig({
+          parentSelection: input.modelSelection,
+          config: appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
+        });
 
   unconfirmedForks.write(input.source, { targetThreadId, commandId: turnId, messageId }, turnKey);
   const turn = await runAtomCommand(
@@ -342,7 +350,7 @@ export async function startSideChat(
           attachments: input.attachments,
           ...(input.context === undefined ? {} : { context: input.context }),
         },
-        ...(input.modelSelection === null ? {} : { modelSelection: input.modelSelection }),
+        ...(resolvedModelSelection === null ? {} : { modelSelection: resolvedModelSelection }),
         titleSeed: deriveThreadTitleSeed(
           {
             text: stripAttachmentOnlyBootstrapPrompt(input.prompt),
