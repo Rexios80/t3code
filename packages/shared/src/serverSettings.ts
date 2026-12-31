@@ -446,6 +446,8 @@ export function applyServerSettingsPatch(
     backgroundActivityProfile,
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
+    // Merged per provider instance below; its `null` removals must not reach deepMerge.
+    sideChat: sideChatPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
@@ -691,6 +693,20 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
+      : {}),
+    ...(sideChatPatch !== undefined
+      ? {
+          sideChat: {
+            defaultEffort: sideChatPatch.defaultEffort ?? current.sideChat.defaultEffort,
+            byProviderInstance:
+              sideChatPatch.byProviderInstance !== undefined
+                ? mergeSettingsEntries(
+                    current.sideChat.byProviderInstance,
+                    sideChatPatch.byProviderInstance,
+                  )
+                : current.sideChat.byProviderInstance,
+          },
+        }
       : {}),
     ...(usageLimitSourcesPatch !== undefined
       ? {

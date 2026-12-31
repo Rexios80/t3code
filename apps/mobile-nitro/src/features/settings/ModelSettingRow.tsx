@@ -1,8 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  deriveSideChatProviderModelRows,
   describeModelSetting,
   type ModelSettingKey,
   offersPickedModel,
+  type SideChatProviderModelRow,
   skipTargetsWithoutModel,
   UNSET_MODEL_LABELS,
   unsetModelSetting,
@@ -32,6 +34,21 @@ const providersAtom = Atom.family((environmentIds: string) =>
     ),
   ).pipe(Atom.withLabel(`nitro:settings-providers:${environmentIds}`)),
 );
+
+export function useSideChatProviderModelRows(
+  targets: ReadonlyArray<ScopedMobileSettingsTarget>,
+): ReadonlyArray<SideChatProviderModelRow> {
+  const providers = useAtomValue(
+    providersAtom(JSON.stringify(targets.map(({ environment }) => environment.environmentId))),
+  );
+  return deriveSideChatProviderModelRows(
+    targets.map(({ environment, settings }, index) => ({
+      settings,
+      providers: providers[index] ?? null,
+      managedPolicy: environment.serverConfig.managedPolicy,
+    })),
+  );
+}
 
 /** The model saved on every target, opening the picker. */
 export function ModelSettingRow(props: {

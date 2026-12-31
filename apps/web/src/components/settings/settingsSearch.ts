@@ -1205,13 +1205,15 @@ const SETTINGS_ROWS = [
     ],
   },
   {
-    id: "side-chat-default-effort",
-    title: msg("Default effort"),
+    id: "side-chat-model-by-provider",
+    title: msg("Model by provider"),
     to: "/settings/threads",
     scope: "environment-defaults",
     searchTerms: [
       msg("Side chats"),
-      msg("side chat effort reasoning low inherit medium high default"),
+      msg(
+        "side chat model effort reasoning low medium high inherit provider override same as parent",
+      ),
     ],
   },
   {
@@ -1909,7 +1911,7 @@ const SETTINGS_SUBSECTIONS = {
   },
   "side-chats": {
     title: msg("Side chats"),
-    rows: ["side-chat-default-effort"],
+    rows: ["side-chat-model-by-provider"],
   },
   "usage-limits": {
     title: msg("Usage limits"),

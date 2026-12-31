@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import {
+  deriveSideChatProviderModelRows,
   describeModelSetting,
   type ModelSettingKey,
   offersPickedModel,
+  type SideChatProviderModelRow,
   skipTargetsWithoutModel,
   textGenerationConfig,
   UNSET_MODEL_LABELS,
@@ -36,6 +38,19 @@ function useModelSettingTargets(targets: readonly ScopedMobileSettingsTarget[]) 
     settings,
     providers: configs.get(environment.environmentId)?.providers ?? null,
   }));
+}
+
+export function useSideChatProviderModelRows(
+  targets: readonly ScopedMobileSettingsTarget[],
+): readonly SideChatProviderModelRow[] {
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  return deriveSideChatProviderModelRows(
+    targets.map(({ environment, settings }) => ({
+      settings,
+      providers: configs.get(environment.environmentId)?.providers ?? null,
+      managedPolicy: environment.serverConfig.managedPolicy,
+    })),
+  );
 }
 
 /** The model saved on every target, opening the picker. */

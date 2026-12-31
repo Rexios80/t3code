@@ -8184,7 +8184,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let sideChatModelSelection: ModelSelection | undefined;
     if (command.sideChat === true) {
       const sideChatSettings = (yield* serverSettings.getSettings.pipe(Effect.orDie)).sideChat;
-      if (sideChatSettings.defaultEffort !== "inherit") {
+      if (
+        sideChatSettings.defaultEffort !== "inherit" ||
+        Object.hasOwn(
+          sideChatSettings.byProviderInstance,
+          sourceProjection.thread.modelSelection.instanceId,
+        )
+      ) {
         sideChatModelSelection = resolveSideChatModelSelection({
           parentSelection: sourceProjection.thread.modelSelection,
           provider: yield* providerForInstance(sourceProjection.thread.modelSelection.instanceId),

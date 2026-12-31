@@ -1,6 +1,7 @@
 import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isManagedDriverAllowed, isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import {
   globalIdleCompaction,
@@ -113,8 +114,61 @@ function copyPatch(
     includeProviders && !isManagedSettingPath(target.managedPolicy, "providerInstances")
       ? copyProviderInstances(source, target)
       : undefined;
+  const isProviderCompatible = (instanceId: ProviderInstanceId): boolean => {
+    const copied = providerInstances?.[instanceId];
+    const original =
+      source.providerInstances[instanceId] ??
+      sourceProviders.find((provider) => provider.instanceId === instanceId);
+    if (copied && copied !== target.settings.providerInstances[instanceId]) {
+      return copied.driver === original?.driver && resolveProviderInstanceEnabled(copied);
+    }
+    return targetProviders.some(
+      (provider) =>
+        provider.instanceId === instanceId &&
+        provider.enabled &&
+        provider.driver === original?.driver,
+    );
+  };
+  const sideChatOverrides: Record<string, unknown> = {};
+  for (const [instanceId, override] of Object.entries(source.sideChat.byProviderInstance)) {
+    if (
+      isProviderCompatible(instanceId as ProviderInstanceId) &&
+      !Equal.equals(
+        override,
+        target.settings.sideChat.byProviderInstance[instanceId as ProviderInstanceId],
+      )
+    ) {
+      sideChatOverrides[instanceId] = override;
+    }
+  }
+  for (const instanceId of Object.keys(target.settings.sideChat.byProviderInstance)) {
+    if (
+      !Object.hasOwn(source.sideChat.byProviderInstance, instanceId) &&
+      isProviderCompatible(instanceId as ProviderInstanceId)
+    ) {
+      sideChatOverrides[instanceId] = null;
+    }
+  }
+  const sideChatEffortDiffers = !Equal.equals(
+    source.sideChat.defaultEffort,
+    target.settings.sideChat.defaultEffort,
+  );
+  const sideChatPatch: NonNullable<ServerSettingsPatch["sideChat"]> | undefined =
+    sideChatEffortDiffers || Object.keys(sideChatOverrides).length > 0
+      ? {
+          ...(sideChatEffortDiffers ? { defaultEffort: source.sideChat.defaultEffort } : {}),
+          ...(Object.keys(sideChatOverrides).length > 0
+            ? {
+                byProviderInstance: sideChatOverrides as NonNullable<
+                  NonNullable<ServerSettingsPatch["sideChat"]>["byProviderInstance"]
+                >,
+              }
+            : {}),
+        }
+      : undefined;
   const preferences = {
     ...(providerInstances && { providerInstances }),
+    ...(sideChatPatch !== undefined ? { sideChat: sideChatPatch } : {}),
     ...Struct.pick(source, [
       "responseStreamingMode",
       "enableProviderUpdateChecks",
@@ -134,7 +188,6 @@ function copyPatch(
       "hideTaggedThreads",
       "threadGroupsEnabled",
       "promptSuggestionsEnabled",
-      "sideChat",
       "backgroundCompactionEnabled",
       "backgroundActivity",
       "defaultThreadEnvMode",
@@ -182,19 +235,7 @@ function copyPatch(
           other?.enabled && generator?.kind === other.kind && generator.baseUrl === other.baseUrl
         );
       }
-      const copied = providerInstances?.[instanceId];
-      const original =
-        source.providerInstances[instanceId] ??
-        sourceProviders.find((provider) => provider.instanceId === instanceId);
-      if (copied && copied !== target.settings.providerInstances[instanceId]) {
-        return copied.driver === original?.driver && resolveProviderInstanceEnabled(copied);
-      }
-      return targetProviders.some(
-        (provider) =>
-          provider.instanceId === instanceId &&
-          provider.enabled &&
-          provider.driver === original?.driver,
-      );
+      return isProviderCompatible(instanceId);
     }),
   );
 
@@ -203,6 +244,7 @@ function copyPatch(
     patch,
     Struct.keys(patch).filter((key) => {
       if (isManagedSettingPath(target.managedPolicy, key)) return false;
+      if (key === "sideChat") return true;
       // These maps merge per entry. Destination-only entries survive a copy.
       if (key === "usageModelAliases" || key === "usagePriceOverrides") {
         return Object.entries(patch[key]).some(

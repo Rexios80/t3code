@@ -3,6 +3,20 @@ import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachine
 import { msg, part, plural, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
+import { selectableProviderOptionChoices } from "@t3tools/client-runtime/model-traits";
+import {
+  SIDE_CHAT_SAME_AS_PARENT_VALUE,
+  type SideChatProviderModelRow,
+  sideChatProviderPatchForDescriptorChange,
+  sideChatProviderPatchForModelChange,
+  sideChatProviderPatchForSameAsParentEffortChange,
+  sideChatResetPatch,
+  sideChatSettingsAreCustomized,
+} from "@t3tools/client-runtime/settings-models";
+import {
+  getProviderOptionCurrentLabel,
+  getProviderOptionCurrentValue,
+} from "@t3tools/shared/model";
 import { scopedSettingsAreMixed } from "@t3tools/client-runtime/scoped-settings";
 import {
   CUSTOM_WRITING_PLACEHOLDER,
@@ -60,7 +74,9 @@ import {
 } from "./components/SourceControlWritingSections";
 import { InstructionsSheet } from "./InstructionsSheet";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
-import { ModelSettingRow } from "./ModelSetting";
+import { Menu } from "../../components/ui/Menu";
+import { ProviderIcon } from "../../components/ProviderIcon";
+import { ModelSettingRow, useSideChatProviderModelRows } from "./ModelSetting";
 import { SaveTextsOnLeave, useWorktreeTexts } from "./useWorktreeTexts";
 import {
   BRANCH_NAMING_CHOICES,
@@ -102,11 +118,6 @@ const SIDE_CHAT_DEFAULT_EFFORT_CHOICES: ReadonlyArray<{
     description: msg("Start side chats at low effort."),
   },
   {
-    mode: "inherit",
-    label: msg("Inherit from main chat"),
-    description: msg("Use the same effort level as the main chat."),
-  },
-  {
     mode: "medium",
     label: msg("Medium"),
     description: msg("Start side chats at medium effort."),
@@ -115,6 +126,11 @@ const SIDE_CHAT_DEFAULT_EFFORT_CHOICES: ReadonlyArray<{
     mode: "high",
     label: msg("High"),
     description: msg("Start side chats at high effort."),
+  },
+  {
+    mode: "inherit",
+    label: msg("Same as parent"),
+    description: msg("Use the same effort level as the main chat."),
   },
 ];
 
@@ -264,6 +280,279 @@ export function SettingsEnvironmentMaintenanceRouteScreen() {
   return <ServerSettingsDetail page="maintenance" />;
 }
 
+function SideChatSettingsSection(props: {
+  readonly rows: ReadonlyArray<SideChatProviderModelRow>;
+  readonly targets: ReadonlyArray<ScopedMobileSettingsTarget>;
+  readonly disabled: boolean;
+  readonly canReset: boolean;
+  readonly managedReason: string | undefined;
+  readonly onWrite: (patch: ServerSettingsPatch) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const showReset =
+    props.canReset &&
+    (scopedSettingsAreMixed(props.targets, ["sideChat"]) ||
+      sideChatSettingsAreCustomized(props.targets));
+  return (
+    <SettingsSection
+      separated
+      title={gt`Side chats`}
+      trailing={
+        showReset ? (
+          <Pressable
+            disabled={props.disabled}
+            accessibilityRole="button"
+            accessibilityLabel={gt`Reset side chat settings to default`}
+            className={props.disabled ? "px-2 opacity-45" : "px-2 active:opacity-60"}
+            onPress={() => props.onWrite({ sideChat: sideChatResetPatch(props.targets) })}
+          >
+            <Text textRole="footnote" className="text-primary">
+              {gt`Reset`}
+            </Text>
+          </Pressable>
+        ) : undefined
+      }
+      footer={
+        props.managedReason ??
+        gt`Choose the starting model and effort for side chats per provider. Leave a provider on Same as parent to keep prompt cache hits on providers that fork natively.`
+      }
+    >
+      {props.rows.length === 0 ? (
+        <View className="px-4 py-3">
+          <Text textRole="footnote" className="text-foreground-muted">
+            {gt`No enabled providers with selectable models.`}
+          </Text>
+        </View>
+      ) : (
+        props.rows.map((row) => {
+          const modelLabel = row.mixed
+            ? gt({ context: "values differ across targets" })`Mixed`
+            : (row.selectedLabel ?? gt`Same as parent`);
+          const modelPill = (
+            <View className="flex-row items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5">
+              <Text textRole="footnote" className="max-w-44 text-foreground" numberOfLines={1}>
+                {modelLabel}
+              </Text>
+              <SymbolView
+                name="chevron.down"
+                size={12}
+                tintColorClassName="accent-chevron"
+                type="monochrome"
+              />
+            </View>
+          );
+          const selectedEffort =
+            SIDE_CHAT_DEFAULT_EFFORT_CHOICES.find(
+              (choice) => choice.mode === row.sameAsParentEffort,
+            ) ?? SIDE_CHAT_DEFAULT_EFFORT_CHOICES[0]!;
+          return (
+            <View
+              key={row.instanceId}
+              className={props.disabled ? "gap-2.5 px-4 py-3 opacity-45" : "gap-2.5 px-4 py-3"}
+            >
+              <View className="flex-row items-center gap-2.5">
+                <ProviderIcon provider={row.driver} iconUrl={row.acpRegistryIconUrl} size={20} />
+                <Text textRole="body" className="flex-1 text-foreground" numberOfLines={1}>
+                  {row.displayName}
+                </Text>
+              </View>
+              <View className="flex-row flex-wrap items-center gap-2">
+                {props.disabled ? (
+                  modelPill
+                ) : (
+                  <Menu
+                    actions={[
+                      {
+                        id: SIDE_CHAT_SAME_AS_PARENT_VALUE,
+                        title: gt`Same as parent`,
+                        state: !row.mixed && row.selectedModel === null ? "on" : "off",
+                      },
+                      ...row.models.map((model) => ({
+                        id: model.slug,
+                        title: model.isUnavailable
+                          ? gt`${{ model: model.name }} (unavailable)`
+                          : model.name,
+                        state:
+                          !row.mixed && row.selectedModel === model.slug
+                            ? ("on" as const)
+                            : ("off" as const),
+                      })),
+                    ]}
+                    onPressAction={({ nativeEvent }) => {
+                      const nextModel =
+                        nativeEvent.event === SIDE_CHAT_SAME_AS_PARENT_VALUE
+                          ? null
+                          : nativeEvent.event;
+                      props.onWrite({
+                        sideChat: {
+                          byProviderInstance: {
+                            [row.instanceId]: sideChatProviderPatchForModelChange({
+                              row,
+                              targets: props.targets,
+                              nextModel,
+                            }),
+                          },
+                        },
+                      });
+                    }}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt`Side chat model for ${{ provider: row.displayName }}`}
+                      className="active:opacity-70"
+                    >
+                      {modelPill}
+                    </Pressable>
+                  </Menu>
+                )}
+                {!row.mixed && row.selectedModel === null
+                  ? (() => {
+                      const effortPill = (
+                        <View className="flex-row items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5">
+                          <Text textRole="footnote" className="text-foreground" numberOfLines={1}>
+                            {m(selectedEffort.label)}
+                          </Text>
+                          <SymbolView
+                            name="chevron.down"
+                            size={12}
+                            tintColorClassName="accent-chevron"
+                            type="monochrome"
+                          />
+                        </View>
+                      );
+                      return props.disabled ? (
+                        effortPill
+                      ) : (
+                        <Menu
+                          actions={SIDE_CHAT_DEFAULT_EFFORT_CHOICES.map((choice) => ({
+                            id: choice.mode,
+                            title: m(choice.label),
+                            subtitle: m(choice.description),
+                            state: choice === selectedEffort ? "on" : "off",
+                          }))}
+                          onPressAction={({ nativeEvent }) => {
+                            const choice = SIDE_CHAT_DEFAULT_EFFORT_CHOICES.find(
+                              ({ mode }) => mode === nativeEvent.event,
+                            );
+                            if (!choice) return;
+                            props.onWrite({
+                              sideChat: {
+                                byProviderInstance: {
+                                  [row.instanceId]:
+                                    sideChatProviderPatchForSameAsParentEffortChange({
+                                      targets: props.targets,
+                                      effort: choice.mode,
+                                    }),
+                                },
+                              },
+                            });
+                          }}
+                        >
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={gt`Side chat effort for ${{ provider: row.displayName }}`}
+                            className="active:opacity-70"
+                          >
+                            {effortPill}
+                          </Pressable>
+                        </Menu>
+                      );
+                    })()
+                  : row.selectedModelDescriptors.map((descriptor) => {
+                      if (descriptor.type === "boolean") {
+                        const current = getProviderOptionCurrentValue(descriptor) === true;
+                        return (
+                          <Pressable
+                            key={descriptor.id}
+                            disabled={props.disabled}
+                            accessibilityRole="button"
+                            className="flex-row items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5 active:opacity-70"
+                            onPress={() =>
+                              props.onWrite({
+                                sideChat: {
+                                  byProviderInstance: {
+                                    [row.instanceId]: sideChatProviderPatchForDescriptorChange({
+                                      model: row.selectedModel!,
+                                      descriptors: row.selectedModelDescriptors,
+                                      descriptorId: descriptor.id,
+                                      nextValue: !current,
+                                    }),
+                                  },
+                                },
+                              })
+                            }
+                          >
+                            <Text textRole="footnote" className="text-foreground" numberOfLines={1}>
+                              {current
+                                ? gt`${{ option: descriptor.label }}: On`
+                                : gt`${{ option: descriptor.label }}: Off`}
+                            </Text>
+                          </Pressable>
+                        );
+                      }
+                      const choices = selectableProviderOptionChoices(descriptor);
+                      if (choices.length === 0) return null;
+                      const currentValue = getProviderOptionCurrentValue(descriptor);
+                      const currentLabel =
+                        getProviderOptionCurrentLabel(descriptor) ?? descriptor.label;
+                      const traitPill = (
+                        <View className="flex-row items-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 py-1.5">
+                          <Text textRole="footnote" className="text-foreground" numberOfLines={1}>
+                            {currentLabel}
+                          </Text>
+                          <SymbolView
+                            name="chevron.down"
+                            size={12}
+                            tintColorClassName="accent-chevron"
+                            type="monochrome"
+                          />
+                        </View>
+                      );
+                      return props.disabled ? (
+                        <View key={descriptor.id}>{traitPill}</View>
+                      ) : (
+                        <Menu
+                          key={descriptor.id}
+                          actions={choices.map((choice) => ({
+                            id: choice.id,
+                            title: choice.label,
+                            state: choice.id === currentValue ? "on" : "off",
+                          }))}
+                          onPressAction={({ nativeEvent }) =>
+                            props.onWrite({
+                              sideChat: {
+                                byProviderInstance: {
+                                  [row.instanceId]: sideChatProviderPatchForDescriptorChange({
+                                    model: row.selectedModel!,
+                                    descriptors: row.selectedModelDescriptors,
+                                    descriptorId: descriptor.id,
+                                    nextValue: nativeEvent.event,
+                                  }),
+                                },
+                              },
+                            })
+                          }
+                        >
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={descriptor.label}
+                            className="active:opacity-70"
+                          >
+                            {traitPill}
+                          </Pressable>
+                        </Menu>
+                      );
+                    })}
+              </View>
+            </View>
+          );
+        })
+      )}
+    </SettingsSection>
+  );
+}
+
 function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const gt = useGT();
   const m = useMessages();
@@ -303,6 +592,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     targets.length > 0 &&
     targets.every((target) => maintainableEnvironments.has(target.environment.environmentId));
   const displayTargets = pendingWrites > 0 && pendingTargets !== null ? pendingTargets : targets;
+  const sideChatModelRows = useSideChatProviderModelRows(displayTargets);
   const hasConnectedSelection = targets.length > 0;
   const reference = displayTargets[0] ?? null;
   const uniform = <K extends keyof ServerSettings>(key: K) =>
@@ -621,48 +911,14 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   />
                 </SettingsSection>
                 {projectSelected ? null : (
-                  <SettingsSection
-                    separated
-                    title={gt`Side chats`}
-                    footer={managed("sideChat") ?? gt`Models without effort levels are used as-is.`}
-                  >
-                    {(() => {
-                      const defaultMixed = displayTargets.some(
-                        (entry) =>
-                          entry.settings.sideChat.defaultEffort !==
-                          reference.settings.sideChat.defaultEffort,
-                      );
-                      const selectedDefault = defaultMixed
-                        ? undefined
-                        : SIDE_CHAT_DEFAULT_EFFORT_CHOICES.find(
-                            (choice) => choice.mode === reference.settings.sideChat.defaultEffort,
-                          );
-                      return (
-                        <SettingsSelectRow
-                          icon="bolt.circle"
-                          label={gt`Default effort`}
-                          value={
-                            selectedDefault
-                              ? m(selectedDefault.label)
-                              : gt({ context: "values differ across targets" })`Mixed`
-                          }
-                          actions={SIDE_CHAT_DEFAULT_EFFORT_CHOICES.map((choice) => ({
-                            id: choice.mode,
-                            title: m(choice.label),
-                            subtitle: m(choice.description),
-                            state: choice === selectedDefault ? "on" : "off",
-                          }))}
-                          disabled={disabledFor("sideChat")}
-                          onSelect={(id) => {
-                            const choice = SIDE_CHAT_DEFAULT_EFFORT_CHOICES.find(
-                              ({ mode }) => mode === id,
-                            );
-                            if (choice) write({ sideChat: { defaultEffort: choice.mode } });
-                          }}
-                        />
-                      );
-                    })()}
-                  </SettingsSection>
+                  <SideChatSettingsSection
+                    rows={sideChatModelRows}
+                    targets={displayTargets}
+                    disabled={disabledFor("sideChat")}
+                    canReset={canWriteSettings && managed("sideChat") === undefined}
+                    managedReason={managed("sideChat")}
+                    onWrite={write}
+                  />
                 )}
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
                 <SettingsSection

@@ -5,10 +5,16 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 
+import { scopedSettingsAreMixed } from "./scopedSettings.ts";
 import {
+  deriveSideChatProviderModelRows,
   describeModelSetting,
   type ModelSettingTarget,
   offersPickedModel,
+  sideChatProviderPatchForDescriptorChange,
+  sideChatProviderPatchForModelChange,
+  sideChatProviderPatchForSameAsParentEffortChange,
+  sideChatResetPatch,
   skipTargetsWithoutModel,
 } from "./settingsModels.ts";
 
@@ -83,5 +89,214 @@ describe("a model setting over several environments", () => {
     expect(
       describeDefault([chosen, target("Studio", { defaultModelSelection: selection }, [])]).note,
     ).toMatch(/^Studio: /);
+  });
+});
+
+describe("deriveSideChatProviderModelRows", () => {
+  const antigravity = ProviderInstanceId.make("antigravity");
+  const antigravityProvider = {
+    instanceId: antigravity,
+    driver: ProviderDriverKind.make("antigravity"),
+    displayName: "Antigravity",
+    enabled: true,
+    installed: true,
+    auth: { status: "authenticated" },
+    models: [
+      { slug: "gemini-4-neon", name: "Gemini Neon", isCustom: false, capabilities: null },
+      {
+        slug: "gemini-4-helium",
+        name: "Gemini Helium",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "thinking_level",
+              type: "select",
+              role: "reasoning",
+              label: "Thinking",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High" },
+              ],
+            },
+            {
+              id: "agent",
+              type: "select",
+              label: "Agent",
+              options: [
+                { id: "build", label: "Build" },
+                { id: "plan", label: "Plan" },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  } as unknown as ServerProvider;
+
+  it("derives unified model + effort/traits rows, defaults concrete models to low effort, and detects mixed state", () => {
+    const laptop = target(
+      "Laptop",
+      {
+        providerInstances: {
+          [claude]: {
+            driver: provider.driver,
+            enabled: true,
+            config: { customModels: ["my-fast"] },
+          },
+          [antigravity]: { driver: antigravityProvider.driver, enabled: true, config: {} },
+        },
+        providerModelPreferences: {
+          [antigravity]: { hiddenModels: ["gemini-4-neon"], modelOrder: [] },
+        },
+        sideChat: {
+          defaultEffort: "low",
+          byProviderInstance: {
+            [antigravity]: {
+              model: "gemini-4-helium",
+              options: [{ id: "thinking_level", value: "low" }],
+            },
+          },
+        },
+      },
+      [provider, antigravityProvider],
+    );
+
+    const rows = deriveSideChatProviderModelRows([laptop]);
+    expect(rows.map((row) => row.instanceId)).toEqual([claude, antigravity]);
+    expect(rows[0]!.models.map((model) => model.slug)).toEqual(["opus", "my-fast"]);
+    expect(rows[0]!.selectedModel).toBeNull();
+    expect(rows[0]!.sameAsParentEffort).toBe("low");
+    expect(rows[1]!.models.map((model) => model.slug)).toEqual(["gemini-4-helium"]);
+    expect(rows[1]!.selectedModel).toBe("gemini-4-helium");
+    expect(rows[1]!.selectedLabel).toBe("Gemini Helium");
+    expect(rows[1]!.selectedModelOptions).toEqual([{ id: "thinking_level", value: "low" }]);
+    // Plan agent is stripped from mobile side-chat descriptors.
+    expect(
+      rows[1]!.selectedModelDescriptors.find((descriptor) => descriptor.id === "agent"),
+    ).toMatchObject({
+      options: [{ id: "build", label: "Build" }],
+    });
+    expect(
+      sideChatProviderPatchForDescriptorChange({
+        model: "gemini-4-helium",
+        descriptors: rows[1]!.selectedModelDescriptors,
+        descriptorId: "thinking_level",
+        nextValue: "high",
+      }),
+    ).toEqual({
+      model: "gemini-4-helium",
+      options: [{ id: "thinking_level", value: "high" }],
+    });
+
+    expect(
+      sideChatProviderPatchForModelChange({
+        row: rows[1]!,
+        targets: [laptop],
+        nextModel: "gemini-4-helium",
+      }),
+    ).toEqual({
+      model: "gemini-4-helium",
+      options: [{ id: "thinking_level", value: "low" }],
+    });
+    expect(
+      sideChatProviderPatchForModelChange({ row: rows[1]!, targets: [laptop], nextModel: null }),
+    ).toBeNull();
+    expect(
+      sideChatProviderPatchForSameAsParentEffortChange({
+        targets: [laptop],
+        effort: "low",
+      }),
+    ).toBeNull();
+    expect(
+      sideChatProviderPatchForSameAsParentEffortChange({
+        targets: [laptop],
+        effort: "inherit",
+      }),
+    ).toEqual({ effort: "inherit" });
+
+    const studio = target(
+      "Studio",
+      {
+        providerInstances: {
+          [claude]: { driver: provider.driver, enabled: true, config: {} },
+          [antigravity]: { driver: antigravityProvider.driver, enabled: true, config: {} },
+        },
+        sideChat: {
+          defaultEffort: "medium",
+          byProviderInstance: {
+            [claude]: { model: "removed-slug" },
+            [antigravity]: {
+              model: "gemini-4-helium",
+              options: [{ id: "thinking_level", value: "low" }],
+            },
+          },
+        },
+      },
+      [provider, antigravityProvider],
+    );
+
+    expect(scopedSettingsAreMixed([laptop, studio], ["sideChat"])).toBe(true);
+    const mixedRows = deriveSideChatProviderModelRows([laptop, studio]);
+    expect(mixedRows[0]!.mixed).toBe(true);
+    // Identical concrete model + options stays non-mixed even when legacy defaultEffort differs.
+    expect(mixedRows[1]!.mixed).toBe(false);
+    expect(mixedRows[1]!.selectedModel).toBe("gemini-4-helium");
+    // Clearing to Same as parent across differing legacy defaultEffort writes an explicit effort.
+    expect(
+      sideChatProviderPatchForModelChange({
+        row: mixedRows[1]!,
+        targets: [laptop, studio],
+        nextModel: null,
+      }),
+    ).toEqual({ effort: "low" });
+    expect(
+      sideChatProviderPatchForSameAsParentEffortChange({
+        targets: [laptop, studio],
+        effort: "low",
+      }),
+    ).toEqual({ effort: "low" });
+    expect(sideChatResetPatch([laptop, studio])).toEqual({
+      defaultEffort: "low",
+      byProviderInstance: {
+        [antigravity]: null,
+        [claude]: null,
+      },
+    });
+
+    // A provider enabled on only one machine stays non-mixed when comparing across targets.
+    const claudeOnlyMachine = target(
+      "Cloud",
+      {
+        providerInstances: {
+          [claude]: { driver: provider.driver, enabled: true, config: {} },
+        },
+        sideChat: { defaultEffort: "medium", byProviderInstance: {} },
+      },
+      [provider],
+    );
+    const singleMachineRows = deriveSideChatProviderModelRows([laptop, claudeOnlyMachine]);
+    expect(singleMachineRows.find((row) => row.instanceId === antigravity)?.mixed).toBe(false);
+
+    const studioOnly = deriveSideChatProviderModelRows([studio]);
+    expect(studioOnly[0]!.models.find((model) => model.slug === "removed-slug")).toMatchObject({
+      isUnavailable: true,
+    });
+    // Backwards-compatible fallback: unconfigured provider inherits legacy defaultEffort ("medium").
+    const studioLegacy = deriveSideChatProviderModelRows([
+      target(
+        "StudioLegacy",
+        {
+          providerInstances: {
+            [antigravity]: { driver: antigravityProvider.driver, enabled: true, config: {} },
+          },
+          sideChat: { defaultEffort: "medium", byProviderInstance: {} },
+        },
+        [antigravityProvider],
+      ),
+    ]);
+    expect(studioLegacy[0]!.selectedModel).toBeNull();
+    expect(studioLegacy[0]!.sameAsParentEffort).toBe("medium");
   });
 });
