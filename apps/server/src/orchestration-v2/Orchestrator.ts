@@ -23,6 +23,7 @@ import type { GuestShareListResult } from "@t3tools/contracts/guestShare";
 import { threadIssueKeysEqual } from "@t3tools/contracts/issue";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
@@ -122,6 +123,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { resolveSideChatModelSelection } from "@t3tools/shared/sideChatEffort";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
@@ -142,6 +144,7 @@ import {
 import { outputRequestProblem, wasCutOwingOutput } from "./runOutput.ts";
 import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
@@ -2259,6 +2262,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const providerForInstance = (instanceId: ProviderInstanceId) =>
+    Option.isNone(providerRegistry)
+      ? Effect.succeed(undefined as ServerProvider | undefined)
+      : providerRegistry.value.getProviders.pipe(
+          Effect.map((providers) =>
+            providers.find((provider) => provider.instanceId === instanceId),
+          ),
+          Effect.orElseSucceed(() => undefined as ServerProvider | undefined),
+        );
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -8168,6 +8181,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const madeGroup =
       groupsFork && sourceGroup === undefined ? newGroupFor(sourceProjection.thread) : undefined;
     const group = groupsFork ? (sourceGroup ?? madeGroup) : undefined;
+    let sideChatModelSelection: ModelSelection | undefined;
+    if (command.sideChat === true) {
+      const sideChatSettings = (yield* serverSettings.getSettings.pipe(Effect.orDie)).sideChat;
+      if (sideChatSettings.defaultEffort !== "inherit") {
+        sideChatModelSelection = resolveSideChatModelSelection({
+          parentSelection: sourceProjection.thread.modelSelection,
+          provider: yield* providerForInstance(sourceProjection.thread.modelSelection.instanceId),
+          settings: sideChatSettings,
+        });
+      }
+    }
     const { targetThread, transfer } = yield* threadForkService
       .plan({
         sourceProjection,
@@ -8185,6 +8209,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         targetThreadId: command.targetThreadId,
         ...(command.title === undefined ? {} : { title: command.title }),
         ...(command.sideChat ? { sideChat: true } : {}),
+        ...(sideChatModelSelection === undefined ? {} : { modelSelection: sideChatModelSelection }),
         ...(group === undefined ? {} : { group }),
         createdBy: command.createdBy,
         creationSource: command.creationSource,

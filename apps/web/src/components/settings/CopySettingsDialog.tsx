@@ -134,6 +134,7 @@ function copyPatch(
       "hideTaggedThreads",
       "threadGroupsEnabled",
       "promptSuggestionsEnabled",
+      "sideChat",
       "backgroundCompactionEnabled",
       "backgroundActivity",
       "defaultThreadEnvMode",

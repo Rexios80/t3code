@@ -24,6 +24,7 @@ import {
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
+  type SideChatDefaultEffort,
   type ProjectScopedServerSettingKey,
 } from "@t3tools/contracts/settings";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
@@ -89,6 +90,33 @@ import {
 } from "@t3tools/client-runtime/state/shared-settings";
 
 type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
+
+const SIDE_CHAT_DEFAULT_EFFORT_CHOICES: ReadonlyArray<{
+  readonly mode: SideChatDefaultEffort;
+  readonly label: string | Msg;
+  readonly description: string | Msg;
+}> = [
+  {
+    mode: "low",
+    label: msg("Low"),
+    description: msg("Start side chats at low effort."),
+  },
+  {
+    mode: "inherit",
+    label: msg("Inherit from main chat"),
+    description: msg("Use the same effort level as the main chat."),
+  },
+  {
+    mode: "medium",
+    label: msg("Medium"),
+    description: msg("Start side chats at medium effort."),
+  },
+  {
+    mode: "high",
+    label: msg("High"),
+    description: msg("Start side chats at high effort."),
+  },
+];
 
 const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
   threads: msg({ context: "settings page title" })`Threads`,
@@ -592,6 +620,50 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onChange={(value) => write({ enableAgentBrowserAccess: value })}
                   />
                 </SettingsSection>
+                {projectSelected ? null : (
+                  <SettingsSection
+                    separated
+                    title={gt`Side chats`}
+                    footer={managed("sideChat") ?? gt`Models without effort levels are used as-is.`}
+                  >
+                    {(() => {
+                      const defaultMixed = displayTargets.some(
+                        (entry) =>
+                          entry.settings.sideChat.defaultEffort !==
+                          reference.settings.sideChat.defaultEffort,
+                      );
+                      const selectedDefault = defaultMixed
+                        ? undefined
+                        : SIDE_CHAT_DEFAULT_EFFORT_CHOICES.find(
+                            (choice) => choice.mode === reference.settings.sideChat.defaultEffort,
+                          );
+                      return (
+                        <SettingsSelectRow
+                          icon="bolt.circle"
+                          label={gt`Default effort`}
+                          value={
+                            selectedDefault
+                              ? m(selectedDefault.label)
+                              : gt({ context: "values differ across targets" })`Mixed`
+                          }
+                          actions={SIDE_CHAT_DEFAULT_EFFORT_CHOICES.map((choice) => ({
+                            id: choice.mode,
+                            title: m(choice.label),
+                            subtitle: m(choice.description),
+                            state: choice === selectedDefault ? "on" : "off",
+                          }))}
+                          disabled={disabledFor("sideChat")}
+                          onSelect={(id) => {
+                            const choice = SIDE_CHAT_DEFAULT_EFFORT_CHOICES.find(
+                              ({ mode }) => mode === id,
+                            );
+                            if (choice) write({ sideChat: { defaultEffort: choice.mode } });
+                          }}
+                        />
+                      );
+                    })()}
+                  </SettingsSection>
+                )}
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
                 <SettingsSection
                   separated

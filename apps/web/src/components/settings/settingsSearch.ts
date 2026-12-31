@@ -1205,6 +1205,16 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "side-chat-default-effort",
+    title: msg("Default effort"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("Side chats"),
+      msg("side chat effort reasoning low inherit medium high default"),
+    ],
+  },
+  {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
     to: "/settings/threads",
@@ -1896,6 +1906,10 @@ const SETTINGS_SUBSECTIONS = {
   "new-projects": {
     title: msg("New projects"),
     rows: ["add-project-starts-in", "ghq-clone-layout"],
+  },
+  "side-chats": {
+    title: msg("Side chats"),
+    rows: ["side-chat-default-effort"],
   },
   "usage-limits": {
     title: msg("Usage limits"),

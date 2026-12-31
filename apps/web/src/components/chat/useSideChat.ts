@@ -21,6 +21,8 @@ import {
   sideChatHasStarted,
   sideChatTurnKey,
 } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
+import { draftModelPickMatchesThread } from "@t3tools/shared/model";
+import { resolveSideChatModelSelectionForConfig } from "@t3tools/shared/sideChatEffort";
 import { useRef } from "react";
 
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
@@ -28,7 +30,9 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { startPanelOpen, useRightPanelStore } from "../../rightPanelStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -88,7 +92,17 @@ export function useSideChat(input: {
     reuseUnconfirmed = true,
   ): Promise<boolean> => {
     const { message, draft } = content;
-    const { runtimeMode, modelSelection } = input.readSettings();
+    const { runtimeMode, modelSelection: parentModelSelection } = input.readSettings();
+    const serverConfig = appAtomRegistry.get(
+      serverEnvironment.configValueAtom(threadRef.environmentId),
+    );
+    const modelSelection =
+      parentModelSelection === undefined
+        ? undefined
+        : resolveSideChatModelSelectionForConfig({
+            parentSelection: parentModelSelection,
+            config: serverConfig,
+          });
     const readShell = (targetThreadId: ThreadId) =>
       readThreadShell(scopeThreadRef(threadRef.environmentId, targetThreadId));
     const turnKey = message === undefined ? undefined : sideChatTurnKey(message);
@@ -211,7 +225,12 @@ export function useSideChat(input: {
       unconfirmedForks.clear(threadRef, turnId, turnKey);
     } else {
       const drafts = useComposerDraftStore.getState();
-      if (modelSelection !== undefined) drafts.setModelSelection(targetRef, modelSelection);
+      if (
+        modelSelection !== undefined &&
+        !draftModelPickMatchesThread(modelSelection, sideChat.modelSelection)
+      ) {
+        drafts.setModelSelection(targetRef, modelSelection);
+      }
       if (draft !== undefined) drafts.setPrompt(targetRef, draft);
     }
     openPanel(() => useRightPanelStore.getState().openThread(threadRef, targetThreadId));

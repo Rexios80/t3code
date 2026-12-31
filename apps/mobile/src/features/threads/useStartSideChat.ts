@@ -20,6 +20,7 @@ import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { resolveSideChatModelSelectionForConfig } from "@t3tools/shared/sideChatEffort";
 import * as SecureStore from "expo-secure-store";
 import { useMessages, msg, useGT } from "gt-react-native";
 
@@ -197,6 +198,10 @@ export function useStartSideChat() {
     const { titleSeed, draftAttachments: _draftAttachments, ...content } = message;
     const turnId = CommandId.make(uuidv4());
     const messageId = MessageId.make(uuidv4());
+    const resolvedModelSelection = resolveSideChatModelSelectionForConfig({
+      parentSelection: settings.modelSelection,
+      config: appAtomRegistry.get(environmentServerConfigsAtom).get(source.environmentId),
+    });
 
     await unconfirmedForks.write(source, { targetThreadId, commandId: turnId, messageId }, turnKey);
     const turn = await startTurn({
@@ -205,7 +210,7 @@ export function useStartSideChat() {
         commandId: turnId,
         threadId: targetThreadId,
         message: { messageId, role: "user", ...content },
-        modelSelection: settings.modelSelection,
+        modelSelection: resolvedModelSelection,
         titleSeed,
         runtimeMode,
         interactionMode: "default",

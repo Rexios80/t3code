@@ -57,6 +57,13 @@ const AGENT_FEEDBACK_MODE_LABELS: Record<string, string> = {
   auto: msg("Automatic"),
 };
 
+const SIDE_CHAT_DEFAULT_EFFORT_LABELS: Record<string, string> = {
+  low: msg("Low"),
+  inherit: msg("Inherit from main chat"),
+  medium: msg("Medium"),
+  high: msg("High"),
+};
+
 const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string | Msg> = {
   balanced: msg("Balanced"),
   performance: msg("Performance"),
@@ -135,6 +142,10 @@ function formatValue(
     if (key === "backgroundActivity" && "profile" in value && typeof value.profile === "string") {
       const label = BACKGROUND_ACTIVITY_PROFILE_LABELS[value.profile];
       return label ? resolve(label) : value.profile;
+    }
+    if (key === "sideChat" && "defaultEffort" in value && typeof value.defaultEffort === "string") {
+      const label = SIDE_CHAT_DEFAULT_EFFORT_LABELS[value.defaultEffort];
+      return label ? resolve(label) : value.defaultEffort;
     }
     if ("model" in value && typeof value.model === "string") return value.model;
     if ("mode" in value && typeof value.mode === "string") {
