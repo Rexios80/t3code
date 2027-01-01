@@ -76,15 +76,22 @@ const writeFakeCli = (
   binDir: string,
   name: string,
   logPath: string,
-  options?: { readonly exitCode?: number; readonly sleepSeconds?: number },
+  options?: {
+    readonly exitCode?: number;
+    readonly sleepSeconds?: number;
+    readonly logIgnorePnpmfileEnv?: boolean;
+  },
 ): string => {
   NodeFS.mkdirSync(binDir, { recursive: true });
   const exitCode = options?.exitCode ?? 0;
   if (platform === "win32") {
     const scriptPath = NodePath.join(binDir, `${name}.cmd`);
+    const envSuffix = options?.logIgnorePnpmfileEnv
+      ? "^|%npm_config_ignore_pnpmfile%^|%pnpm_config_ignore_pnpmfile%"
+      : "";
     const lines = [
       "@echo off",
-      `echo ${name}^|%CD%^|%*>>"${logPath}"`,
+      `echo ${name}^|%CD%^|%*${envSuffix}>>"${logPath}"`,
       ...(options?.sleepSeconds ? [`ping -n ${options.sleepSeconds + 1} 127.0.0.1 >nul`] : []),
       `exit /b ${exitCode}`,
     ];
@@ -92,9 +99,12 @@ const writeFakeCli = (
     return scriptPath;
   }
   const scriptPath = NodePath.join(binDir, name);
+  const logCmd = options?.logIgnorePnpmfileEnv
+    ? `printf '%s|%s|%s|%s|%s\\n' "${name}" "$PWD" "$*" "$npm_config_ignore_pnpmfile" "$pnpm_config_ignore_pnpmfile" >> "${logPath}"`
+    : `printf '%s|%s|%s\\n' "${name}" "$PWD" "$*" >> "${logPath}"`;
   const lines = [
     "#!/bin/sh",
-    `printf '%s|%s|%s\\n' "${name}" "$PWD" "$*" >> "${logPath}"`,
+    logCmd,
     ...(options?.sleepSeconds ? [`exec sleep ${options.sleepSeconds}`] : []),
     `exit ${exitCode}`,
   ];
@@ -271,7 +281,7 @@ describe("worktreeBootstrap", () => {
           assert.isFalse(NodeFS.existsSync(NodePath.join(olderWt, ".agents")));
           assert.strictEqual(NodeFS.readFileSync(excludePath, "utf8"), excludeBefore);
 
-          // 2. Non-gitignored .env and symlinked .agents/ in parent are both skipped.
+          // 2. Non-gitignored .env, symlinked .env, and symlinked .agents/ in parent are skipped.
           const symRepo = NodePath.join(root, "sym-repo");
           initRepo(symRepo, { "README.md": "# sym\n" });
           NodeFS.writeFileSync(NodePath.join(symRepo, ".env"), "UNIGNORED=1\n");
@@ -290,6 +300,39 @@ describe("worktreeBootstrap", () => {
           });
           assert.isFalse(NodeFS.existsSync(NodePath.join(symWt, ".env")));
           assert.isFalse(NodeFS.existsSync(NodePath.join(symWt, ".agents")));
+
+          // 3. Symlinked gitignored .env in parent is skipped so external files are never copied.
+          if (symlinksSupported) {
+            const envSymRepo = NodePath.join(root, "env-sym-repo");
+            initRepo(envSymRepo, { "README.md": "# env-sym\n", ".gitignore": ".env\n" });
+            const outsideSecret = NodePath.join(root, "outside-secret.txt");
+            NodeFS.writeFileSync(outsideSecret, "TOP_SECRET=1\n");
+            NodeFS.symlinkSync(outsideSecret, NodePath.join(envSymRepo, ".env"));
+            const envSymWt = NodePath.join(root, "wt-env-sym");
+            yield* driver.createWorktree({
+              cwd: envSymRepo,
+              refName: "main",
+              newRefName: "feature/env-sym",
+              path: envSymWt,
+            });
+            assert.isFalse(NodeFS.existsSync(NodePath.join(envSymWt, ".env")));
+          }
+
+          // 4. Parent-tracked .env (force-added despite .gitignore) is skipped when branching off an older commit without .env.
+          const trackedEnvRepo = NodePath.join(root, "tracked-env-repo");
+          initRepo(trackedEnvRepo, { "README.md": "# v1\n", ".gitignore": ".env\n" });
+          const beforeTrackedEnvSha = git(trackedEnvRepo, ["rev-parse", "HEAD"]);
+          NodeFS.writeFileSync(NodePath.join(trackedEnvRepo, ".env"), "FORCE_TRACKED=1\n");
+          git(trackedEnvRepo, ["add", "-f", ".env"]);
+          git(trackedEnvRepo, ["commit", "-qm", "track env"]);
+          const olderEnvWt = NodePath.join(root, "wt-older-env");
+          yield* driver.createWorktree({
+            cwd: trackedEnvRepo,
+            refName: beforeTrackedEnvSha,
+            newRefName: "feature/older-env",
+            path: olderEnvWt,
+          });
+          assert.isFalse(NodeFS.existsSync(NodePath.join(olderEnvWt, ".env")));
         }),
     );
 
@@ -454,6 +497,26 @@ describe("worktreeBootstrap", () => {
           );
           NodeFS.mkdirSync(symCheckoutGit, { recursive: true });
           NodeFS.symlinkSync(outsideSecret, NodePath.join(symCheckoutGit, "alternates"));
+
+          // Intermediate symlink `checkouts/<pkg>/.git/objects -> outsideObjects` -> must not rewrite outside info/alternates.
+          const outsideObjects = NodePath.join(outsideTarget, "objects");
+          NodeFS.mkdirSync(NodePath.join(outsideObjects, "info"), { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(outsideObjects, "info", "alternates"),
+            `${realParent}/must-not-rewrite-via-objects-symlink\n`,
+          );
+          const interSymGit = NodePath.join(
+            parentRepo,
+            "example",
+            "build",
+            "ios",
+            "SourcePackages",
+            "checkouts",
+            "inter-sym-pkg",
+            ".git",
+          );
+          NodeFS.mkdirSync(interSymGit, { recursive: true });
+          NodeFS.symlinkSync(outsideObjects, NodePath.join(interSymGit, "objects"));
         }
 
         const bootstrapper = yield* makeWorktreeBootstrapper({
@@ -532,6 +595,15 @@ describe("worktreeBootstrap", () => {
           NodeFS.readFileSync(outsideSecret, "utf8"),
           `${realParent}/must-not-change`,
         );
+        if (symlinksSupported) {
+          assert.strictEqual(
+            NodeFS.readFileSync(
+              NodePath.join(outsideTarget, "objects", "info", "alternates"),
+              "utf8",
+            ),
+            `${realParent}/must-not-rewrite-via-objects-symlink\n`,
+          );
+        }
       }),
     );
 
@@ -549,9 +621,13 @@ describe("worktreeBootstrap", () => {
           writeFakeCli(hostPlatform, binDir, "flutter", logPath);
 
           const hostEnv = yield* HostProcess.Environment;
+          const isolatedPath = (dir: string) =>
+            hostPlatform === "win32"
+              ? `${dir}${NodePath.delimiter}${hostEnv.SystemRoot ?? "C:\\Windows"}\\System32`
+              : `${dir}:/usr/bin:/bin`;
           const testEnv: NodeJS.ProcessEnv = {
             ...hostEnv,
-            PATH: `${binDir}${NodePath.delimiter}${hostEnv.PATH ?? ""}`,
+            PATH: isolatedPath(binDir),
           };
 
           // Stub check-ignore: treat pubspec.lock as ignored only inside `dart-ignored-wt`.
@@ -718,7 +794,7 @@ describe("worktreeBootstrap", () => {
           const real = (p: string) => NodeFS.realpathSync(p);
           assert.include(
             lines,
-            `vp|${real(viteWorktree)}|install --offline --frozen-lockfile --ignore-scripts --silent`,
+            `vp|${real(viteWorktree)}|install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile --silent`,
           );
           assert.include(
             lines,
@@ -736,7 +812,7 @@ describe("worktreeBootstrap", () => {
           if (hostPlatform !== "win32") {
             assert.include(
               lines,
-              `vp|${real(fallbackViteWorktree)}|install --offline --frozen-lockfile --ignore-scripts --silent`,
+              `vp|${real(fallbackViteWorktree)}|install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile --silent`,
             );
             assert.strictEqual(lines.length, 6);
           } else {
@@ -765,7 +841,7 @@ describe("worktreeBootstrap", () => {
             .pipe(
               Effect.provideService(HostProcess.Environment, {
                 ...hostEnv,
-                PATH: `${failBinDir}${NodePath.delimiter}${hostEnv.PATH ?? ""}`,
+                PATH: isolatedPath(failBinDir),
               }),
             );
           yield* bootstrapper.awaitBackground(mixedWorktree);
@@ -793,12 +869,272 @@ describe("worktreeBootstrap", () => {
             .pipe(
               Effect.provideService(HostProcess.Environment, {
                 ...hostEnv,
-                PATH: `${slowBinDir}${NodePath.delimiter}${hostEnv.PATH ?? ""}`,
+                PATH: isolatedPath(slowBinDir),
               }),
               Effect.andThen(Deferred.succeed(returned, undefined)),
             );
           assert.isTrue(yield* Deferred.isDone(returned));
           yield* bootstrapper.cancel(slowWorktree);
+        }),
+    );
+
+    it.effect(
+      "blocks untrusted Node/pnpm configs, prefers direct pnpm with ignore-pnpmfile env, and blocks unsafe Dart/Flutter symlinks and l10n.yaml",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "wt-bootstrap-sec-" });
+          const hostPlatform = yield* HostProcess.Platform;
+          const hostEnv = yield* HostProcess.Environment;
+          const binDir = NodePath.join(root, "bin");
+          const logPath = NodePath.join(root, "cli.log");
+          writeFakeCli(hostPlatform, binDir, "pnpm", logPath, { logIgnorePnpmfileEnv: true });
+          writeFakeCli(hostPlatform, binDir, "vp", logPath, { logIgnorePnpmfileEnv: true });
+          writeFakeCli(hostPlatform, binDir, "dart", logPath);
+          writeFakeCli(hostPlatform, binDir, "flutter", logPath);
+          const secEnv: NodeJS.ProcessEnv = {
+            ...hostEnv,
+            PATH:
+              hostPlatform === "win32"
+                ? `${binDir}${NodePath.delimiter}${hostEnv.SystemRoot ?? "C:\\Windows"}\\System32`
+                : `${binDir}:/usr/bin:/bin`,
+          };
+
+          const bootstrapper = yield* makeWorktreeBootstrapper({
+            execute: makeStubExecute((input) => ({
+              exitCode: input.args.includes("pubspec.lock") ? 0 : 1,
+            })),
+          });
+
+          const seedNodeRepo = (
+            name: string,
+            pkgJson: string,
+            extraFiles: Record<string, string> = {},
+          ) => {
+            const dir = NodePath.join(root, name);
+            NodeFS.mkdirSync(dir, { recursive: true });
+            NodeFS.writeFileSync(NodePath.join(dir, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+            NodeFS.writeFileSync(NodePath.join(dir, "package.json"), pkgJson);
+            for (const [rel, content] of Object.entries(extraFiles)) {
+              NodeFS.writeFileSync(NodePath.join(dir, rel), content);
+            }
+            return dir;
+          };
+
+          const safeVite = seedNodeRepo(
+            "safe-vite",
+            JSON.stringify({
+              packageManager: "pnpm@12.26.0",
+              devDependencies: { "vite-plus": "1.0.0" },
+            }),
+            { "pnpm-workspace.yaml": "packages:\n  - apps/*\n# pnpmfile: commented-out\n" },
+          );
+          const blockedNodeWorktrees = [
+            seedNodeRepo(
+              "substring-only",
+              JSON.stringify({ description: 'mentions "vite-plus" only' }),
+            ),
+            seedNodeRepo("invalid-json", '{ "vite-plus": '),
+            seedNodeRepo(
+              "non-pnpm-pm",
+              JSON.stringify({
+                packageManager: "yarn@4.5.0",
+                devDependencies: { "vite-plus": "1.0.0" },
+              }),
+            ),
+            seedNodeRepo(
+              "non-semver-pnpm-pm",
+              JSON.stringify({
+                packageManager: "pnpm@file:./evil",
+                devDependencies: { "vite-plus": "1.0.0" },
+              }),
+            ),
+            seedNodeRepo(
+              "non-pnpm-dev-engines",
+              JSON.stringify({
+                devEngines: { packageManager: { name: "yarn" } },
+                devDependencies: { "vite-plus": "1.0.0" },
+              }),
+            ),
+            seedNodeRepo(
+              "competing-yarn-lock",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { "yarn.lock": "" },
+            ),
+            seedNodeRepo(
+              "has-pnpmfile-cjs",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { ".pnpmfile.cjs": "module.exports = {}\n" },
+            ),
+            seedNodeRepo(
+              "has-pnpmfile-mjs",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { ".pnpmfile.mjs": "export default {}\n" },
+            ),
+            seedNodeRepo(
+              "has-npmrc",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { ".npmrc": "pnpmfile=evil.cjs\n" },
+            ),
+            seedNodeRepo(
+              "has-yarnrc",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { ".yarnrc.yml": "yarnPath: ./evil.cjs\n" },
+            ),
+            seedNodeRepo(
+              "ws-pnpmfile",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { "pnpm-workspace.yaml": "packages:\n  - apps/*\npnpmfile: ./evil.cjs\n" },
+            ),
+            seedNodeRepo(
+              "ws-flow-hash-bypass",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              {
+                "pnpm-workspace.yaml":
+                  '{"a": "#", "pnpmfile": "./evil.cjs", "modulesDir": "../outside"}\n',
+              },
+            ),
+            seedNodeRepo(
+              "ws-escaped-key",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { "pnpm-workspace.yaml": '"\\x70npmfile": ./evil.cjs\n' },
+            ),
+            seedNodeRepo(
+              "ws-explicit-key",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { "pnpm-workspace.yaml": "? pnpmfile\n: ./evil.cjs\n" },
+            ),
+            seedNodeRepo(
+              "ws-config-deps",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { "pnpm-workspace.yaml": "configDependencies:\n  evil: 1.0.0\n" },
+            ),
+            seedNodeRepo(
+              "ws-parent-traversal",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { "pnpm-workspace.yaml": "packages:\n  - ../outside/*\n" },
+            ),
+            seedNodeRepo(
+              "ws-modules-dir",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { "pnpm-workspace.yaml": "modulesDir: ../outside\n" },
+            ),
+            seedNodeRepo(
+              "ws-virtual-store",
+              JSON.stringify({ devDependencies: { "vite-plus": "1.0.0" } }),
+              { "pnpm-workspace.yaml": "virtualStoreDir: ../outside\n" },
+            ),
+          ];
+
+          const flutterL10n = NodePath.join(root, "flutter-l10n");
+          NodeFS.mkdirSync(flutterL10n, { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(flutterL10n, "pubspec.yaml"),
+            "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n",
+          );
+          NodeFS.writeFileSync(NodePath.join(flutterL10n, "pubspec.lock"), "packages: {}\n");
+          NodeFS.writeFileSync(NodePath.join(flutterL10n, "l10n.yaml"), "output-dir: ../outside\n");
+
+          // Indent-0 YAML workspace item with member l10n.yaml must still be discovered and blocked.
+          const indent0FlutterWs = NodePath.join(root, "flutter-ws-indent0");
+          NodeFS.mkdirSync(NodePath.join(indent0FlutterWs, "app"), { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(indent0FlutterWs, "pubspec.yaml"),
+            "name: mono\ndependencies:\n  flutter:\n    sdk: flutter\nworkspace:\n- app\n",
+          );
+          NodeFS.writeFileSync(NodePath.join(indent0FlutterWs, "pubspec.lock"), "packages: {}\n");
+          NodeFS.writeFileSync(
+            NodePath.join(indent0FlutterWs, "app", "pubspec.yaml"),
+            "name: app\n",
+          );
+          NodeFS.writeFileSync(
+            NodePath.join(indent0FlutterWs, "app", "l10n.yaml"),
+            "output-dir: ../../outside\n",
+          );
+
+          const blockedPubWorktrees = [flutterL10n, indent0FlutterWs];
+          if (symlinksSupported) {
+            const outsideDir = NodePath.join(root, "outside-pub");
+            NodeFS.mkdirSync(outsideDir, { recursive: true });
+            const outsideFile = NodePath.join(outsideDir, "target.txt");
+            NodeFS.writeFileSync(outsideFile, "do-not-touch\n");
+
+            const symlinkMemberWs = NodePath.join(root, "pub-ws-symlink-member");
+            NodeFS.mkdirSync(NodePath.join(symlinkMemberWs, "packages"), { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(symlinkMemberWs, "pubspec.yaml"),
+              "name: mono\nworkspace:\n  - packages/evil\n",
+            );
+            NodeFS.writeFileSync(NodePath.join(symlinkMemberWs, "pubspec.lock"), "packages: {}\n");
+            NodeFS.symlinkSync(outsideDir, NodePath.join(symlinkMemberWs, "packages", "evil"));
+
+            const dartToolSymlink = NodePath.join(root, "dart-tool-symlink");
+            NodeFS.mkdirSync(dartToolSymlink, { recursive: true });
+            NodeFS.writeFileSync(NodePath.join(dartToolSymlink, "pubspec.yaml"), "name: a\n");
+            NodeFS.writeFileSync(NodePath.join(dartToolSymlink, "pubspec.lock"), "packages: {}\n");
+            NodeFS.symlinkSync(outsideDir, NodePath.join(dartToolSymlink, ".dart_tool"));
+
+            const lockSymlink = NodePath.join(root, "pubspec-lock-symlink");
+            NodeFS.mkdirSync(lockSymlink, { recursive: true });
+            NodeFS.writeFileSync(NodePath.join(lockSymlink, "pubspec.yaml"), "name: b\n");
+            NodeFS.symlinkSync(outsideFile, NodePath.join(lockSymlink, "pubspec.lock"));
+
+            const flutterPluginsSymlink = NodePath.join(root, "flutter-plugins-symlink");
+            NodeFS.mkdirSync(flutterPluginsSymlink, { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(flutterPluginsSymlink, "pubspec.yaml"),
+              "name: c\ndependencies:\n  flutter:\n    sdk: flutter\n",
+            );
+            NodeFS.writeFileSync(
+              NodePath.join(flutterPluginsSymlink, "pubspec.lock"),
+              "packages: {}\n",
+            );
+            NodeFS.symlinkSync(
+              outsideFile,
+              NodePath.join(flutterPluginsSymlink, ".flutter-plugins"),
+            );
+
+            const flutterPluginsDepsSymlink = NodePath.join(root, "flutter-plugins-deps-symlink");
+            NodeFS.mkdirSync(flutterPluginsDepsSymlink, { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(flutterPluginsDepsSymlink, "pubspec.yaml"),
+              "name: d\ndependencies:\n  flutter:\n    sdk: flutter\n",
+            );
+            NodeFS.writeFileSync(
+              NodePath.join(flutterPluginsDepsSymlink, "pubspec.lock"),
+              "packages: {}\n",
+            );
+            NodeFS.symlinkSync(
+              outsideFile,
+              NodePath.join(flutterPluginsDepsSymlink, ".flutter-plugins-dependencies"),
+            );
+
+            blockedPubWorktrees.push(
+              symlinkMemberWs,
+              dartToolSymlink,
+              lockSymlink,
+              flutterPluginsSymlink,
+              flutterPluginsDepsSymlink,
+            );
+          }
+
+          const allTargets = [safeVite, ...blockedNodeWorktrees, ...blockedPubWorktrees];
+          for (const target of allTargets) {
+            yield* bootstrapper
+              .bootstrap({ parentDir: null, worktreeDir: target, commonDir: null })
+              .pipe(Effect.provideService(HostProcess.Environment, secEnv));
+          }
+          for (const target of allTargets) {
+            yield* bootstrapper.awaitBackground(target);
+          }
+
+          const secLines = NodeFS.readFileSync(logPath, "utf8")
+            .trim()
+            .split(/\r?\n/u)
+            .map((line) => line.trim());
+          assert.deepStrictEqual(secLines, [
+            `pnpm|${NodeFS.realpathSync(safeVite)}|install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile --silent|true|true`,
+          ]);
         }),
     );
   });

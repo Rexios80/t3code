@@ -1,6 +1,7 @@
 import * as NodeZlib from "node:zlib";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import {
   EnvironmentId,
   GitRefName,
@@ -3006,33 +3007,45 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
     };
 
     it.effect("uploads plain paths directly without preprocessing", () =>
-      Effect.gen(function* () {
-        const receivedPaths: Array<ReadonlyArray<string>> = [];
-        const harness = yield* makeHarness({
-          pullRequests: {
-            uploadAssets: (input) => {
-              receivedPaths.push(input.paths);
-              return Effect.succeed(
-                input.paths.map((p) => ({
-                  path: p,
-                  name: p.split("/").at(-1)!,
-                  mimeType: "image/png",
-                  url: `https://github.com/user-attachments/assets/${p.split("/").at(-1)!}`,
-                  markdown: `![${p.split("/").at(-1)!}](https://github.com/user-attachments/assets/${p.split("/").at(-1)!})`,
-                })),
-              );
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-plain-upload-" });
+          const onePath = path.join(dir, "one.png");
+          const twoPath = path.join(dir, "two.png");
+          yield* fs.writeFile(onePath, makeSolidPng(8, 8, 10, 20, 30));
+          yield* fs.writeFile(twoPath, makeSolidPng(8, 8, 40, 50, 60));
+          const realOne = yield* fs.realPath(onePath);
+          const realTwo = yield* fs.realPath(twoPath);
+
+          const receivedPaths: Array<ReadonlyArray<string>> = [];
+          const harness = yield* makeHarness({
+            pullRequests: {
+              uploadAssets: (input) => {
+                receivedPaths.push(input.paths);
+                return Effect.succeed(
+                  input.paths.map((p) => ({
+                    path: p,
+                    name: p.split("/").at(-1)!,
+                    mimeType: "image/png",
+                    url: `https://github.com/user-attachments/assets/${p.split("/").at(-1)!}`,
+                    markdown: `![${p.split("/").at(-1)!}](https://github.com/user-attachments/assets/${p.split("/").at(-1)!})`,
+                  })),
+                );
+              },
             },
-          },
-        });
+          });
 
-        const result = yield* harness.call("pull_request_upload_asset", {
-          paths: ["/tmp/one.png", "/tmp/two.png"],
-        });
+          const result = yield* harness.call("pull_request_upload_asset", {
+            paths: [onePath, twoPath],
+          });
 
-        expect(receivedPaths).toEqual([["/tmp/one.png", "/tmp/two.png"]]);
-        expect(result.note).toBeUndefined();
-        expect(result.assets.map((asset) => asset.path)).toEqual(["/tmp/one.png", "/tmp/two.png"]);
-      }),
+          expect(receivedPaths).toEqual([[realOne, realTwo]]);
+          expect(result.note).toBeUndefined();
+          expect(result.assets.map((asset) => asset.path)).toEqual([onePath, twoPath]);
+        }),
+      ),
     );
 
     it.effect(
@@ -3341,14 +3354,19 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             fps: 24,
           });
 
+          const realImagePath = yield* fs.realPath(imagePath);
+          const realVideoPath = yield* fs.realPath(videoPath);
+
           expect(spawnedArgs).toHaveLength(1);
           expect(spawnedArgs[0]![0]).toBe("ffmpeg");
           expect(spawnedArgs[0]).toEqual(
             expect.arrayContaining([
               "-protocol_whitelist",
               "file",
+              "-format_whitelist",
+              "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm",
               "-i",
-              videoPath,
+              realVideoPath,
               "-ss",
               "1.5",
               "-t",
@@ -3365,7 +3383,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
               "pipe:1",
             ]),
           );
-          expect(receivedPaths[0]).toBe(imagePath);
+          expect(receivedPaths[0]).toBe(realImagePath);
           expect(path.basename(receivedPaths[1]!)).toBe("demo.mp4");
           expect(yield* fs.exists(receivedPaths[1]!)).toBe(false);
           expect(result.note).toBeUndefined();
@@ -3433,11 +3451,12 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
               },
             });
 
+            const realVideoPath = yield* fs.realPath(videoPath);
             const normalized = yield* harness.call("pull_request_upload_asset", {
               paths: [videoPath],
               normalizeVideo: true,
             });
-            expect(uploadedPaths).toEqual([videoPath]);
+            expect(uploadedPaths).toEqual([realVideoPath]);
             expect(normalized.note).toContain("ffmpeg was not found");
 
             const trimError = yield* harness
@@ -3450,5 +3469,245 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           }),
         ),
     );
+
+    it.effect(
+      "enforces canonical root allowlist, blocks non-raster stitch inputs, passes image format_whitelist, and bounds transcoded PNG reads",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-asset-sec-" });
+            const validPng = path.join(dir, "ok.png");
+            const validJpg = path.join(dir, "photo.jpg");
+            const pdfPath = path.join(dir, "secret.pdf");
+            const disguisedPdfPath = path.join(dir, "disguised.jpg");
+            yield* fs.writeFile(validPng, makeSolidPng(16, 16, 10, 20, 30));
+            yield* fs.writeFile(validJpg, new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+            yield* fs.writeFile(pdfPath, new TextEncoder().encode("%PDF-1.7\n"));
+            yield* fs.writeFile(disguisedPdfPath, new TextEncoder().encode("%PDF-1.7\n"));
+
+            // Existing host file outside project cwd (/workspace/project), attachmentsDir, and os.tmpdir().
+            const outsideHostFile = path.resolve(import.meta.filename);
+            const spawnedCommands: Array<ReadonlyArray<string>> = [];
+            let transcodeOutputMode: "valid" | "oversized" = "valid";
+            const mockSpawner = ChildProcessSpawner.make((command) => {
+              const std = command as {
+                readonly command: string;
+                readonly args: ReadonlyArray<string>;
+              };
+              spawnedCommands.push([std.command, ...std.args]);
+              const outPath = std.args.at(-1)!;
+              const writeOut =
+                transcodeOutputMode === "oversized"
+                  ? fs
+                      .writeFile(outPath, new Uint8Array(0))
+                      .pipe(Effect.andThen(fs.truncate(outPath, 50 * 1024 * 1024 + 1)))
+                  : fs.writeFile(outPath, makeSolidPng(16, 16, 40, 80, 120));
+              return writeOut.pipe(
+                Effect.as(
+                  ChildProcessSpawner.makeHandle({
+                    pid: ChildProcessSpawner.ProcessId(1),
+                    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                    exitStatus: Effect.succeed({
+                      _tag: "Exited",
+                      code: ChildProcessSpawner.ExitCode(0),
+                    }),
+                    isRunning: Effect.succeed(false),
+                    kill: () => Effect.void,
+                    unref: Effect.succeed(Effect.void),
+                    stdin: Sink.drain,
+                    stdout: Stream.empty,
+                    stderr: Stream.empty,
+                    all: Stream.empty,
+                    getInputFd: () => Sink.drain,
+                    getOutputFd: () => Stream.empty,
+                  }),
+                ),
+              );
+            });
+
+            let uploadCalls = 0;
+            const harness = yield* makeHarness({
+              spawner: mockSpawner,
+              pullRequests: {
+                uploadAssets: (input) => {
+                  uploadCalls += 1;
+                  return Effect.succeed(
+                    input.paths.map((p) => ({
+                      path: p,
+                      name: path.basename(p),
+                      mimeType: "image/png",
+                      url: "https://github.com/user-attachments/assets/ok",
+                      markdown: "![ok](https://github.com/user-attachments/assets/ok)",
+                    })),
+                  );
+                },
+              },
+            });
+
+            // 1. Out-of-root host file is rejected in passthrough, stitch, and video modes.
+            const outsidePassthrough = yield* harness
+              .call("pull_request_upload_asset", { paths: [outsideHostFile] })
+              .pipe(Effect.flip);
+            expect(outsidePassthrough.message).toContain("outside allowed");
+
+            const outsideStitch = yield* harness
+              .call("pull_request_upload_asset", {
+                paths: [outsideHostFile, validPng],
+                stitch: {},
+              })
+              .pipe(Effect.flip);
+            expect(outsideStitch.message).toContain("outside allowed");
+
+            if (symlinksSupported) {
+              const symlinkPng = path.join(dir, "escape.png");
+              const symlinkMov = path.join(dir, "escape.mov");
+              const symlinkPdf = path.join(dir, "masked.png");
+              yield* fs.symlink(outsideHostFile, symlinkPng);
+              yield* fs.symlink(outsideHostFile, symlinkMov);
+              yield* fs.symlink(pdfPath, symlinkPdf);
+
+              const symPassthrough = yield* harness
+                .call("pull_request_upload_asset", { paths: [symlinkPng] })
+                .pipe(Effect.flip);
+              expect(symPassthrough.message).toContain("outside allowed");
+
+              const symStitch = yield* harness
+                .call("pull_request_upload_asset", { paths: [symlinkPng, validPng], stitch: {} })
+                .pipe(Effect.flip);
+              expect(symStitch.message).toContain("outside allowed");
+
+              const symVideo = yield* harness
+                .call("pull_request_upload_asset", { paths: [symlinkMov], normalizeVideo: true })
+                .pipe(Effect.flip);
+              expect(symVideo.message).toContain("outside allowed");
+
+              // Symlink inside tmpdir with .png name pointing to .pdf is rejected via canonical extension.
+              const symPdfStitch = yield* harness
+                .call("pull_request_upload_asset", { paths: [symlinkPdf, validPng], stitch: {} })
+                .pipe(Effect.flip);
+              expect(symPdfStitch.message).toContain("Unsupported image format for stitching");
+            }
+
+            // 2. Non-raster extension (.pdf), disguised PDF (.jpg with %PDF header), and UNC path are rejected before spawning tools.
+            const pdfStitch = yield* harness
+              .call("pull_request_upload_asset", { paths: [pdfPath, validPng], stitch: {} })
+              .pipe(Effect.flip);
+            expect(pdfStitch.message).toContain("Unsupported image format for stitching");
+
+            const disguisedPdfStitch = yield* harness
+              .call("pull_request_upload_asset", {
+                paths: [disguisedPdfPath, validPng],
+                stitch: {},
+              })
+              .pipe(Effect.flip);
+            expect(disguisedPdfStitch.message).toContain("supported raster image header");
+
+            const uncPath = yield* harness
+              .call("pull_request_upload_asset", { paths: ["//attacker/share/shot.png"] })
+              .pipe(Effect.flip);
+            expect(uncPath.message).toContain("outside allowed");
+
+            expect(spawnedCommands).toHaveLength(0);
+            expect(uploadCalls).toBe(0);
+
+            // 3. > 16 paths rejected by tool schema.
+            const tooMany = yield* harness
+              .call("pull_request_upload_asset", {
+                paths: Array.from({ length: 17 }, () => validPng),
+              })
+              .pipe(Effect.flip);
+            expect(tooMany.message).toContain("at most 16");
+
+            // 4. Image transcode passes -protocol_whitelist file and -format_whitelist without image2.
+            const realValidJpg = yield* fs.realPath(validJpg);
+            yield* harness.call("pull_request_upload_asset", {
+              paths: [validPng, validJpg],
+              stitch: {},
+            });
+            expect(spawnedCommands).toHaveLength(1);
+            expect(spawnedCommands[0]![0]).toBe("ffmpeg");
+            expect(spawnedCommands[0]).toEqual(
+              expect.arrayContaining([
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                "png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,tiff_pipe,gif",
+                "-i",
+                realValidJpg,
+              ]),
+            );
+            expect(spawnedCommands[0]).not.toContain("-pattern_type");
+
+            // 5. Oversized transcoded PNG (> 50 MiB) is rejected via stat before readFile.
+            transcodeOutputMode = "oversized";
+            const oversizedErr = yield* harness
+              .call("pull_request_upload_asset", { paths: [validPng, validJpg], stitch: {} })
+              .pipe(Effect.flip);
+            expect(oversizedErr.message).toContain("is too large");
+
+            // 6. Cumulative pixel budget across multiple stitched panels prevents memory amplification.
+            const largePng = path.join(dir, "large.png");
+            yield* fs.writeFile(largePng, makeSolidPng(4_500, 4_500, 10, 20, 30));
+            const cumulativeErr = yield* harness
+              .call("pull_request_upload_asset", {
+                paths: [largePng, largePng, largePng],
+                stitch: {},
+              })
+              .pipe(Effect.flip);
+            expect(cumulativeErr.message).toContain("pixel budget");
+          }),
+        ),
+    );
+
+    it("rejects PNG dimension, pixel-count, and decompressed-byte DoS payloads before inflateSync", () => {
+      const makeFakeIhdrPng = (
+        width: number,
+        height: number,
+        bitDepth: number,
+        colorType: number,
+      ) => {
+        const ihdr = new Uint8Array(13);
+        const view = new DataView(ihdr.buffer);
+        view.setUint32(0, width, false);
+        view.setUint32(4, height, false);
+        ihdr[8] = bitDepth;
+        ihdr[9] = colorType;
+        const chunk = (type: string, payload: Uint8Array) => {
+          const buf = new Uint8Array(12 + payload.length);
+          const dv = new DataView(buf.buffer);
+          dv.setUint32(0, payload.length, false);
+          buf.set(new TextEncoder().encode(type), 4);
+          buf.set(payload, 8);
+          dv.setUint32(8 + payload.length, NodeZlib.crc32(buf.subarray(4, 8 + payload.length)));
+          return buf;
+        };
+        // Empty/invalid IDAT proves rejection happens before inflateSync.
+        return Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          chunk("IHDR", ihdr),
+          chunk("IDAT", new Uint8Array([0x00])),
+          chunk("IEND", new Uint8Array(0)),
+        ]);
+      };
+
+      const wide = decodePngRgb(makeFakeIhdrPng(16_385, 1, 8, 2), "wide.png");
+      expect(wide.ok).toBe(false);
+      if (!wide.ok) expect(wide.detail).toContain("Unsupported PNG dimensions");
+
+      const tall = decodePngRgb(makeFakeIhdrPng(1, 16_385, 8, 2), "tall.png");
+      expect(tall.ok).toBe(false);
+      if (!tall.ok) expect(tall.detail).toContain("Unsupported PNG dimensions");
+
+      const tooManyPixels = decodePngRgb(makeFakeIhdrPng(5_001, 5_001, 8, 2), "pixels.png");
+      expect(tooManyPixels.ok).toBe(false);
+      if (!tooManyPixels.ok) expect(tooManyPixels.detail).toContain("Unsupported PNG dimensions");
+
+      // 16-bit RGBA 5000x4000 = 20M pixels (<= 25M), but 160MB decompressed (> 100MB cap).
+      const tooManyBytes = decodePngRgb(makeFakeIhdrPng(5_000, 4_000, 16, 6), "bomb.png");
+      expect(tooManyBytes.ok).toBe(false);
+      if (!tooManyBytes.ok) expect(tooManyBytes.detail).toContain("Decompressed PNG size");
+    });
   });
 });

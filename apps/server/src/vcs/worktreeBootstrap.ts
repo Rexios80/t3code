@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { isAbsolutePath } from "@t3tools/shared/path";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
@@ -16,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { parse as parseYaml } from "yaml";
 
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
@@ -33,8 +35,41 @@ const MAX_PUB_WORKSPACE_MEMBERS = 32;
 const MAX_CONCURRENT_BACKGROUND_BOOTSTRAPS = 2;
 
 const SKIPPED_SCAN_DIRS = new Set(["node_modules", "build", ".git", ".dart_tool"]);
+const UNTRUSTED_NODE_CONFIG_FILES = [
+  ".pnpmfile.cjs",
+  ".pnpmfile.mjs",
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  "yarn.lock",
+  "package-lock.json",
+  "bun.lock",
+  "bun.lockb",
+  "bunfig.toml",
+] as const;
+const FLUTTER_GENERATED_FILES = [".flutter-plugins", ".flutter-plugins-dependencies"] as const;
 const AGENTS_EXCLUDE_LINE = /^\/?\.agents\/?\r?$/m;
-const FLUTTER_SDK_LINE = /^\s*sdk:\s*flutter\b/m;
+const PNPM_PACKAGE_MANAGER_PATTERN = /^pnpm@\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
+const PARENT_TRAVERSAL_SEGMENT = /(?:^|[/\\])\.\.(?:$|[/\\])/u;
+const DEPENDENCY_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+] as const;
+const PUB_DEPENDENCY_FIELDS = ["dependencies", "dev_dependencies", "dependency_overrides"] as const;
+const UNSAFE_PNPM_SETTING_KEYS = new Set([
+  "pnpmfile",
+  "globalpnpmfile",
+  "modulesdir",
+  "virtualstoredir",
+  "configdependencies",
+  "storedir",
+  "cachedir",
+  "statedir",
+  "globaldir",
+  "globalbindir",
+]);
 
 class WorktreeBootstrapCopyError extends Schema.TaggedError<WorktreeBootstrapCopyError>()(
   "WorktreeBootstrapCopyError",
@@ -62,59 +97,103 @@ const catchNonInterrupt =
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
-const stripYamlComments = (content: string): string =>
-  content
-    .split(/\r?\n/u)
-    .map((line) => line.replace(/#.*$/u, ""))
-    .join("\n");
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
-const unquoteYamlScalar = (rawValue: string): string => {
-  const trimmed = rawValue.trim();
-  return (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-    ? trimmed.slice(1, -1).trim()
-    : trimmed;
+const safeParseYaml = (
+  content: string,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } => {
+  try {
+    return { ok: true, value: parseYaml(content, { maxAliasCount: 16 }) };
+  } catch {
+    return { ok: false };
+  }
 };
+
+const hasUnsafePnpmSettings = (record: Record<string, unknown>): boolean =>
+  Object.keys(record).some((key) =>
+    UNSAFE_PNPM_SETTING_KEYS.has(key.replace(/-/gu, "").toLowerCase()),
+  );
+
+const usesFlutterSdkDoc = (doc: Record<string, unknown>): boolean =>
+  PUB_DEPENDENCY_FIELDS.some((field) => {
+    const deps = doc[field];
+    if (!isPlainObject(deps)) return false;
+    return Object.values(deps).some((spec) => isPlainObject(spec) && spec.sdk === "flutter");
+  });
 
 /** Extracts member paths from a top-level Dart pub `workspace:` block or flow list. */
 export function parsePubWorkspaceMembers(pubspecContent: string): ReadonlyArray<string> {
-  const lines = pubspecContent.split(/\r?\n/u);
-  const members: Array<string> = [];
-  let inWorkspace = false;
-  let itemIndent: number | null = null;
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/#.*$/u, "");
-    if (line.trim() === "") continue;
-    if (!inWorkspace) {
-      const flowMatch = /^workspace\s*:\s*\[([^\]]*)\]\s*$/u.exec(line);
-      if (flowMatch) {
-        return flowMatch[1]!
-          .split(",")
-          .map(unquoteYamlScalar)
-          .filter((entry) => entry !== "");
-      }
-      if (/^workspace\s*:\s*$/u.test(line)) {
-        inWorkspace = true;
-      }
-      continue;
-    }
-    const indent = line.length - line.trimStart().length;
-    if (indent === 0) break;
-    const match = /^(\s*)-\s*(.+?)\s*$/u.exec(line);
-    if (!match) {
-      if (itemIndent !== null && indent <= itemIndent) break;
-      continue;
-    }
-    itemIndent ??= match[1]!.length;
-    if (match[1]!.length !== itemIndent) continue;
-    const unquoted = unquoteYamlScalar(match[2]!);
-    if (unquoted !== "") members.push(unquoted);
+  const parsed = safeParseYaml(pubspecContent);
+  if (!parsed.ok || !isPlainObject(parsed.value) || !Array.isArray(parsed.value.workspace)) {
+    return [];
   }
-  return members;
+  return parsed.value.workspace
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
 }
 
 export function usesFlutterSdk(pubspecContent: string): boolean {
-  return FLUTTER_SDK_LINE.test(stripYamlComments(pubspecContent));
+  const parsed = safeParseYaml(pubspecContent);
+  return parsed.ok && isPlainObject(parsed.value) && usesFlutterSdkDoc(parsed.value);
+}
+
+function isSafeVitePlusPackageJson(content: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return false;
+  }
+  if (!isPlainObject(parsed)) return false;
+
+  const hasVitePlus = DEPENDENCY_FIELDS.some((field) => {
+    const deps = parsed[field];
+    return isPlainObject(deps) && "vite-plus" in deps;
+  });
+  if (!hasVitePlus) return false;
+
+  if (parsed.packageManager !== undefined) {
+    if (
+      typeof parsed.packageManager !== "string" ||
+      !PNPM_PACKAGE_MANAGER_PATTERN.test(parsed.packageManager)
+    ) {
+      return false;
+    }
+  }
+
+  if (isPlainObject(parsed.devEngines) && parsed.devEngines.packageManager !== undefined) {
+    const enginePm = parsed.devEngines.packageManager;
+    if (!isPlainObject(enginePm) || enginePm.name !== "pnpm") {
+      return false;
+    }
+  }
+
+  if (isPlainObject(parsed.pnpm) && hasUnsafePnpmSettings(parsed.pnpm)) {
+    return false;
+  }
+
+  return true;
+}
+
+function hasUnsafePnpmWorkspaceConfig(content: string): boolean {
+  const parsed = safeParseYaml(content);
+  if (!parsed.ok) return true;
+  if (parsed.value === null || parsed.value === undefined) return false;
+  if (!isPlainObject(parsed.value)) return true;
+  if (hasUnsafePnpmSettings(parsed.value)) return true;
+  if (parsed.value.packages !== undefined) {
+    if (!Array.isArray(parsed.value.packages)) return true;
+    for (const entry of parsed.value.packages) {
+      if (typeof entry !== "string") return true;
+      const pattern = entry.trim().replace(/^!/u, "");
+      if (pattern === "" || isAbsolutePath(pattern) || PARENT_TRAVERSAL_SEGMENT.test(pattern)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** Single-pass path-boundary rewrite that avoids prefix collisions, double replacement, and `$` expansion. */
@@ -147,14 +226,8 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
   const backgroundTasks = yield* FiberMap.make<string>();
   const backgroundPermits = Semaphore.makeUnsafe(MAX_CONCURRENT_BACKGROUND_BOOTSTRAPS);
 
-  const statOrNull = (target: string) =>
-    fileSystem.stat(target).pipe(Effect.orElseSucceed(() => null));
-
   const lstatOrNull = (target: string) =>
     fileSystem.lstat(target).pipe(Effect.orElseSucceed(() => null));
-
-  const isFile = (target: string) =>
-    statOrNull(target).pipe(Effect.map((info) => info?.type === "File"));
 
   const isRealFile = (target: string) =>
     lstatOrNull(target).pipe(Effect.map((info) => info?.type === "File"));
@@ -178,9 +251,8 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
   const readBoundedText = Effect.fn("WorktreeBootstrap.readBoundedText")(function* (
     target: string,
     maxBytes: number,
-    options?: { readonly noFollow?: boolean },
   ) {
-    const info = options?.noFollow ? yield* lstatOrNull(target) : yield* statOrNull(target);
+    const info = yield* lstatOrNull(target);
     if (info === null || info.type !== "File" || Number(info.size) > maxBytes) return null;
     return yield* fileSystem.readFileString(target).pipe(Effect.orElseSucceed(() => null));
   });
@@ -336,16 +408,34 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
   ) {
     const parentEnv = path.join(parentDir, ".env");
     const worktreeEnv = path.join(worktreeDir, ".env");
-    if (!(yield* isFile(parentEnv)) || (yield* pathExistsNoFollow(worktreeEnv))) return;
+    if (!(yield* isRealFile(parentEnv)) || (yield* pathExistsNoFollow(worktreeEnv))) return;
 
-    const ignored = yield* input.execute({
-      operation: "WorktreeBootstrap.checkIgnoredEnv",
-      cwd: worktreeDir,
-      args: ["check-ignore", "-q", "--", ".env"],
-      allowNonZeroExit: true,
-      timeoutMs: GIT_PROBE_TIMEOUT_MS,
-    });
-    if (ignored.exitCode !== 0) return;
+    const [ignored, trackedInParent] = yield* Effect.all(
+      [
+        input.execute({
+          operation: "WorktreeBootstrap.checkIgnoredEnv",
+          cwd: worktreeDir,
+          args: ["check-ignore", "-q", "--", ".env"],
+          allowNonZeroExit: true,
+          timeoutMs: GIT_PROBE_TIMEOUT_MS,
+        }),
+        input.execute({
+          operation: "WorktreeBootstrap.checkParentTrackedEnv",
+          cwd: parentDir,
+          args: ["ls-files", "--", ".env"],
+          allowNonZeroExit: true,
+          timeoutMs: GIT_PROBE_TIMEOUT_MS,
+        }),
+      ],
+      { concurrency: "unbounded" },
+    );
+    if (
+      ignored.exitCode !== 0 ||
+      trackedInParent.exitCode !== 0 ||
+      trackedInParent.stdout.trim() !== ""
+    ) {
+      return;
+    }
 
     yield* fileSystem.copyFile(parentEnv, worktreeEnv);
   });
@@ -408,6 +498,9 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
 
   const rewriteSourcePackagesPaths = Effect.fn("WorktreeBootstrap.rewriteSourcePackagesPaths")(
     function* (spmDir: string, sources: ReadonlyArray<string>, destination: string) {
+      const realSpmDir = yield* fileSystem.realPath(spmDir).pipe(Effect.orElseSucceed(() => null));
+      if (realSpmDir === null) return;
+
       const candidateFiles: Array<string> = [path.join(spmDir, "workspace-state.json")];
       const checkoutsDir = path.join(spmDir, "checkouts");
       if (yield* isRealDirectory(checkoutsDir)) {
@@ -419,7 +512,9 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
           const checkoutGitDir = path.join(checkoutsDir, entry.name, ".git");
           if (!(yield* isRealDirectory(checkoutGitDir))) continue;
           candidateFiles.push(path.join(checkoutGitDir, "config"));
-          const infoDir = path.join(checkoutGitDir, "objects", "info");
+          const objectsDir = path.join(checkoutGitDir, "objects");
+          if (!(yield* isRealDirectory(objectsDir))) continue;
+          const infoDir = path.join(objectsDir, "info");
           if (yield* isRealDirectory(infoDir)) {
             candidateFiles.push(path.join(infoDir, "alternates"));
           }
@@ -427,10 +522,15 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
       }
 
       for (const file of candidateFiles) {
-        const original = yield* readBoundedText(file, MAX_SPM_REWRITE_BYTES, { noFollow: true });
+        const original = yield* readBoundedText(file, MAX_SPM_REWRITE_BYTES);
         if (original === null) continue;
         const updated = rewritePathPrefixes(original, sources, destination);
         if (updated !== original) {
+          const realParent = yield* fileSystem
+            .realPath(path.dirname(file))
+            .pipe(Effect.orElseSucceed(() => null));
+          if (realParent === null || !isWithinRoot(path, realParent, realSpmDir)) continue;
+          if (!(yield* isRealFile(file))) continue;
           yield* fileSystem.writeFileString(file, updated);
         }
       }
@@ -542,45 +642,107 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
       return;
     }
 
+    for (const configFile of UNTRUSTED_NODE_CONFIG_FILES) {
+      if (yield* pathExistsNoFollow(path.join(worktreeDir, configFile))) return;
+    }
+
+    const workspaceYamlPath = path.join(worktreeDir, "pnpm-workspace.yaml");
+    if (yield* pathExistsNoFollow(workspaceYamlPath)) {
+      const workspaceYaml = yield* readBoundedText(workspaceYamlPath, MAX_PACKAGE_JSON_BYTES);
+      if (workspaceYaml === null || hasUnsafePnpmWorkspaceConfig(workspaceYaml)) return;
+    }
+
     const packageJson = yield* readBoundedText(
       path.join(worktreeDir, "package.json"),
       MAX_PACKAGE_JSON_BYTES,
-      { noFollow: true },
     );
-    if (packageJson === null || !packageJson.includes('"vite-plus"')) return;
+    if (packageJson === null || !isSafeVitePlusPackageJson(packageJson)) return;
 
     const env = yield* HostProcess.Environment;
-    const vpBin = yield* resolveVpExecutable(env);
-    if (vpBin === null) return;
+    // Prefer invoking pnpm directly so vp cannot dispatch to another package manager.
+    const installBin =
+      (yield* resolveCommandPath("pnpm", { env })) ?? (yield* resolveVpExecutable(env));
+    if (installBin === null) return;
 
-    // `--ignore-scripts` avoids running untrusted package lifecycle hooks automatically on checkout.
+    // `--ignore-scripts` and `--ignore-pnpmfile` prevent repo-controlled hook execution on checkout.
     yield* runSilentCommand({
-      command: vpBin,
-      args: ["install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--silent"],
+      command: installBin,
+      args: [
+        "install",
+        "--offline",
+        "--frozen-lockfile",
+        "--ignore-scripts",
+        "--ignore-pnpmfile",
+        "--silent",
+      ],
       cwd: worktreeDir,
-      env,
+      env: {
+        ...env,
+        npm_config_ignore_pnpmfile: "true",
+        pnpm_config_ignore_pnpmfile: "true",
+      },
       timeout: OFFLINE_INSTALL_TIMEOUT,
     });
   });
 
   const resolvePubTool = Effect.fn("WorktreeBootstrap.resolvePubTool")(function* (pkgDir: string) {
-    const content = yield* readBoundedText(path.join(pkgDir, "pubspec.yaml"), MAX_PUBSPEC_BYTES, {
-      noFollow: true,
-    });
+    const content = yield* readBoundedText(path.join(pkgDir, "pubspec.yaml"), MAX_PUBSPEC_BYTES);
     if (content === null) return null;
-    if (usesFlutterSdk(content)) return "flutter" as const;
-    const members = parsePubWorkspaceMembers(content).slice(0, MAX_PUB_WORKSPACE_MEMBERS);
-    for (const member of members) {
-      const memberDir = path.resolve(pkgDir, member);
-      if (memberDir === pkgDir || !isWithinRoot(path, memberDir, pkgDir)) continue;
-      const memberPubspec = yield* readBoundedText(
-        path.join(memberDir, "pubspec.yaml"),
-        MAX_PUBSPEC_BYTES,
-        { noFollow: true },
-      );
-      if (memberPubspec !== null && usesFlutterSdk(memberPubspec)) return "flutter" as const;
+    const parsed = safeParseYaml(content);
+    if (!parsed.ok || !isPlainObject(parsed.value)) return null;
+
+    const realPkgDir = yield* fileSystem.realPath(pkgDir).pipe(Effect.orElseSucceed(() => null));
+    if (realPkgDir === null) return null;
+
+    const memberDirs: Array<string> = [];
+    let isFlutter = usesFlutterSdkDoc(parsed.value);
+
+    if (parsed.value.workspace !== undefined) {
+      if (
+        !Array.isArray(parsed.value.workspace) ||
+        parsed.value.workspace.length > MAX_PUB_WORKSPACE_MEMBERS
+      ) {
+        return null;
+      }
+      for (const rawMember of parsed.value.workspace) {
+        if (typeof rawMember !== "string" || rawMember.trim() === "") return null;
+        const memberDir = path.resolve(pkgDir, rawMember.trim());
+        if (memberDir === pkgDir || !isWithinRoot(path, memberDir, pkgDir)) return null;
+        const relSegments = path
+          .relative(pkgDir, memberDir)
+          .split(path.sep)
+          .filter((segment) => segment !== "");
+        if (!(yield* hasNoSymlinkSegments(pkgDir, relSegments))) return null;
+        const realMemberDir = yield* fileSystem
+          .realPath(memberDir)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (realMemberDir !== null && !isWithinRoot(path, realMemberDir, realPkgDir)) return null;
+        memberDirs.push(memberDir);
+        if (!isFlutter) {
+          const memberPubspec = yield* readBoundedText(
+            path.join(memberDir, "pubspec.yaml"),
+            MAX_PUBSPEC_BYTES,
+          );
+          if (memberPubspec !== null) {
+            const memberDoc = safeParseYaml(memberPubspec);
+            if (!memberDoc.ok || !isPlainObject(memberDoc.value)) return null;
+            if (usesFlutterSdkDoc(memberDoc.value)) {
+              isFlutter = true;
+            }
+          }
+        }
+      }
     }
-    return "dart" as const;
+    return { tool: isFlutter ? ("flutter" as const) : ("dart" as const), memberDirs };
+  });
+
+  const hasUnsafeFlutterFiles = Effect.fnUntraced(function* (dir: string) {
+    if (yield* pathExistsNoFollow(path.join(dir, "l10n.yaml"))) return true;
+    for (const generatedFile of FLUTTER_GENERATED_FILES) {
+      const info = yield* lstatOrNull(path.join(dir, generatedFile));
+      if (info !== null && info.type !== "File") return true;
+    }
+    return false;
   });
 
   const discoverPubPackages = Effect.fn("WorktreeBootstrap.discoverPubPackages")(function* (
@@ -613,11 +775,13 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
 
     const env = yield* HostProcess.Environment;
     for (const pkgDir of packages) {
-      if (yield* pathExistsNoFollow(path.join(pkgDir, ".dart_tool", "package_config.json"))) {
+      if (yield* pathExistsNoFollow(path.join(pkgDir, ".dart_tool"))) {
         continue;
       }
-      const hasLockfile = yield* isRealFile(path.join(pkgDir, "pubspec.lock"));
+      const lockfilePath = path.join(pkgDir, "pubspec.lock");
+      const hasLockfile = yield* isRealFile(lockfilePath);
       if (!hasLockfile) {
+        if (yield* pathExistsNoFollow(lockfilePath)) continue;
         // Avoid creating an untracked pubspec.lock in repositories that don't ignore it.
         const lockIgnored = yield* input.execute({
           operation: "WorktreeBootstrap.checkIgnoredPubspecLock",
@@ -628,9 +792,27 @@ export const makeWorktreeBootstrapper = Effect.fn("makeWorktreeBootstrapper")(fu
         });
         if (lockIgnored.exitCode !== 0) continue;
       }
-      const tool = yield* resolvePubTool(pkgDir);
-      if (tool === null) continue;
-      const toolBin = yield* resolveCommandPath(tool, { env });
+      const resolvedPub = yield* resolvePubTool(pkgDir);
+      if (resolvedPub === null) continue;
+      let unsafeMember = false;
+      for (const memberDir of resolvedPub.memberDirs) {
+        if (yield* pathExistsNoFollow(path.join(memberDir, ".dart_tool"))) {
+          unsafeMember = true;
+          break;
+        }
+      }
+      if (unsafeMember) continue;
+      if (resolvedPub.tool === "flutter") {
+        let unsafeFlutter = false;
+        for (const dir of [pkgDir, ...resolvedPub.memberDirs]) {
+          if (yield* hasUnsafeFlutterFiles(dir)) {
+            unsafeFlutter = true;
+            break;
+          }
+        }
+        if (unsafeFlutter) continue;
+      }
+      const toolBin = yield* resolveCommandPath(resolvedPub.tool, { env });
       if (toolBin === null) continue;
       yield* runSilentCommand({
         command: toolBin,

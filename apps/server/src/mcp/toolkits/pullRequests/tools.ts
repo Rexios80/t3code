@@ -52,6 +52,7 @@ import {
 } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import { MAX_ASSET_PATHS } from "./assetMedia.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -1069,7 +1070,10 @@ const UploadPullRequestAssetTool = Tool.make("pull_request_upload_asset", {
     "Upload local images/videos to GitHub user-attachments (github.com only). Optional `stitch` combines 2+ images side by side; optional video params trim/normalize to CFR MP4 via ffmpeg.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    paths: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1)),
+    paths: Schema.Array(TrimmedNonEmptyString).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_ASSET_PATHS),
+    ),
     repository: Schema.optional(TrimmedNonEmptyString),
     host: Schema.optional(
       TrimmedNonEmptyString.annotate({

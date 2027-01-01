@@ -11,8 +11,24 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const MAX_PNG_PIXELS = 50_000_000;
+export const MAX_ASSET_PATHS = 16;
+const MAX_PNG_DIMENSION = 16_384;
+const MAX_PNG_PIXELS = 25_000_000;
+const MAX_STITCH_TOTAL_PIXELS = 50_000_000;
+const MAX_PNG_DECOMPRESSED_BYTES = 100 * 1024 * 1024;
 const MAX_STITCH_INPUT_BYTES = 50 * 1024 * 1024;
+const HEIF_BRANDS = new Set([
+  "heic",
+  "heix",
+  "hevc",
+  "hevx",
+  "mif1",
+  "msf1",
+  "heim",
+  "heis",
+  "hevm",
+  "hevs",
+]);
 const MAX_TOOL_OUTPUT_BYTES = 16 * 1024;
 const BG_R = 24;
 const BG_G = 24;
@@ -26,7 +42,21 @@ const DEFAULT_STITCH_GAP = 16;
 const DEFAULT_VIDEO_FPS = 30;
 const FFMPEG_TIMEOUT = Duration.seconds(120);
 const IMAGE_CONVERT_TIMEOUT = Duration.seconds(30);
+const STITCH_IMAGE_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".tif",
+  ".tiff",
+  ".heic",
+]);
 const VIDEO_EXTENSIONS = new Set([".mov", ".mp4", ".webm"]);
+// Omit `image2` so ffmpeg cannot expand `%` sequence patterns; real raster inputs probe via pipe/gif demuxers.
+const FFMPEG_IMAGE_FORMAT_WHITELIST = "png_pipe,jpeg_pipe,webp_pipe,bmp_pipe,tiff_pipe,gif";
+const FFMPEG_VIDEO_FORMAT_WHITELIST = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm";
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 
 interface RgbImage {
@@ -45,6 +75,7 @@ interface StitchAssetOptions {
 interface PrepareAssetsInput {
   readonly cwd: string;
   readonly paths: ReadonlyArray<string>;
+  readonly displayPaths?: ReadonlyArray<string> | undefined;
   readonly stitch?: StitchAssetOptions | undefined;
   readonly trimStartSec?: number | undefined;
   readonly trimEndSec?: number | undefined;
@@ -268,7 +299,14 @@ export function decodePngRgb(bytes: Uint8Array, label = "image"): PngDecodeOutco
     }
   }
 
-  if (!sawIhdr || width <= 0 || height <= 0 || width * height > MAX_PNG_PIXELS) {
+  if (
+    !sawIhdr ||
+    width <= 0 ||
+    height <= 0 ||
+    width > MAX_PNG_DIMENSION ||
+    height > MAX_PNG_DIMENSION ||
+    width * height > MAX_PNG_PIXELS
+  ) {
     return {
       ok: false,
       transcodeRecommended: false,
@@ -325,6 +363,13 @@ export function decodePngRgb(bytes: Uint8Array, label = "image"): PngDecodeOutco
   const bpp = Math.max(1, Math.ceil((samplesPerPixel * bitDepth) / 8));
   const stride = Math.ceil((width * samplesPerPixel * bitDepth) / 8);
   const expectedBytes = height * (stride + 1);
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes > MAX_PNG_DECOMPRESSED_BYTES) {
+    return {
+      ok: false,
+      transcodeRecommended: false,
+      detail: `Decompressed PNG size (${expectedBytes} bytes) exceeds the maximum supported size in ${label}`,
+    };
+  }
 
   let raw: Buffer;
   try {
@@ -700,7 +745,11 @@ function stitchImagesToPng(
   const headerH = 7 * textScale + 24;
   const canvasW = finalWidths.reduce((acc, w) => acc + w, 0) + totalGaps;
   const canvasH = headerH + targetH + gap * 2;
-  if (canvasW * canvasH > MAX_PNG_PIXELS) {
+  if (
+    canvasW > MAX_PNG_DIMENSION ||
+    canvasH > MAX_PNG_DIMENSION ||
+    canvasW * canvasH > MAX_PNG_PIXELS
+  ) {
     return Effect.fail(
       new AssetMediaError({
         detail: `Stitched image dimensions (${canvasW}x${canvasH}) exceed the maximum supported size. Set a lower stitch.maxWidth.`,
@@ -826,12 +875,115 @@ const resolveRegularFile = Effect.fn("PullRequestsToolkit.resolveRegularFile")(f
   return resolved;
 });
 
+function assertStitchImageExtension(
+  filePath: string,
+  path: Path.Path,
+): Effect.Effect<void, AssetMediaError> {
+  const ext = path.extname(filePath).toLowerCase();
+  if (!STITCH_IMAGE_EXTENSIONS.has(ext)) {
+    return Effect.fail(
+      new AssetMediaError({
+        detail: `Unsupported image format for stitching "${path.basename(filePath)}". Allowed extensions: .png, .jpg, .jpeg, .webp, .gif, .bmp, .tif, .tiff, .heic.`,
+      }),
+    );
+  }
+  return Effect.void;
+}
+
+const readBoundedTranscodedPng = Effect.fn("PullRequestsToolkit.readBoundedTranscodedPng")(
+  function* (outPath: string, sourcePath: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const info = yield* fs.stat(outPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AssetMediaError({
+            detail: `Could not read converted PNG for "${path.basename(sourcePath)}".`,
+            cause,
+          }),
+      ),
+    );
+    if (info.type !== "File") {
+      return yield* new AssetMediaError({
+        detail: `Converted PNG for "${path.basename(sourcePath)}" is not a regular file.`,
+      });
+    }
+    if (info.size > BigInt(MAX_STITCH_INPUT_BYTES)) {
+      return yield* new AssetMediaError({
+        detail: `Converted PNG for "${path.basename(sourcePath)}" is too large (${info.size.toString()} bytes; max ${MAX_STITCH_INPUT_BYTES} bytes).`,
+      });
+    }
+    return yield* fs.readFile(outPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AssetMediaError({
+            detail: `Could not read converted PNG for "${path.basename(sourcePath)}".`,
+            cause,
+          }),
+      ),
+    );
+  },
+);
+
+function hasAllowedRasterMagic(bytes: Uint8Array): boolean {
+  if (hasPngSignature(bytes)) return true;
+  // JPEG
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+  // GIF87a / GIF89a
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return true;
+  }
+  // BMP
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return true;
+  // TIFF (little-endian or big-endian)
+  if (
+    bytes.length >= 4 &&
+    ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+      (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
+  ) {
+    return true;
+  }
+  // WebP (RIFF....WEBP)
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return true;
+  }
+  // HEIF/HEIC (ISO BMFF ftyp box)
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8]!, bytes[9]!, bytes[10]!, bytes[11]!);
+    return HEIF_BRANDS.has(brand);
+  }
+  return false;
+}
+
 const transcodeImageToPng = Effect.fn("PullRequestsToolkit.transcodeImageToPng")(function* (
   sourcePath: string,
   tempDir: string,
   index: number,
 ) {
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const outPath = path.join(tempDir, `panel-${index}.png`);
 
@@ -845,6 +997,8 @@ const transcodeImageToPng = Effect.fn("PullRequestsToolkit.transcodeImageToPng")
       "error",
       "-protocol_whitelist",
       "file",
+      "-format_whitelist",
+      FFMPEG_IMAGE_FORMAT_WHITELIST,
       "-i",
       sourcePath,
       "-frames:v",
@@ -873,20 +1027,14 @@ const transcodeImageToPng = Effect.fn("PullRequestsToolkit.transcodeImageToPng")
   );
 
   if (ffmpegResult.kind === "ran" && ffmpegResult.exitCode === 0) {
-    return yield* fs.readFile(outPath).pipe(
-      Effect.mapError(
-        (cause) =>
-          new AssetMediaError({
-            detail: `Could not read converted PNG for "${path.basename(sourcePath)}".`,
-            cause,
-          }),
-      ),
-    );
+    return yield* readBoundedTranscodedPng(outPath, sourcePath);
   }
 
   let sipsErrorDetail: string | undefined;
   const platform = yield* HostProcess.Platform;
-  if (platform === "darwin") {
+  const allowSipsFallback =
+    ffmpegResult.kind === "not-found" || path.extname(sourcePath).toLowerCase() === ".heic";
+  if (platform === "darwin" && allowSipsFallback) {
     const sipsResult = yield* runExternalTool(
       "/usr/bin/sips",
       ["-s", "format", "png", sourcePath, "--out", outPath],
@@ -896,15 +1044,7 @@ const transcodeImageToPng = Effect.fn("PullRequestsToolkit.transcodeImageToPng")
       Effect.catch((cause) => Effect.succeed({ kind: "failed" as const, cause })),
     );
     if (sipsResult.kind === "ran" && sipsResult.exitCode === 0) {
-      return yield* fs.readFile(outPath).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AssetMediaError({
-              detail: `Could not read converted PNG for "${path.basename(sourcePath)}".`,
-              cause,
-            }),
-        ),
-      );
+      return yield* readBoundedTranscodedPng(outPath, sourcePath);
     }
     if (sipsResult.kind === "ran") {
       sipsErrorDetail = `sips could not convert "${path.basename(sourcePath)}" to PNG${sipsResult.stderr ? `: ${sipsResult.stderr}` : "."}`;
@@ -955,41 +1095,76 @@ function isVideoPath(filePath: string, path: Path.Path): boolean {
   return VIDEO_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
+export const validatePrepareAssetsOptions = Effect.fn(
+  "PullRequestsToolkit.validatePrepareAssetsOptions",
+)(function* (input: Omit<PrepareAssetsInput, "cwd">) {
+  const path = yield* Path.Path;
+  if (input.paths.length > MAX_ASSET_PATHS) {
+    return yield* new AssetMediaError({
+      detail: `Too many asset paths (${input.paths.length}; max ${MAX_ASSET_PATHS}).`,
+    });
+  }
+  const wantsTrim = input.trimStartSec !== undefined || input.trimEndSec !== undefined;
+  const wantsVideoProcessing =
+    wantsTrim || input.normalizeVideo === true || input.fps !== undefined;
+
+  if (input.stitch !== undefined && wantsVideoProcessing) {
+    return yield* new AssetMediaError({
+      detail: "stitch cannot be combined with video trimming or normalization options.",
+    });
+  }
+
+  if (input.stitch !== undefined) {
+    if (input.paths.length < 2) {
+      return yield* new AssetMediaError({
+        detail: "stitch requires at least 2 image paths.",
+      });
+    }
+    if (input.stitch.labels !== undefined && input.stitch.labels.length !== input.paths.length) {
+      return yield* new AssetMediaError({
+        detail: `stitch.labels must have the same number of entries as paths (got ${input.stitch.labels.length} labels for ${input.paths.length} images).`,
+      });
+    }
+    yield* sanitizeOutputPngName(input.stitch.name, input.paths.length, path);
+    return;
+  }
+
+  if (wantsVideoProcessing) {
+    if (input.trimEndSec !== undefined && input.trimEndSec <= (input.trimStartSec ?? 0)) {
+      return yield* new AssetMediaError({
+        detail: "trimEndSec must be greater than trimStartSec.",
+      });
+    }
+    if (!input.paths.some((filePath) => isVideoPath(filePath, path))) {
+      return yield* new AssetMediaError({
+        detail:
+          "Video trimming/normalization requires at least one video file (.mov, .mp4, .webm) in paths.",
+      });
+    }
+  }
+});
+
 export const prepareAssetsForUpload = Effect.fn("PullRequestsToolkit.prepareAssetsForUpload")(
   function* (input: PrepareAssetsInput) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const displayPaths = input.displayPaths ?? input.paths;
+
+    yield* validatePrepareAssetsOptions(input);
 
     const wantsTrim = input.trimStartSec !== undefined || input.trimEndSec !== undefined;
     const wantsVideoProcessing =
       wantsTrim || input.normalizeVideo === true || input.fps !== undefined;
 
-    if (input.stitch !== undefined && wantsVideoProcessing) {
-      return yield* new AssetMediaError({
-        detail: "stitch cannot be combined with video trimming or normalization options.",
-      });
-    }
-
     if (input.stitch === undefined && !wantsVideoProcessing) {
       const prepared: PreparedAssets = {
         uploadPaths: input.paths,
-        displayPaths: input.paths,
+        displayPaths,
       };
       return prepared;
     }
 
     if (input.stitch !== undefined) {
-      if (input.paths.length < 2) {
-        return yield* new AssetMediaError({
-          detail: "stitch requires at least 2 image paths.",
-        });
-      }
-      if (input.stitch.labels !== undefined && input.stitch.labels.length !== input.paths.length) {
-        return yield* new AssetMediaError({
-          detail: `stitch.labels must have the same number of entries as paths (got ${input.stitch.labels.length} labels for ${input.paths.length} images).`,
-        });
-      }
-
       const outputName = yield* sanitizeOutputPngName(input.stitch.name, input.paths.length, path);
       const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pr-asset-" }).pipe(
         Effect.mapError(
@@ -1001,9 +1176,11 @@ export const prepareAssetsForUpload = Effect.fn("PullRequestsToolkit.prepareAsse
         ),
       );
 
+      let totalDecodedPixels = 0;
       const decodedImages = yield* Effect.forEach(input.paths, (inputPath, index) =>
         Effect.gen(function* () {
           const resolved = yield* resolveRegularFile(input.cwd, inputPath, MAX_STITCH_INPUT_BYTES);
+          yield* assertStitchImageExtension(resolved, path);
           const bytes = yield* fs
             .readFile(resolved)
             .pipe(
@@ -1012,25 +1189,41 @@ export const prepareAssetsForUpload = Effect.fn("PullRequestsToolkit.prepareAsse
                   new AssetMediaError({ detail: `Could not read file: ${inputPath}`, cause }),
               ),
             );
+          if (!hasAllowedRasterMagic(bytes)) {
+            return yield* new AssetMediaError({
+              detail: `File "${path.basename(resolved)}" does not have a supported raster image header.`,
+            });
+          }
           const first = decodePngRgb(bytes, path.basename(resolved));
-          if (first.ok) return first.image;
-          if (!first.transcodeRecommended) {
-            return yield* new AssetMediaError({ detail: first.detail });
+          let image: RgbImage;
+          if (first.ok) {
+            image = first.image;
+          } else {
+            if (!first.transcodeRecommended) {
+              return yield* new AssetMediaError({ detail: first.detail });
+            }
+            const pngBytes = yield* transcodeImageToPng(resolved, tempDir, index);
+            const second = decodePngRgb(pngBytes, path.basename(resolved));
+            if (!second.ok) {
+              return yield* new AssetMediaError({ detail: second.detail });
+            }
+            image = second.image;
           }
-          const pngBytes = yield* transcodeImageToPng(resolved, tempDir, index);
-          const second = decodePngRgb(pngBytes, path.basename(resolved));
-          if (!second.ok) {
-            return yield* new AssetMediaError({ detail: second.detail });
+          totalDecodedPixels += image.width * image.height;
+          if (totalDecodedPixels > MAX_STITCH_TOTAL_PIXELS) {
+            return yield* new AssetMediaError({
+              detail: `Combined stitched input images exceed the maximum supported pixel budget (${MAX_STITCH_TOTAL_PIXELS} pixels).`,
+            });
           }
-          return second.image;
+          return image;
         }),
       );
 
       const labels =
         input.stitch.labels ??
-        (input.paths.length === 2
+        (displayPaths.length === 2
           ? ["Before", "After"]
-          : input.paths.map((filePath) => path.basename(filePath, path.extname(filePath))));
+          : displayPaths.map((filePath) => path.basename(filePath, path.extname(filePath))));
 
       const stitchedPng = yield* stitchImagesToPng(decodedImages, labels, {
         maxWidth: input.stitch.maxWidth,
@@ -1056,18 +1249,7 @@ export const prepareAssetsForUpload = Effect.fn("PullRequestsToolkit.prepareAsse
     // Video trimming / normalization path
     const trimStartSec = input.trimStartSec;
     const trimEndSec = input.trimEndSec;
-    if (trimEndSec !== undefined && trimEndSec <= (trimStartSec ?? 0)) {
-      return yield* new AssetMediaError({
-        detail: "trimEndSec must be greater than trimStartSec.",
-      });
-    }
     const videoFlags = input.paths.map((filePath) => isVideoPath(filePath, path));
-    if (!videoFlags.some(Boolean)) {
-      return yield* new AssetMediaError({
-        detail:
-          "Video trimming/normalization requires at least one video file (.mov, .mp4, .webm) in paths.",
-      });
-    }
 
     const targetFps = input.fps ?? DEFAULT_VIDEO_FPS;
     const requireFfmpeg = wantsTrim || input.fps !== undefined;
@@ -1113,6 +1295,8 @@ export const prepareAssetsForUpload = Effect.fn("PullRequestsToolkit.prepareAsse
         "error",
         "-protocol_whitelist",
         "file",
+        "-format_whitelist",
+        FFMPEG_VIDEO_FORMAT_WHITELIST,
         "-i",
         resolved,
         ...(trimStartSec !== undefined && trimStartSec > 0 ? ["-ss", String(trimStartSec)] : []),
@@ -1190,7 +1374,7 @@ export const prepareAssetsForUpload = Effect.fn("PullRequestsToolkit.prepareAsse
 
     const prepared: PreparedAssets = {
       uploadPaths,
-      displayPaths: input.paths,
+      displayPaths,
       ...(ffmpegUnavailableFallback
         ? {
             note: "ffmpeg was not found on PATH; uploaded original video without 30fps MP4 normalization.",
