@@ -1,3 +1,5 @@
+import * as NodeOS from "node:os";
+
 import {
   CommandId,
   NonNegativeInt,
@@ -29,6 +31,7 @@ import type {
   PullRequestWatchWakeOn,
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
+import { isNetworkPath } from "@t3tools/shared/path";
 import {
   type ProviderPendingWorkflowRun,
   PullRequestProviderError,
@@ -79,8 +82,10 @@ import {
   visibleThreadPullRequests,
 } from "../../../sourceControl/threadPullRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import * as KnownWorkspaces from "../../../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
+import { isFilesystemRoot } from "../../../worktreesDirectory.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -112,7 +117,7 @@ import {
   OPENED_PULL_REQUEST_NEXT,
   UNLINKED_PULL_REQUEST_NEXT,
 } from "./tools.ts";
-import { prepareAssetsForUpload } from "./assetMedia.ts";
+import { prepareAssetsForUpload, validatePrepareAssetsOptions } from "./assetMedia.ts";
 import { INLINE_PATCH_MAX_CHARS, patchFileName, patchFiles, savePatch } from "./patchFile.ts";
 import { shortenStatusComment } from "./shortenStatusComment.ts";
 
@@ -591,6 +596,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+  const knownWorkspaces = yield* Effect.serviceOption(KnownWorkspaces.KnownWorkspaces);
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
@@ -2169,11 +2175,99 @@ const make = Effect.gen(function* () {
           });
         }
         const cwd = thread.worktreePath ?? project.workspaceRoot;
+        yield* validatePrepareAssetsOptions({
+          paths: input.paths,
+          stitch: input.stitch,
+          trimStartSec: input.trimStartSec,
+          trimEndSec: input.trimEndSec,
+          normalizeVideo: input.normalizeVideo,
+          fps: input.fps,
+        }).pipe(
+          Effect.provideService(Path.Path, path),
+          Effect.mapError(
+            (error) => new PullRequestForgeError({ detail: error.message, cause: error }),
+          ),
+        );
+
+        const threadWorkspace = yield* workspaceFolders
+          .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
+          .pipe(Effect.orElseSucceed(() => ({ folders: [], extraRoots: [] })));
+        const candidateRoots = [
+          ...new Set([
+            cwd,
+            project.workspaceRoot,
+            ...threadWorkspace.folders.map((folder) => folder.path),
+            ...threadWorkspace.extraRoots,
+            attachmentsDir,
+            NodeOS.tmpdir(),
+          ]),
+        ];
+        const allowedRoots = (yield* Effect.forEach(candidateRoots, (root) =>
+          fileSystem.realPath(path.resolve(root)).pipe(
+            Effect.map((resolved) => (isFilesystemRoot(resolved, path) ? null : resolved)),
+            Effect.orElseSucceed(() => null),
+          ),
+        )).filter((root): root is string => root !== null);
+
+        const resolvedPaths = yield* Effect.forEach(input.paths, (inputPath) =>
+          Effect.gen(function* () {
+            const candidate = path.isAbsolute(inputPath) ? inputPath : path.resolve(cwd, inputPath);
+            // Reject UNC/SMB network paths before realPath so Windows cannot initiate outbound SMB handshakes.
+            if (
+              isNetworkPath(candidate) &&
+              !allowedRoots.some(
+                (root) =>
+                  isNetworkPath(root) && KnownWorkspaces.isWithinRoot(path, candidate, root),
+              )
+            ) {
+              return yield* new PullRequestForgeError({
+                detail: `File "${inputPath}" is outside allowed workspace, attachment, and temporary directories.`,
+              });
+            }
+            const realFile = yield* fileSystem.realPath(candidate).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new PullRequestForgeError({
+                    detail:
+                      cause.reason._tag === "NotFound"
+                        ? `File not found: ${inputPath}`
+                        : `Could not read file: ${inputPath}`,
+                    cause,
+                  }),
+              ),
+            );
+            const allowed =
+              allowedRoots.some((root) => KnownWorkspaces.isWithinRoot(path, realFile, root)) ||
+              (Option.isSome(knownWorkspaces) && (yield* knownWorkspaces.value.contains(realFile)));
+            if (!allowed) {
+              return yield* new PullRequestForgeError({
+                detail: `File "${inputPath}" is outside allowed workspace, attachment, and temporary directories.`,
+              });
+            }
+            const info = yield* fileSystem.stat(realFile).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new PullRequestForgeError({
+                    detail: `Could not read file: ${inputPath}`,
+                    cause,
+                  }),
+              ),
+            );
+            if (info.type !== "File") {
+              return yield* new PullRequestForgeError({
+                detail: `Not a regular file: ${inputPath}`,
+              });
+            }
+            return realFile;
+          }),
+        );
+
         return yield* Effect.scoped(
           Effect.gen(function* () {
             const prepared = yield* prepareAssetsForUpload({
               cwd,
-              paths: input.paths,
+              paths: resolvedPaths,
+              displayPaths: input.paths,
               stitch: input.stitch,
               trimStartSec: input.trimStartSec,
               trimEndSec: input.trimEndSec,
