@@ -1042,11 +1042,31 @@ const UploadPullRequestAssetResult = Schema.Struct({
   host: Schema.String,
   repository: Schema.String,
   assets: Schema.Array(UploadedPullRequestAsset),
+  note: Schema.optional(Schema.String),
+});
+
+const StitchPullRequestAssetOptions = Schema.Struct({
+  labels: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).annotate({
+      description: 'Default: ["Before", "After"] for 2 images.',
+    }),
+  ),
+  name: Schema.optional(TrimmedNonEmptyString),
+  maxWidth: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: "Default: 1200 (0 disables).",
+    }),
+  ),
+  gap: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 128 })).annotate({
+      description: "Default: 16.",
+    }),
+  ),
 });
 
 const UploadPullRequestAssetTool = Tool.make("pull_request_upload_asset", {
   description:
-    "Upload local image or video files to GitHub user-attachments (github.com only) for embedding in PR or issue markdown.",
+    "Upload local images/videos to GitHub user-attachments (github.com only). Optional `stitch` combines 2+ images side by side; optional video params trim/normalize to CFR MP4 via ffmpeg.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     paths: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1)),
@@ -1054,6 +1074,31 @@ const UploadPullRequestAssetTool = Tool.make("pull_request_upload_asset", {
     host: Schema.optional(
       TrimmedNonEmptyString.annotate({
         description: "Default: this project's host.",
+      }),
+    ),
+    stitch: Schema.optional(
+      StitchPullRequestAssetOptions.annotate({
+        description: "Stitch `paths` (2+ images) side by side into one labeled PNG.",
+      }),
+    ),
+    trimStartSec: Schema.optional(
+      Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: "Video start in seconds (ffmpeg).",
+      }),
+    ),
+    trimEndSec: Schema.optional(
+      Schema.Finite.check(Schema.isGreaterThan(0)).annotate({
+        description: "Video end in seconds (ffmpeg).",
+      }),
+    ),
+    normalizeVideo: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "Normalize VFR videos to CFR H.264 MP4 via ffmpeg when available.",
+      }),
+    ),
+    fps: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 })).annotate({
+        description: "Video fps. Default: 30.",
       }),
     ),
   }),
