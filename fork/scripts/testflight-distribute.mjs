@@ -1,5 +1,5 @@
-import * as crypto from "node:crypto";
-import * as fs from "node:fs";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 
 const API_BASE = "https://api.appstoreconnect.apple.com";
 
@@ -23,7 +23,7 @@ function createAscJwt({ keyId, issuerId, privateKeyPem }) {
     }),
   );
   const signingInput = `${header}.${payload}`;
-  const signature = crypto.sign("sha256", Buffer.from(signingInput), {
+  const signature = NodeCrypto.sign("sha256", Buffer.from(signingInput), {
     key: privateKeyPem,
     dsaEncoding: "ieee-p1363",
   });
@@ -81,7 +81,9 @@ async function waitForBuild(appId, buildNumber, auth) {
       console.log(`Build ${build.attributes?.version} (${build.id}) processingState=${state}`);
       if (state === "VALID") return build;
       if (state === "FAILED" || state === "INVALID") {
-        throw new Error(`App Store Connect rejected build ${build.attributes?.version} (${state}).`);
+        throw new Error(
+          `App Store Connect rejected build ${build.attributes?.version} (${state}).`,
+        );
       }
     } else {
       console.log(`Waiting for build ${buildNumber || "latest"} to appear in App Store Connect...`);
@@ -102,10 +104,12 @@ async function main() {
   const feedbackEmail = process.env.FEEDBACK_EMAIL?.trim() || "rexios@rexios.dev";
 
   if (!keyId || !issuerId || (!keyPath && !rawKey)) {
-    throw new Error("Missing APPLE_API_KEY_ID, APPLE_API_ISSUER, or APPLE_API_KEY/APPLE_API_KEY_PATH.");
+    throw new Error(
+      "Missing APPLE_API_KEY_ID, APPLE_API_ISSUER, or APPLE_API_KEY/APPLE_API_KEY_PATH.",
+    );
   }
   const privateKeyPem = keyPath
-    ? fs.readFileSync(keyPath, "utf8")
+    ? NodeFS.readFileSync(keyPath, "utf8")
     : rawKey.includes("BEGIN PRIVATE KEY")
       ? rawKey.replace(/\\n/g, "\n")
       : Buffer.from(rawKey, "base64").toString("utf8");
@@ -172,7 +176,9 @@ async function main() {
       },
     });
     internalGroup = created.data;
-    console.log(`Created Internal beta group: ${internalGroup.attributes?.name} (${internalGroup.id})`);
+    console.log(
+      `Created Internal beta group: ${internalGroup.attributes?.name} (${internalGroup.id})`,
+    );
   } else {
     console.log(
       `Found Internal beta group: ${internalGroup.attributes?.name} (${internalGroup.id}, hasAccessToAllBuilds=${internalGroup.attributes?.hasAccessToAllBuilds})`,
@@ -189,7 +195,9 @@ async function main() {
         internalGroup = patched.data.data;
         console.log("Enabled hasAccessToAllBuilds on Internal group.");
       } else {
-        console.warn(`Could not enable hasAccessToAllBuilds on Internal group: ${formatErrors(patched)}`);
+        console.warn(
+          `Could not enable hasAccessToAllBuilds on Internal group: ${formatErrors(patched)}`,
+        );
       }
     }
   }
@@ -209,7 +217,9 @@ async function main() {
       },
     });
     externalGroup = created.data;
-    console.log(`Created External beta group: ${externalGroup.attributes?.name} (${externalGroup.id})`);
+    console.log(
+      `Created External beta group: ${externalGroup.attributes?.name} (${externalGroup.id})`,
+    );
   } else {
     console.log(
       `Found External beta group: ${externalGroup.attributes?.name} (${externalGroup.id}, publicLinkEnabled=${externalGroup.attributes?.publicLinkEnabled})`,
@@ -226,7 +236,9 @@ async function main() {
         externalGroup = patched.data.data;
         console.log("Enabled publicLinkEnabled on External group.");
       } else {
-        console.warn(`Could not enable publicLinkEnabled on External group: ${formatErrors(patched)}`);
+        console.warn(
+          `Could not enable publicLinkEnabled on External group: ${formatErrors(patched)}`,
+        );
       }
     }
   }
@@ -281,7 +293,9 @@ async function main() {
     { data: [{ type: "builds", id: build.id }] },
   );
   if (addExt.ok) {
-    console.log(`Added build ${resolvedBuildVersion} to External group "${externalGroup.attributes?.name}".`);
+    console.log(
+      `Added build ${resolvedBuildVersion} to External group "${externalGroup.attributes?.name}".`,
+    );
   } else {
     console.warn(`Could not add build to External group: ${formatErrors(addExt)}`);
   }
@@ -324,7 +338,7 @@ async function main() {
   ].join("\n");
   console.log(`\n${summary}\n`);
   if (process.env.GITHUB_STEP_SUMMARY) {
-    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+    NodeFS.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
   }
 }
 
