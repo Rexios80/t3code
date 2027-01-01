@@ -613,8 +613,7 @@ jobs:
             fork_commits_json='[]'
             if [[ -n "$previous_fork_sha" ]] && git -C "$mirror" merge-base --is-ancestor "$previous_fork_sha" "$fork_sha" 2>/dev/null; then
               fork_commits_json="$(git -C "$mirror" log --first-parent --no-merges --format=%s "${previous_fork_sha}..${fork_sha}" \
-                | grep -v '^chore(fork): merge upstream ' \
-                | jq -R -s 'split("\n") | map(select(length > 0))')"
+                | jq -R -s 'split("\n") | map(select(length > 0 and (startswith("chore(fork): merge upstream ") | not)))')"
             fi
 
             bundle_dir="$RUNNER_TEMP/fork-brand-bundle"
