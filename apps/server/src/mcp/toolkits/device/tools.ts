@@ -56,7 +56,7 @@ const DeviceListTool = Tool.make("device_list", {
 
 const DeviceOpenTool = Tool.make("device_open", {
   description:
-    "Open a simulator or emulator for this thread. Pass `deviceId` and `hostId` from `device_list`. Boots it if needed and shows it in the user's Device panel. Returns the `agent-device` CLI call pinned to that device. Drive the device with that CLI.",
+    "Open a simulator or emulator for this thread (prefer booted when no model is requested; physical devices only if explicitly asked). Pass `deviceId` and `hostId` from `device_list`. Boots it if needed, shows it in the Device panel, and returns a pinned `agent-device` CLI call; prefer `device_exec`.",
   parameters: DeviceToolOpenInput,
   success: DeviceToolOpenResult,
   failure: DeviceToolFailure,
@@ -78,7 +78,7 @@ const DeviceOpenTool = Tool.make("device_open", {
 
 const DeviceExecTool = Tool.make("device_exec", {
   description:
-    'Run an `agent-device` command against an open device in this thread without shelling out. Bound target and session flags are added automatically. Prefer `batch` (e.g. `["batch", "--steps", "[...]", "--on-error", "stop"]`) and `fill` for multi-step UI flows.',
+    'Run an `agent-device` command against an open device in this thread without shelling out. Bound target and session flags are added automatically. Prefer `batch` (e.g. `["batch", "--steps", "[...]", "--on-error", "stop"]`) and `fill` for multi-step UI flows. Wait for build and app launch to finish before `snapshot`; never tap element refs from before a new build.',
   parameters: DeviceToolExecInput,
   success: DeviceToolExecResult,
   failure: DeviceToolFailure,
