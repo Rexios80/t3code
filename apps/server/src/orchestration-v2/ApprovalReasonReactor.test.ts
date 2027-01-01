@@ -29,6 +29,7 @@ import type {
   ApprovalReasonGenerationInput,
   ApprovalReasonGenerationResult,
 } from "@t3tools/provider-core/server/textGeneration";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -77,6 +78,7 @@ interface HarnessOptions {
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
+  readonly platform?: NodeJS.Platform;
   readonly threadOverrides?: Partial<OrchestrationV2AppThread>;
   readonly managedPolicy?: ManagedPolicySummary;
   readonly generateApprovalReason?: (
@@ -240,6 +242,7 @@ const makeHarness = Effect.fn("makeApprovalReasonHarness")(function* (
     Layer.provideMerge(layerTextGeneration),
     Layer.provideMerge(layerProviderInstances),
     Layer.provideMerge(Layer.succeed(ServerActivation.ServerActivation, Effect.void)),
+    Layer.provideMerge(Layer.succeed(HostProcess.Platform, options.platform ?? "darwin")),
     Layer.provideMerge(NodeServices.layer),
   );
 
@@ -611,7 +614,7 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
             yield* emitEvents(
               makePendingApprovalEvents(reqId, {
                 requestKind: "command",
-                prompt: "git status",
+                prompt: "dart analyze lib",
                 ...scenario.approval,
               }),
             );
@@ -869,6 +872,213 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
           }
           assert.strictEqual((yield* Ref.get(harness.generationCalls)).length, 5);
         }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "auto-approves strictly safe bare Tier-1 local commands without an LLM call while keeping unsafe, chained, mutating, and gated requests off Tier 1",
+    () =>
+      Effect.gen(function* () {
+        const spoofedMcpRef = {
+          driver: ProviderDriverKind.make("antigravity"),
+          nativeId: "mcp-shell-like",
+          strength: "strong" as const,
+        };
+        const harness = yield* makeHarness({
+          runtimeMode: "auto",
+          seedEvents: [
+            turnItemUpdatedEvent(
+              "seed:mcp-shell-like",
+              makeDynamicToolItem(THREAD_ID, TurnItemId.make("item:mcp-shell-like"), NOW, {
+                runId: RUN_ID,
+                ordinal: 2,
+                toolName: "custom.run",
+                nativeItemRef: spoofedMcpRef,
+                input: { command: "dart analyze lib" },
+              }),
+              NOW,
+            ),
+          ],
+          generateApprovalReason: () =>
+            Effect.succeed({ reason: "Tier-2 review.", decision: "ask" }),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* ApprovalReasonReactor.ApprovalReasonReactor;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          yield* reactor.start();
+
+          const allowedCommands: ReadonlyArray<readonly [string, string, string]> = [
+            [
+              "req-ffprobe",
+              "ffprobe -v error -show_entries format=duration -output_format default=noprint_wrappers=1:nokey=1 /tmp/demo.mp4",
+              "Read-only local command (ffprobe)",
+            ],
+            [
+              "req-ffprobe-quoted",
+              'ffprobe -v quiet -show_streams -of json "recordings/my clip.mp4"',
+              "Read-only local command (ffprobe)",
+            ],
+            [
+              "req-flutter-test",
+              'flutter test --no-pub --plain-name "renders a & b" test/widget_test.dart:42',
+              "Local test command (flutter test)",
+            ],
+            [
+              "req-fvm-flutter-test",
+              "fvm flutter test -r expanded widget_test.dart:12",
+              "Local test command (fvm flutter test)",
+            ],
+            [
+              "req-dart-test",
+              "dart test -p vm --name 'parses config' test/config_test.dart",
+              "Local test command (dart test)",
+            ],
+            [
+              "req-dart-analyze",
+              "fvm dart analyze --fatal-infos lib test",
+              "Read-only local command (fvm dart analyze)",
+            ],
+            [
+              "req-flutter-analyze-no-pub",
+              "flutter analyze --no-pub lib",
+              "Read-only local command (flutter analyze)",
+            ],
+            [
+              "req-dart-format-check",
+              "dart format --output=none --page-width=100 --set-exit-if-changed lib test",
+              "Read-only local command (dart format)",
+            ],
+            [
+              "req-dart-format-show",
+              "fvm dart format -o show -i 2 lib/main.dart",
+              "Read-only local command (fvm dart format)",
+            ],
+          ];
+
+          for (const [id, prompt, expectedReason] of allowedCommands) {
+            yield* emitEvents(
+              makePendingApprovalEvents(id, {
+                ordinal: 30,
+                requestKind: "command",
+                prompt,
+              }),
+            );
+            const updated = yield* takeFinalApprovalUpdate(harness.writtenApprovals);
+            const decision = yield* awaitResolvedDecision(id);
+            assert.strictEqual(decision, "accept", id);
+            assert.include(updated.reason ?? "", expectedReason, id);
+          }
+          assert.strictEqual((yield* Ref.get(harness.generationCalls)).length, 0);
+
+          const rejectedFromTier1: ReadonlyArray<{
+            readonly id: string;
+            readonly prompt: string;
+            readonly appName?: string;
+            readonly nativeItemRef?: ApprovalItem["nativeItemRef"];
+          }> = [
+            { id: "req-chained", prompt: "flutter test test/a_test.dart && git push" },
+            { id: "req-newline", prompt: "flutter test\nrm -rf /" },
+            { id: "req-subshell", prompt: 'dart test --name "$(whoami)" test/a_test.dart' },
+            { id: "req-zsh-equals", prompt: "dart format -o show =dart" },
+            { id: "req-env-prefix", prompt: "PATH=/tmp/evil flutter test" },
+            { id: "req-ffprobe-url", prompt: "ffprobe https://example.com/clip.mp4" },
+            { id: "req-ffprobe-subfile-dev", prompt: "ffprobe subfile,,start,0,,:/dev/zero" },
+            { id: "req-ffprobe-subfile-env", prompt: "ffprobe subfile,,start,0,,:.env" },
+            { id: "req-ffprobe-multi-slash-dev", prompt: "ffprobe ///dev/zero" },
+            { id: "req-ffprobe-unc", prompt: "ffprobe //evil.com/share/a.mp4" },
+            {
+              id: "req-ffprobe-host-file",
+              prompt: "ffprobe /Users/rexios/.t3/userdata/statev2.sqlite",
+            },
+            { id: "req-ffprobe-output", prompt: "ffprobe -o /tmp/out.txt /tmp/demo.mp4" },
+            { id: "req-ffprobe-lavfi", prompt: "ffprobe -f lavfi -i testsrc" },
+            { id: "req-flutter-goldens", prompt: "flutter test --update-goldens test/a_test.dart" },
+            {
+              id: "req-flutter-device",
+              prompt: "flutter test -d iphone-16 integration_test/app_test.dart",
+            },
+            {
+              id: "req-flutter-reporter-file",
+              prompt: "flutter test --file-reporter json:/tmp/out.json",
+            },
+            { id: "req-flutter-traversal", prompt: "flutter test ../other/test/a_test.dart" },
+            { id: "req-dart-test-chrome", prompt: "dart test -p chrome test/web_test.dart" },
+            { id: "req-dart-test-preset", prompt: "dart test --preset ci test/a_test.dart" },
+            { id: "req-flutter-analyze-pub", prompt: "flutter analyze lib" },
+            {
+              id: "req-flutter-analyze-write",
+              prompt: "flutter analyze --no-pub --write /tmp/out.txt",
+            },
+            { id: "req-dart-format-default-write", prompt: "dart format lib/main.dart" },
+            {
+              id: "req-dart-format-write-flag",
+              prompt: "dart format --output=write lib/main.dart",
+            },
+            { id: "req-dart-format-w-flag", prompt: "dart format -w lib/main.dart" },
+            { id: "req-dart-format-stdin", prompt: "dart format -o show" },
+            { id: "req-dart-format-hard-ask", prompt: "dart format -o show .env" },
+            { id: "req-dart-format-outside", prompt: "dart format --output=none /tmp/foo.dart" },
+            {
+              id: "req-dart-format-symlinks",
+              prompt: "dart format --output=none --follow-links lib",
+            },
+            { id: "req-wrangler-deploy", prompt: "wrangler deploy" },
+            { id: "req-app-named", prompt: "ffprobe /tmp/demo.mp4", appName: "custom-app" },
+            { id: "req-mcp-matched", prompt: "dart analyze lib", nativeItemRef: spoofedMcpRef },
+          ];
+
+          for (const testCase of rejectedFromTier1) {
+            yield* emitEvents(
+              makePendingApprovalEvents(testCase.id, {
+                ordinal: 31,
+                requestKind: "command",
+                prompt: testCase.prompt,
+                ...(testCase.appName === undefined ? {} : { appName: testCase.appName }),
+                ...(testCase.nativeItemRef === undefined
+                  ? {}
+                  : { nativeItemRef: testCase.nativeItemRef }),
+              }),
+            );
+            yield* takeFinalApprovalUpdate(harness.writtenApprovals);
+            const req = yield* projections.getRuntimeRequest(
+              THREAD_ID,
+              RuntimeRequestId.make(testCase.id),
+            );
+            assert.strictEqual(req?.status, "pending", testCase.id);
+          }
+          assert.strictEqual(
+            (yield* Ref.get(harness.generationCalls)).length,
+            rejectedFromTier1.length,
+          );
+        }).pipe(Effect.provide(harness.layer));
+
+        // Windows shells do not share POSIX quoting semantics, so Tier-1 commands stay on Tier-2.
+        const winHarness = yield* makeHarness({
+          runtimeMode: "auto",
+          platform: "win32",
+          generateApprovalReason: () =>
+            Effect.succeed({ reason: "Tier-2 Windows review.", decision: "ask" }),
+        });
+        yield* Effect.gen(function* () {
+          const reactor = yield* ApprovalReasonReactor.ApprovalReasonReactor;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          yield* reactor.start();
+          yield* emitEvents(
+            makePendingApprovalEvents("req-win32-single-quote", {
+              ordinal: 32,
+              requestKind: "command",
+              prompt: "flutter test --name 'a & calc.exe' test/a_test.dart",
+            }),
+          );
+          yield* takeFinalApprovalUpdate(winHarness.writtenApprovals);
+          const req = yield* projections.getRuntimeRequest(
+            THREAD_ID,
+            RuntimeRequestId.make("req-win32-single-quote"),
+          );
+          assert.strictEqual(req?.status, "pending");
+          assert.strictEqual((yield* Ref.get(winHarness.generationCalls)).length, 1);
+        }).pipe(Effect.provide(winHarness.layer));
       }),
   );
 });

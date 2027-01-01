@@ -110,6 +110,12 @@ const ANTIGRAVITY_BUILTIN_SLASH_COMMANDS = [
   "boost",
   "logout",
 ];
+const ANTIGRAVITY_SANDBOX_INSTRUCTIONS = `<antigravity_sandbox>
+Keep local repo checks and workspace formatting (\`git status\`/\`diff\`/\`log\`, \`git grep\`, \`dart format\`, \`dart analyze\`, \`dart\`/\`flutter pub get --offline\`, \`./node_modules/.bin/vp\`) inside the sandbox.
+For \`BypassSandbox: true\` calls, send a single bare, prefix-matchable command: never chain with \`&&\`/\`;\`, redirect with \`>\`, use heredocs, or prepend \`cd ... &&\`, \`PATH=\`, or \`date &&\` wrappers.
+Bypass the sandbox on the first try for commands that always fail or hang in the sandbox: \`flutter test\` (loopback WebSocket harness), \`flutter build\`, \`./gradlew\`, online \`dart\`/\`flutter pub get|upgrade|publish\` (DNS retry hangs), \`jaspr build\`, \`xcodebuild\`/\`xcrun\`, \`ffprobe\`/\`ffmpeg\`, \`wrangler\`, \`railway\`, \`firebase\`, \`gcloud\`, \`security\`, \`curl\`, bare \`vp\` when \`./node_modules/.bin/vp\` is unavailable, git/gh ops not covered by T3 tools, and explicit out-of-workspace scripts or user file ops.
+</antigravity_sandbox>`;
+const ANTIGRAVITY_SESSION_SYSTEM_PROMPT_APPEND = `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${ANTIGRAVITY_SANDBOX_INSTRUCTIONS}`;
 
 /** Thread variables reach the driver here; `makeAntigravityAcpRuntime` never reads them. */
 export type AntigravityAdapterRuntimeInput = Omit<
@@ -238,7 +244,7 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(newLogFile === undefined ? {} : { profileMcpLogFile: newLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend: ANTIGRAVITY_SESSION_SYSTEM_PROMPT_APPEND,
             eagerMcpServers: ["t3-code"],
           }),
         )

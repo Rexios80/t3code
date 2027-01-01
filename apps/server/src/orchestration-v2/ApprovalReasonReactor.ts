@@ -14,6 +14,7 @@ import {
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import { MAX_APPROVAL_PROMPT_CHARS } from "@t3tools/provider-core/server/textGenerationPrompts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -85,6 +86,400 @@ const TIER1_READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const MCP_QUALIFIED_TOOL_NAME = /^(?<server>[a-z][a-z0-9_-]*)\.(?<tool>[a-z][a-z0-9_-]*)$/i;
+const SHELL_CONTROL_CHARS = /[\u0000-\u0008\u000A-\u001F\u007F]/;
+const UNQUOTED_SHELL_METACHARS = /[;&|<>(){}$`\\!#*?[\]~^]/;
+const DOUBLE_QUOTED_SHELL_METACHARS = /[$`\\!]/;
+const URI_SCHEME_PREFIX = /^[a-z][a-z0-9+.-]*:/i;
+const POSITIVE_INT_PATTERN = /^[1-9]\d*$/;
+const NON_NEGATIVE_INT_PATTERN = /^\d+$/;
+const DART_TEST_REPORTERS = new Set([
+  "compact",
+  "expanded",
+  "failures-only",
+  "github",
+  "json",
+  "silent",
+]);
+const DART_ANALYZE_FORMATS = new Set(["default", "machine", "json"]);
+const DART_FORMAT_READ_ONLY_OUTPUTS = new Set(["show", "json", "none"]);
+const DART_FORMAT_SHOW_MODES = new Set(["all", "changed", "none"]);
+const DART_FORMAT_SUMMARIES = new Set(["line", "profile", "none"]);
+const DART_TEST_TIMEOUT_PATTERN = /^(?:none|\d+(?:\.\d+)?[smhx]?)$/i;
+const DART_TEST_SEED_PATTERN = /^(?:random|\d+)$/i;
+const DART_LANGUAGE_VERSION_PATTERN = /^(?:latest|\d+\.\d+)$/;
+const FFPROBE_PROBESIZE_PATTERN = /^\d+[KMG]?$/i;
+const SAFE_TEMP_MEDIA_PREFIXES = [
+  "/tmp/",
+  "/private/tmp/",
+  "/var/folders/",
+  "/private/var/folders/",
+];
+
+const isNonEmptyValue = (value: string): boolean => value.length > 0;
+
+const hasParentTraversal = (value: string): boolean =>
+  value.split(/[\\/]/).some((segment) => segment === "..");
+
+const isWorkspaceRelativePath = (value: string): boolean =>
+  value.length > 0 &&
+  !value.startsWith("/") &&
+  !value.startsWith("\\") &&
+  !value.startsWith("~") &&
+  !value.startsWith("=") &&
+  !value.startsWith("-") &&
+  !URI_SCHEME_PREFIX.test(value) &&
+  !hasParentTraversal(value);
+
+const isWorkspaceRelativeTestPath = (value: string): boolean =>
+  !value.includes("://") && isWorkspaceRelativePath(value.replace(/:\d+$/, ""));
+
+const normalizeAbsolutePosixPath = (value: string): string => {
+  const segments = value.split("/").filter((segment) => segment.length > 0 && segment !== ".");
+  return `/${segments.join("/")}`;
+};
+
+const isSafeLocalMediaPath = (value: string): boolean => {
+  // Reject any ':' to block all FFmpeg protocol syntaxes (e.g. `http:`, `concat:`, `subfile,,...:`).
+  if (!value || value.startsWith("-") || value.includes(":") || hasParentTraversal(value)) {
+    return false;
+  }
+  if (value.startsWith("\\") || value.startsWith("//")) return false;
+  if (value.startsWith("/")) {
+    const normalized = normalizeAbsolutePosixPath(value);
+    return SAFE_TEMP_MEDIA_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+  }
+  return isWorkspaceRelativePath(value);
+};
+
+/**
+ * Tokenize a single bare POSIX shell command. Rejects chaining, piping, redirection,
+ * command/variable substitution, globs, tilde/zsh-equals expansion, escapes, and control
+ * characters so Tier-1 rules never see compound or dynamically expanded shell lines.
+ */
+const tokenizeBareShellCommand = (command: string): ReadonlyArray<string> | undefined => {
+  const trimmed = command.trim();
+  if (!trimmed || SHELL_CONTROL_CHARS.test(trimmed)) return undefined;
+  const tokens: Array<string> = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+
+  for (const ch of trimmed) {
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (DOUBLE_QUOTED_SHELL_METACHARS.test(ch)) {
+        return undefined;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === " " || ch === "\t") {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    // Reject zsh `=cmd` filename expansion at token start as well as shell metacharacters.
+    if (UNQUOTED_SHELL_METACHARS.test(ch) || (!inToken && ch === "=")) {
+      return undefined;
+    }
+    current += ch;
+    inToken = true;
+  }
+
+  if (quote !== null) return undefined;
+  if (inToken) tokens.push(current);
+  return tokens.length > 0 ? tokens : undefined;
+};
+
+interface AllowedCommandArgSpec {
+  readonly booleanFlags: ReadonlySet<string>;
+  readonly valueFlags: ReadonlyMap<string, (value: string) => boolean>;
+  readonly isPositionalAllowed: (value: string) => boolean;
+}
+
+const parseAllowedCommandArgs = (
+  args: ReadonlyArray<string>,
+  spec: AllowedCommandArgSpec,
+): { readonly seenFlags: ReadonlySet<string>; readonly positionalCount: number } | undefined => {
+  const seenFlags = new Set<string>();
+  let positionalCount = 0;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (!afterDoubleDash && token === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && token.startsWith("-")) {
+      const equalsIndex = token.startsWith("--") ? token.indexOf("=") : -1;
+      if (equalsIndex !== -1) {
+        const flag = token.slice(0, equalsIndex);
+        const value = token.slice(equalsIndex + 1);
+        const validator = spec.valueFlags.get(flag);
+        if (validator === undefined || value.startsWith("-") || !validator(value)) return undefined;
+        seenFlags.add(flag);
+        continue;
+      }
+      if (spec.booleanFlags.has(token)) {
+        seenFlags.add(token);
+        continue;
+      }
+      const validator = spec.valueFlags.get(token);
+      if (validator === undefined) return undefined;
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith("-") || !validator(value)) return undefined;
+      seenFlags.add(token);
+      i += 1;
+      continue;
+    }
+    if (!spec.isPositionalAllowed(token)) return undefined;
+    positionalCount += 1;
+  }
+
+  return { seenFlags, positionalCount };
+};
+
+const FFPROBE_ARG_SPEC: AllowedCommandArgSpec = {
+  booleanFlags: new Set([
+    "-hide_banner",
+    "-show_format",
+    "-show_streams",
+    "-show_frames",
+    "-show_packets",
+    "-show_chapters",
+    "-show_programs",
+    "-show_error",
+    "-count_frames",
+    "-count_packets",
+    "-pretty",
+    "-unit",
+    "-prefix",
+    "-byte_binary_prefix",
+    "-sexagesimal",
+    "-version",
+    "-h",
+    "-help",
+    "--help",
+  ]),
+  valueFlags: new Map<string, (value: string) => boolean>([
+    ["-v", isNonEmptyValue],
+    ["-loglevel", isNonEmptyValue],
+    ["-select_streams", isNonEmptyValue],
+    ["-show_entries", isNonEmptyValue],
+    ["-of", isNonEmptyValue],
+    ["-output_format", isNonEmptyValue],
+    ["-print_format", isNonEmptyValue],
+    ["-read_intervals", isNonEmptyValue],
+    ["-probesize", (value) => FFPROBE_PROBESIZE_PATTERN.test(value)],
+    ["-analyzeduration", (value) => NON_NEGATIVE_INT_PATTERN.test(value)],
+    ["-i", isSafeLocalMediaPath],
+  ]),
+  isPositionalAllowed: isSafeLocalMediaPath,
+};
+
+const SHARED_DART_TEST_VALUE_FLAGS: ReadonlyArray<readonly [string, (value: string) => boolean]> = [
+  ["--name", isNonEmptyValue],
+  ["-n", isNonEmptyValue],
+  ["--plain-name", isNonEmptyValue],
+  ["--tags", isNonEmptyValue],
+  ["-t", isNonEmptyValue],
+  ["--exclude-tags", isNonEmptyValue],
+  ["-x", isNonEmptyValue],
+  ["--reporter", (value) => DART_TEST_REPORTERS.has(value)],
+  ["-r", (value) => DART_TEST_REPORTERS.has(value)],
+  ["--concurrency", (value) => POSITIVE_INT_PATTERN.test(value)],
+  ["-j", (value) => POSITIVE_INT_PATTERN.test(value)],
+  ["--timeout", (value) => DART_TEST_TIMEOUT_PATTERN.test(value)],
+  ["--test-randomize-ordering-seed", (value) => DART_TEST_SEED_PATTERN.test(value)],
+];
+
+const FLUTTER_TEST_ARG_SPEC: AllowedCommandArgSpec = {
+  booleanFlags: new Set([
+    "--no-pub",
+    "--fail-fast",
+    "--run-skipped",
+    "--chain-stack-traces",
+    "--no-chain-stack-traces",
+    "--verbose",
+    "-v",
+    "--machine",
+    "--no-track-widget-creation",
+    "--track-widget-creation",
+    "--no-color",
+    "--color",
+    "--no-test-assets",
+    "-h",
+    "--help",
+  ]),
+  valueFlags: new Map(SHARED_DART_TEST_VALUE_FLAGS),
+  isPositionalAllowed: isWorkspaceRelativeTestPath,
+};
+
+const DART_TEST_ARG_SPEC: AllowedCommandArgSpec = {
+  booleanFlags: new Set([
+    "--fail-fast",
+    "--run-skipped",
+    "--chain-stack-traces",
+    "--no-chain-stack-traces",
+    "--verbose-trace",
+    "--no-color",
+    "--color",
+    "-h",
+    "--help",
+  ]),
+  valueFlags: new Map<string, (value: string) => boolean>([
+    ...SHARED_DART_TEST_VALUE_FLAGS,
+    ["--platform", (value) => value === "vm"],
+    ["-p", (value) => value === "vm"],
+  ]),
+  isPositionalAllowed: isWorkspaceRelativeTestPath,
+};
+
+const DART_ANALYZE_ARG_SPEC: AllowedCommandArgSpec = {
+  booleanFlags: new Set([
+    "--fatal-infos",
+    "--no-fatal-infos",
+    "--fatal-warnings",
+    "--no-fatal-warnings",
+    "-h",
+    "--help",
+  ]),
+  valueFlags: new Map<string, (value: string) => boolean>([
+    ["--format", (value) => DART_ANALYZE_FORMATS.has(value)],
+  ]),
+  isPositionalAllowed: isWorkspaceRelativePath,
+};
+
+const FLUTTER_ANALYZE_ARG_SPEC: AllowedCommandArgSpec = {
+  booleanFlags: new Set([
+    "--no-pub",
+    "--fatal-infos",
+    "--no-fatal-infos",
+    "--fatal-warnings",
+    "--no-fatal-warnings",
+    "--preamble",
+    "--no-preamble",
+    "--current-package",
+    "--no-current-package",
+    "--congratulate",
+    "--no-congratulate",
+    "-h",
+    "--help",
+  ]),
+  valueFlags: new Map(),
+  isPositionalAllowed: isWorkspaceRelativePath,
+};
+
+const DART_FORMAT_ARG_SPEC: AllowedCommandArgSpec = {
+  booleanFlags: new Set(["--set-exit-if-changed", "-h", "--help", "--version"]),
+  valueFlags: new Map<string, (value: string) => boolean>([
+    ["--output", (value) => DART_FORMAT_READ_ONLY_OUTPUTS.has(value)],
+    ["-o", (value) => DART_FORMAT_READ_ONLY_OUTPUTS.has(value)],
+    ["--show", (value) => DART_FORMAT_SHOW_MODES.has(value)],
+    ["--summary", (value) => DART_FORMAT_SUMMARIES.has(value)],
+    ["--line-length", (value) => POSITIVE_INT_PATTERN.test(value)],
+    ["-l", (value) => POSITIVE_INT_PATTERN.test(value)],
+    ["--page-width", (value) => POSITIVE_INT_PATTERN.test(value)],
+    ["--indent", (value) => NON_NEGATIVE_INT_PATTERN.test(value)],
+    ["-i", (value) => NON_NEGATIVE_INT_PATTERN.test(value)],
+    ["--language-version", (value) => DART_LANGUAGE_VERSION_PATTERN.test(value)],
+  ]),
+  isPositionalAllowed: isWorkspaceRelativePath,
+};
+
+const resolveTier1SafeCommand = (
+  command: string | undefined,
+  platform: NodeJS.Platform,
+): { readonly reason: string } | undefined => {
+  // Tokenizer enforces POSIX shell quoting/expansion rules; keep Windows shells on Tier-2.
+  if (platform === "win32" || !command) return undefined;
+  const tokens = tokenizeBareShellCommand(command);
+  if (tokens === undefined) return undefined;
+
+  if (tokens[0] === "ffprobe") {
+    const parsed = parseAllowedCommandArgs(tokens.slice(1), FFPROBE_ARG_SPEC);
+    if (
+      parsed === undefined ||
+      (parsed.positionalCount === 0 &&
+        !parsed.seenFlags.has("-i") &&
+        !parsed.seenFlags.has("-version") &&
+        !parsed.seenFlags.has("-h") &&
+        !parsed.seenFlags.has("-help") &&
+        !parsed.seenFlags.has("--help"))
+    ) {
+      return undefined;
+    }
+    return { reason: "Read-only local command (ffprobe) auto-approved." };
+  }
+
+  const usesFvm = tokens[0] === "fvm";
+  const prefix = usesFvm ? "fvm " : "";
+  const rest = usesFvm ? tokens.slice(1) : tokens;
+  const binary = rest[0];
+  const subcommand = rest[1];
+  const args = rest.slice(2);
+
+  if (binary === "flutter" && subcommand === "test") {
+    if (parseAllowedCommandArgs(args, FLUTTER_TEST_ARG_SPEC) === undefined) return undefined;
+    return { reason: `Local test command (${prefix}flutter test) auto-approved.` };
+  }
+  if (binary === "dart" && subcommand === "test") {
+    if (parseAllowedCommandArgs(args, DART_TEST_ARG_SPEC) === undefined) return undefined;
+    return { reason: `Local test command (${prefix}dart test) auto-approved.` };
+  }
+  if (binary === "dart" && subcommand === "analyze") {
+    if (parseAllowedCommandArgs(args, DART_ANALYZE_ARG_SPEC) === undefined) return undefined;
+    return { reason: `Read-only local command (${prefix}dart analyze) auto-approved.` };
+  }
+  if (binary === "flutter" && subcommand === "analyze") {
+    const parsed = parseAllowedCommandArgs(args, FLUTTER_ANALYZE_ARG_SPEC);
+    if (
+      parsed === undefined ||
+      (!parsed.seenFlags.has("--no-pub") &&
+        !parsed.seenFlags.has("-h") &&
+        !parsed.seenFlags.has("--help"))
+    ) {
+      return undefined;
+    }
+    return { reason: `Read-only local command (${prefix}flutter analyze) auto-approved.` };
+  }
+  if (binary === "dart" && subcommand === "format") {
+    const parsed = parseAllowedCommandArgs(args, DART_FORMAT_ARG_SPEC);
+    const isHelpOrVersion =
+      parsed?.seenFlags.has("--version") === true ||
+      parsed?.seenFlags.has("-h") === true ||
+      parsed?.seenFlags.has("--help") === true;
+    const hasReadOnlyOutput = parsed?.seenFlags.has("--output") || parsed?.seenFlags.has("-o");
+    if (
+      parsed === undefined ||
+      (!isHelpOrVersion && (parsed.positionalCount === 0 || !hasReadOnlyOutput))
+    ) {
+      return undefined;
+    }
+    return { reason: `Read-only local command (${prefix}dart format) auto-approved.` };
+  }
+
+  return undefined;
+};
 
 const resolveTier1ReadOnlyMcpTool = (
   approval: ApprovalRequestTurnItem,
@@ -307,6 +702,7 @@ const make = Effect.gen(function* () {
   const textGeneration = yield* TextGeneration.TextGeneration;
   const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const fileSystem = yield* FileSystem.FileSystem;
+  const hostPlatform = yield* HostProcess.Platform;
   const semaphore = yield* Semaphore.make(MAX_CONCURRENT_REASONS);
 
   const attempted = new Map<string, string>();
@@ -617,9 +1013,15 @@ const make = Effect.gen(function* () {
         const tier1ToolName = classifyAuto
           ? resolveTier1ReadOnlyMcpTool(initial, matchedTool)
           : undefined;
-        if (tier1ToolName !== undefined) {
+        const tier1Decision =
+          tier1ToolName !== undefined
+            ? { reason: `Read-only MCP tool (${tier1ToolName}) auto-approved.` }
+            : classifyAuto && matchedTool === undefined && !enriched.appName
+              ? resolveTier1SafeCommand(enriched.prompt, hostPlatform)
+              : undefined;
+        if (tier1Decision !== undefined) {
           const write = yield* writeApprovalUpdate(threadId, initial, {
-            reason: `Read-only MCP tool (${tier1ToolName}) auto-approved.`,
+            reason: tier1Decision.reason,
           });
           if (!write.committed) continue;
           const approved = yield* dispatchAutoApprove(threadId, initial);
