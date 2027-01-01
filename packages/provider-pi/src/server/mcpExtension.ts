@@ -672,7 +672,15 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     }
     let handle: NodeFSP.FileHandle | undefined;
     try {
-      handle = await NodeFSP.open(filePath, "r");
+      const openFlags =
+        typeof NodeFSP.constants?.O_RDONLY === "number"
+          ? NodeFSP.constants.O_RDONLY | (NodeFSP.constants.O_NONBLOCK ?? 0)
+          : "r";
+      handle = await NodeFSP.open(filePath, openFlags);
+      if (!(await handle.stat()).isFile()) {
+        cachedGlobalInstructions = undefined;
+        return;
+      }
       const maxBytes = piMcpConfig.GLOBAL_AGENTS_MD_MAX_BYTES;
       const buffer = Buffer.allocUnsafe(maxBytes + 1);
       let bytesRead = 0;

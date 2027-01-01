@@ -24,12 +24,10 @@ import {
   matchesExistingInstructionFile,
   readBoundedTextFile,
   resolveGlobalAgentsPaths,
+  resolveUserHomeDirectory,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import {
-  antigravityUserSkillDirectories,
-  resolveAntigravityUserHome,
-} from "./Drivers/AntigravitySkills.ts";
+import { antigravityUserSkillDirectories } from "./Drivers/AntigravitySkills.ts";
 
 export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
   "Open the following link to authenticate the ACP server: ";
@@ -201,6 +199,8 @@ export function isAntigravitySignInRequiredError(error: unknown): boolean {
 
 export interface AntigravityInstanceDirectories {
   readonly profile: string;
+  /** Isolated GEMINI_HOME for text generation helpers (shares only antigravity-acp auth/settings). */
+  readonly textProfile: string;
   /** Per-process temp folders from earlier releases; the driver only sweeps leftovers here. */
   readonly runtimeTemp: string;
   /** Shell shims of running shared processes. */
@@ -216,6 +216,7 @@ export const resolveAntigravityInstanceDirectories = Effect.fn(
   const key = Hex.encode(yield* digest.digest(Digest.sha256, new TextEncoder().encode(instanceId)));
   return {
     profile: path.join(stateDir, "providers", "antigravity", key),
+    textProfile: path.join(stateDir, "providers", "antigravity-text", key),
     runtimeTemp: path.join(stateDir, "antigravity-tmp", key.slice(0, 12)),
     shells: path.join(stateDir, "antigravity-shells"),
   } satisfies AntigravityInstanceDirectories;
@@ -687,7 +688,12 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
           delete copies[key];
           return;
         }
-        const source = target === undefined ? undefined : yield* readOptional(target);
+        const source =
+          target === undefined
+            ? undefined
+            : isAgentsMd
+              ? yield* readBoundedTextFile(fs, target)
+              : yield* readOptional(target);
         if (source === undefined) {
           if (current !== undefined) yield* fs.remove(link);
           delete copies[key];
@@ -716,6 +722,66 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
   },
 );
 
+function isEexistError(cause: unknown): boolean {
+  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "EEXIST";
+}
+
+function isSamePath(platform: NodeJS.Platform, left: string, right: string): boolean {
+  return platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+const linkSharedAcpDirectory = Effect.fn("linkSharedAcpDirectory")(function* (input: {
+  readonly linkPath: string;
+  readonly targetPath: string;
+  readonly platform: NodeJS.Platform;
+}): Effect.fn.Return<void, AcpErrors.AcpTransportError, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const linkParent = path.dirname(input.linkPath);
+  const resolvedTarget = path.resolve(input.targetPath);
+  const targetMatches = (existingTarget: string) =>
+    isSamePath(input.platform, path.resolve(linkParent, existingTarget), resolvedTarget);
+  const existingTarget = yield* fs
+    .readLink(input.linkPath)
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (existingTarget !== undefined) {
+    if (targetMatches(existingTarget)) return;
+    yield* fs
+      .remove(input.linkPath, { force: true })
+      .pipe(
+        Effect.mapError((cause) =>
+          authSupportError("The Antigravity text profile directory could not be updated.", cause),
+        ),
+      );
+  } else {
+    const existingInfo = yield* fs
+      .lstat(input.linkPath)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (existingInfo !== undefined) {
+      return yield* authSupportError("The Antigravity text profile directory could not be linked.");
+    }
+  }
+  const linkType = input.platform === "win32" ? "junction" : "dir";
+  yield* Effect.tryPromise({
+    try: () => NodeFSP.symlink(resolvedTarget, input.linkPath, linkType),
+    catch: (cause) =>
+      authSupportError("The Antigravity text profile directory could not be linked.", cause),
+  }).pipe(
+    Effect.catchIf(
+      (error) => isEexistError(error.cause),
+      (error) =>
+        fs.readLink(input.linkPath).pipe(
+          Effect.orElseSucceed(() => undefined),
+          Effect.flatMap((concurrentTarget) =>
+            concurrentTarget !== undefined && targetMatches(concurrentTarget)
+              ? Effect.void
+              : Effect.fail(error),
+          ),
+        ),
+    ),
+  );
+});
+
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -723,6 +789,10 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  /** Skip linking/copying user rules, skills, and MCP config into GEMINI_HOME. */
+  readonly isolateUserConfig?: boolean;
+  /** Link `<profileDirectory>/antigravity-acp` to an existing profile's `antigravity-acp` for shared auth/settings. */
+  readonly sharedAcpDirectory?: string;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -730,12 +800,13 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = input.platform ?? (yield* HostProcess.Platform);
   const userHome =
-    input.userHome ??
-    resolveAntigravityUserHome(
-      platform,
-      input.baseEnv ?? process.env,
-      yield* HostProcess.HomeDirectory,
-    );
+    input.userHome !== undefined
+      ? input.userHome.trim() || undefined
+      : resolveUserHomeDirectory(
+          platform,
+          input.baseEnv ?? process.env,
+          yield* HostProcess.HomeDirectory,
+        );
   const runtimeExecutablePath =
     input.runtimeExecutablePath ??
     (yield* resolveNodeExecutable("Antigravity sign-in", input.baseEnv).pipe(
@@ -824,7 +895,9 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     ),
   );
 
-  for (const directory of [geminiHome, acpDirectory]) {
+  const effectiveAcpDirectory =
+    input.sharedAcpDirectory === undefined ? acpDirectory : path.resolve(input.sharedAcpDirectory);
+  for (const directory of [geminiHome, effectiveAcpDirectory]) {
     yield* fs
       .makeDirectory(directory, { recursive: true, mode: 0o700 })
       .pipe(
@@ -842,29 +915,41 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         );
     }
   }
+  if (input.sharedAcpDirectory !== undefined) {
+    yield* linkSharedAcpDirectory({
+      linkPath: acpDirectory,
+      targetPath: effectiveAcpDirectory,
+      platform,
+    });
+  }
   yield* fs
-    .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))
+    .writeFileString(
+      path.join(effectiveAcpDirectory, "settings.json"),
+      antigravityProfileSettings(auth),
+    )
     .pipe(
       Effect.mapError(() =>
         authSupportError("The Antigravity profile settings could not be written."),
       ),
     );
-  const skillsSync = yield* syncAntigravityUserSkillsConfig({
-    profileDirectory: geminiHome,
-    userHome,
-  });
-  yield* linkAntigravityUserConfig({
-    profileDirectory: geminiHome,
-    userHome,
-    platform,
-    linkSkillDirectories: skillsSync !== "synced",
-  });
-  if (platform === "win32") {
-    yield* copyAntigravityUserConfigFiles({
+  if (input.isolateUserConfig !== true && userHome !== undefined) {
+    const skillsSync = yield* syncAntigravityUserSkillsConfig({
       profileDirectory: geminiHome,
       userHome,
-      clearLegacySkillsCopy: skillsSync !== "failed",
     });
+    yield* linkAntigravityUserConfig({
+      profileDirectory: geminiHome,
+      userHome,
+      platform,
+      linkSkillDirectories: skillsSync !== "synced",
+    });
+    if (platform === "win32") {
+      yield* copyAntigravityUserConfigFiles({
+        profileDirectory: geminiHome,
+        userHome,
+        clearLegacySkillsCopy: skillsSync !== "failed",
+      });
+    }
   }
   return profile;
 });

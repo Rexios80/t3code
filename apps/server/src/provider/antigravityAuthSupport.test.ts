@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { GLOBAL_AGENTS_MD_MAX_BYTES } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -875,27 +876,116 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
-  it.effect("copies ~/.agents/AGENTS.md on Windows unless GEMINI.md matches it", () =>
+  it.effect(
+    "copies ~/.agents/AGENTS.md on Windows with the 32 KiB cap unless GEMINI.md matches it",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const sharedAgentsMd = path.join(userHome, ".agents", "AGENTS.md");
+        const geminiMd = path.join(userHome, ".gemini", "GEMINI.md");
+        const profileAgents = path.join(profileDirectory, "AGENTS.md");
+
+        yield* fs.makeDirectory(path.dirname(sharedAgentsMd), { recursive: true });
+        yield* fs.writeFileString(sharedAgentsMd, "Shared rule.\n");
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
+        expect(yield* fs.readFileString(profileAgents)).toBe("Shared rule.");
+
+        // Oversized AGENTS.md is capped to GLOBAL_AGENTS_MD_MAX_BYTES (32 KiB).
+        const oversized = "a".repeat(GLOBAL_AGENTS_MD_MAX_BYTES + 1_024);
+        yield* fs.writeFileString(sharedAgentsMd, oversized);
+        yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
+        const copiedOversized = yield* fs.readFileString(profileAgents);
+        expect(Buffer.byteLength(copiedOversized, "utf8")).toBe(GLOBAL_AGENTS_MD_MAX_BYTES);
+
+        // Deduplicates when GEMINI.md has matching content.
+        yield* fs.writeFileString(sharedAgentsMd, "Shared rule.\n");
+        yield* fs.makeDirectory(path.dirname(geminiMd), { recursive: true });
+        yield* fs.writeFileString(geminiMd, "Shared rule.\r\n");
+        yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
+        expect(yield* fs.exists(profileAgents)).toBe(false);
+      }),
+  );
+
+  it.effect("respects explicit empty HOME / USERPROFILE isolation when userHome is omitted", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
-      const userHome = path.join(temporaryDirectory, "home");
-      const profileDirectory = path.join(temporaryDirectory, "profile");
-      const sharedAgentsMd = path.join(userHome, ".agents", "AGENTS.md");
-      const geminiMd = path.join(userHome, ".gemini", "GEMINI.md");
-      const profileAgents = path.join(profileDirectory, "AGENTS.md");
+      const hostHome = path.join(temporaryDirectory, "host-home");
+      yield* fs.makeDirectory(path.join(hostHome, ".agents", "skills"), { recursive: true });
+      yield* fs.makeDirectory(path.join(hostHome, ".gemini", "config", "rules"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(path.join(hostHome, ".agents", "AGENTS.md"), "Host agents.\n");
+      yield* fs.writeFileString(path.join(hostHome, ".gemini", "GEMINI.md"), "Host gemini.\n");
 
-      yield* fs.makeDirectory(path.dirname(sharedAgentsMd), { recursive: true });
-      yield* fs.writeFileString(sharedAgentsMd, "Shared rule.\n");
+      const posixProfile = path.join(temporaryDirectory, "profile-posix");
+      yield* prepareAntigravityProfile({
+        profileDirectory: posixProfile,
+        platform: "darwin",
+        baseEnv: { ...process.env, HOME: "" },
+      }).pipe(Effect.provideService(HostProcess.HomeDirectory, hostHome));
+      expect(yield* fs.exists(path.join(posixProfile, "AGENTS.md"))).toBe(false);
+      expect(yield* fs.exists(path.join(posixProfile, "GEMINI.md"))).toBe(false);
+      expect(yield* fs.exists(path.join(posixProfile, "config"))).toBe(false);
 
-      yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
-      expect(yield* fs.readFileString(profileAgents)).toBe("Shared rule.\n");
-
-      yield* fs.makeDirectory(path.dirname(geminiMd), { recursive: true });
-      yield* fs.writeFileString(geminiMd, "Shared rule.\r\n");
-      yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
-      expect(yield* fs.exists(profileAgents)).toBe(false);
+      const winProfile = path.join(temporaryDirectory, "profile-win");
+      yield* prepareAntigravityProfile({
+        profileDirectory: winProfile,
+        platform: "win32",
+        baseEnv: { ...process.env, USERPROFILE: "", HOMEDRIVE: "", HOMEPATH: "" },
+      }).pipe(Effect.provideService(HostProcess.HomeDirectory, hostHome));
+      expect(yield* fs.exists(path.join(winProfile, "AGENTS.md"))).toBe(false);
+      expect(yield* fs.exists(path.join(winProfile, "GEMINI.md"))).toBe(false);
+      expect(yield* fs.exists(path.join(winProfile, "config"))).toBe(false);
     }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "isolates user config while linking shared antigravity-acp for text generation profiles",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const mainProfile = path.join(temporaryDirectory, "profile");
+        const textProfile = path.join(temporaryDirectory, "text-profile");
+        const sharedAcp = path.join(mainProfile, "antigravity-acp");
+
+        yield* fs.makeDirectory(path.join(userHome, ".agents", "skills"), { recursive: true });
+        yield* fs.writeFileString(path.join(userHome, ".agents", "AGENTS.md"), "Shared rule.\n");
+        yield* fs.makeDirectory(path.join(userHome, ".gemini", "config", "rules"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(path.join(userHome, ".gemini", "GEMINI.md"), "Gemini rule.\n");
+        yield* fs.makeDirectory(sharedAcp, { recursive: true });
+        yield* fs.writeFileString(path.join(sharedAcp, "antigravity-oauth-token"), "token-data");
+
+        const profile = yield* prepareAntigravityProfile({
+          profileDirectory: textProfile,
+          userHome,
+          isolateUserConfig: true,
+          sharedAcpDirectory: sharedAcp,
+        });
+        expect(
+          path.resolve(
+            path.dirname(profile.acpDirectory),
+            yield* fs.readLink(profile.acpDirectory),
+          ),
+        ).toBe(path.resolve(sharedAcp));
+        expect(
+          yield* fs.readFileString(path.join(profile.acpDirectory, "antigravity-oauth-token")),
+        ).toBe("token-data");
+        expect(yield* fs.exists(path.join(profile.acpDirectory, "settings.json"))).toBe(true);
+        expect(yield* fs.exists(path.join(textProfile, "AGENTS.md"))).toBe(false);
+        expect(yield* fs.exists(path.join(textProfile, "GEMINI.md"))).toBe(false);
+        expect(yield* fs.exists(path.join(textProfile, "config"))).toBe(false);
+      }),
   );
 });

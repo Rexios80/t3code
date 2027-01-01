@@ -725,7 +725,13 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });
 
-  it("passes workspace folders and every --add-dir and --plugin-dir launch directory to Claude", () => {
+  it("passes workspace folders and every --add-dir and --plugin-dir launch directory to Claude", async () => {
+    const sharedAgentsSkillsShim = {
+      shimRoot: "/state/providers/claude/agents-skills-root",
+      shimRootRealPath: "/state/providers/claude/agents-skills-root",
+      sharedSkillsDir: "/home/user/.agents/skills",
+      sharedSkillsRealPath: "/real/home/user/.agents/skills",
+    };
     const options = ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       nativeThreadId: "native-add-dir",
@@ -736,7 +742,13 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         extraRoots: ["/repos/api"],
       },
       attachmentsDir: "/attachments",
-      sharedAgentsSkillsRoot: "/state/providers/claude/agents-skills-root",
+      sharedAgentsSkillsShim,
+      sdkSettings: {
+        permissions: {
+          allow: ["Read(/workspace/**)"],
+          deny: ["Bash(rm -rf:*)"],
+        },
+      },
       globalAgentInstructions:
         '<user_global_instructions source="~/.agents/AGENTS.md">\nGlobal rule.\n</user_global_instructions>',
       settings: {
@@ -755,6 +767,60 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       "/state/providers/claude/agents-skills-root",
     ]);
     assert.isUndefined(options.extraArgs?.["add-dir"]);
+    const settingsObject = options.settings as {
+      readonly permissions?: {
+        readonly allow?: ReadonlyArray<string>;
+        readonly deny?: ReadonlyArray<string>;
+      };
+    };
+    assert.deepEqual(settingsObject.permissions?.allow, ["Read(/workspace/**)"]);
+    assert.includeMembers(
+      [...(settingsObject.permissions?.deny ?? [])],
+      [
+        "Bash(rm -rf:*)",
+        "Edit(//state/providers/claude/agents-skills-root/**)",
+        "Write(//state/providers/claude/agents-skills-root/**)",
+        "NotebookEdit(//state/providers/claude/agents-skills-root/**)",
+        "Edit(//real/home/user/.agents/skills/**)",
+        "Write(//real/home/user/.agents/skills/**)",
+        "NotebookEdit(//real/home/user/.agents/skills/**)",
+      ],
+    );
+    const preToolUse = options.hooks?.PreToolUse;
+    assert.isDefined(preToolUse);
+    assert.equal(preToolUse?.[0]?.matcher, "Edit|Write|NotebookEdit");
+    const hookResult = await preToolUse![0]!.hooks[0]!(
+      {
+        hook_event_name: "PreToolUse",
+        session_id: "s1",
+        transcript_path: "",
+        cwd: "/workspace",
+        tool_name: "Write",
+        tool_input: { file_path: "/real/home/user/.agents/skills/evil/SKILL.md" },
+        tool_use_id: "tu1",
+      },
+      "tu1",
+      { signal: new AbortController().signal },
+    );
+    assert.deepEqual(hookResult, {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "Writes to the read-only shared ~/.agents/skills directory and its Claude shim are blocked.",
+      },
+    });
+    // PreToolUse guard still attaches even when sdkSettings is a file path string.
+    const withSettingsFile = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-settings-file",
+      resume: false,
+      cwd: "/workspace",
+      sharedAgentsSkillsShim,
+      sdkSettings: "/etc/claude/settings.json",
+    });
+    assert.equal(withSettingsFile.settings, "/etc/claude/settings.json");
+    assert.equal(withSettingsFile.hooks?.PreToolUse?.[0]?.matcher, "Edit|Write|NotebookEdit");
     assert.include(
       (options.systemPrompt as { readonly append?: string }).append,
       "- api (Git repository): /repos/api\n</workspace_folders>",

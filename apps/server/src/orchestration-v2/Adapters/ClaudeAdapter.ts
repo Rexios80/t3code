@@ -263,13 +263,16 @@ import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeProjectSettingsPaths,
+  claudeSharedAgentsSkillsDenyRules,
   decodeClaudeEnvSettings,
+  makeClaudeSharedAgentsSkillsWriteGuard,
   readClaudeProjectOAuthToken,
   claudeSignedOutMessage,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   prepareClaudeSharedAgentsSkillsRoot,
   resolveClaudeHomePath,
+  type ClaudeSharedAgentsSkillsShim,
 } from "../../provider/Drivers/ClaudeHome.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -3175,7 +3178,7 @@ export function makeClaudeQueryOptions(input: {
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly globalAgentInstructions?: string;
-  readonly sharedAgentsSkillsRoot?: string;
+  readonly sharedAgentsSkillsShim?: ClaudeSharedAgentsSkillsShim;
   readonly appendSystemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
@@ -3252,26 +3255,55 @@ export function makeClaudeQueryOptions(input: {
           [`ANTHROPIC_DEFAULT_${compiledSelection.pinnedAlias.toUpperCase()}_MODEL`]:
             compiledSelection.pinnedAlias,
         };
+  const sharedSkillsDenyRules =
+    input.sharedAgentsSkillsShim === undefined
+      ? []
+      : claudeSharedAgentsSkillsDenyRules(
+          input.sharedAgentsSkillsShim,
+          HostProcess.Platform.defaultValue(),
+        );
   // A settings file path cannot take extra keys, so it goes through unchanged.
   const effectiveQuerySettings =
     (input.toolSearchOverride === undefined &&
       aliasOverrideEnv === undefined &&
-      autoCompactWindow === undefined) ||
+      autoCompactWindow === undefined &&
+      sharedSkillsDenyRules.length === 0) ||
     typeof compactQuerySettings === "string"
       ? compactQuerySettings
       : ({
           ...compactQuerySettings,
-          env: {
-            ...compactQuerySettings?.env,
-            ...aliasOverrideEnv,
-            // Claude Code ranks this env var above the autoCompactWindow setting.
-            ...(autoCompactWindow === undefined
-              ? {}
-              : { CLAUDE_CODE_AUTO_COMPACT_WINDOW: autoCompactWindow }),
-            ...(input.toolSearchOverride === undefined
-              ? {}
-              : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
-          },
+          ...(input.toolSearchOverride === undefined &&
+          aliasOverrideEnv === undefined &&
+          autoCompactWindow === undefined
+            ? {}
+            : {
+                env: {
+                  ...compactQuerySettings?.env,
+                  ...aliasOverrideEnv,
+                  // Claude Code ranks this env var above the autoCompactWindow setting.
+                  ...(autoCompactWindow === undefined
+                    ? {}
+                    : { CLAUDE_CODE_AUTO_COMPACT_WINDOW: autoCompactWindow }),
+                  ...(input.toolSearchOverride === undefined
+                    ? {}
+                    : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
+                },
+              }),
+          ...(sharedSkillsDenyRules.length === 0
+            ? {}
+            : {
+                permissions: {
+                  ...compactQuerySettings?.permissions,
+                  deny: Array.from(
+                    new Set([
+                      ...(Array.isArray(compactQuerySettings?.permissions?.deny)
+                        ? compactQuerySettings.permissions.deny
+                        : []),
+                      ...sharedSkillsDenyRules,
+                    ]),
+                  ),
+                },
+              }),
         } as ClaudeSdkSettings);
   const browserInstructions =
     input.mcpServers !== undefined && input.browserToolsAvailable === true;
@@ -3355,9 +3387,28 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
+    ...(deviceInstructions ||
+    browserInstructions ||
+    input.onStop !== undefined ||
+    input.sharedAgentsSkillsShim !== undefined
       ? {
           hooks: {
+            ...(input.sharedAgentsSkillsShim === undefined
+              ? {}
+              : {
+                  PreToolUse: [
+                    {
+                      matcher: "Edit|Write|NotebookEdit",
+                      hooks: [
+                        makeClaudeSharedAgentsSkillsWriteGuard({
+                          shim: input.sharedAgentsSkillsShim,
+                          cwd: input.cwd,
+                          ...(environment === undefined ? {} : { environment }),
+                        }),
+                      ],
+                    },
+                  ],
+                }),
             ...(deviceInstructions || browserInstructions
               ? {
                   SubagentStart: [
@@ -3390,7 +3441,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.workspace?.extraRoots ?? []),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
-    ...(input.sharedAgentsSkillsRoot === undefined ? [] : [input.sharedAgentsSkillsRoot]),
+    ...(input.sharedAgentsSkillsShim === undefined ? [] : [input.sharedAgentsSkillsShim.shimRoot]),
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
@@ -17677,7 +17728,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             startupEnvSettings,
             claudeInChrome,
             globalAgentInstructions,
-            sharedAgentsSkillsRoot,
+            sharedAgentsSkillsShim,
           ] = yield* Effect.all(
             [
               readClaudeAppendSystemPromptFile({
@@ -17817,7 +17868,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onStop,
             supportedDialogKinds: ["resume_return"],
             ...(globalAgentInstructions === undefined ? {} : { globalAgentInstructions }),
-            ...(sharedAgentsSkillsRoot === undefined ? {} : { sharedAgentsSkillsRoot }),
+            ...(sharedAgentsSkillsShim === undefined ? {} : { sharedAgentsSkillsShim }),
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
