@@ -110,6 +110,7 @@ import {
 } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useDeviceSupportEnabled, useThreadDevicePreviewCount } from "../../state/device.ts";
+import { useEnvironmentBatteryPercent } from "../settings/EnvironmentBattery.tsx";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { usePromptSuggestion } from "./usePromptSuggestion.ts";
 import { useCanMoveThreads } from "../../state/peerLinks.ts";
@@ -612,6 +613,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     shell.archivedAt === null &&
     threadCanChangeProject(shell);
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
+  const batteryPercent = useEnvironmentBatteryPercent(environmentId);
 
   const { cwd } = useThreadWorkspace(threadRef);
   const activeInspectorMode: ThreadInspectorMode = (() => {
@@ -1249,14 +1251,13 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       : null;
 
   const title = shell?.title ?? params.title;
+  const batterySuffix = batteryPercent === null ? null : `${batteryPercent}%`;
   // A running git action shows here, like apps/mobile's progress toast.
   const subtitle =
     gitMenu.busy ??
     (syncingMessages
       ? m(msg("Syncing messages…"))
-      : environmentLabel !== undefined
-        ? `${projectTitle} · ${environmentLabel}`
-        : projectTitle);
+      : [projectTitle, environmentLabel, batterySuffix].filter(Boolean).join(" · "));
   const header =
     titleMenu && Platform.OS === "ios" && !posture.startsWith("duo")
       ? iosThreadMenuTitle(

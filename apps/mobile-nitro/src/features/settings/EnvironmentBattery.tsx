@@ -10,6 +10,7 @@ import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   HostBatterySnapshot,
+  HostPressure,
   HostPressureLevel,
   HostResourcesSnapshot,
 } from "@t3tools/contracts/resourceTelemetry";
@@ -19,6 +20,8 @@ import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { useAppForeground } from "../../lib/screenState.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -26,27 +29,58 @@ import { useTheme } from "../../ui/theme.ts";
 
 const IDLE_HOST_RESOURCES_ATOM = Atom.make(AsyncResult.initial<HostResourcesSnapshot>());
 
+const selectHostBattery = (
+  result: AsyncResult.AsyncResult<HostResourcesSnapshot, unknown>,
+): HostBatterySnapshot | null => AsyncResult.getOrElse(result, () => null)?.battery ?? null;
+
+const selectHostBatteryPercent = (
+  result: AsyncResult.AsyncResult<HostResourcesSnapshot, unknown>,
+): number | null => selectHostBattery(result)?.percent ?? null;
+
+const selectHostPressure = (config: { readonly hostPressure?: HostPressure } | null) =>
+  config?.hostPressure;
+
 interface EnvironmentBatteryState {
   readonly battery: HostBatterySnapshot;
   readonly level: HostPressureLevel;
 }
 
-export function useEnvironmentBattery(
-  environmentId: EnvironmentId,
-): EnvironmentBatteryState | null {
+function useEnvironmentBatteryActive(environmentId: EnvironmentId): boolean {
+  const foreground = useAppForeground();
   const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
-  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const resourcesResult = useAtomValue(
-    canRead
+  const connected = useAtomValue(
+    environmentPresentations.presentationsAtom,
+    (presentations) => presentations.get(environmentId)?.connection.phase === "connected",
+  );
+  return foreground && canRead && connected;
+}
+
+export function useEnvironmentBatteryPercent(environmentId: EnvironmentId): number | null {
+  const active = useEnvironmentBatteryActive(environmentId);
+  return useAtomValue(
+    active
       ? serverEnvironment.liveHostResources({ environmentId, input: {} })
       : IDLE_HOST_RESOURCES_ATOM,
+    selectHostBatteryPercent,
   );
-  if (!canRead) return null;
-  const battery = AsyncResult.getOrElse(resourcesResult, () => null)?.battery ?? null;
+}
+
+function useEnvironmentBattery(environmentId: EnvironmentId): EnvironmentBatteryState | null {
+  const active = useEnvironmentBatteryActive(environmentId);
+  const hostPressure = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    selectHostPressure,
+  );
+  const battery = useAtomValue(
+    active
+      ? serverEnvironment.liveHostResources({ environmentId, input: {} })
+      : IDLE_HOST_RESOURCES_ATOM,
+    selectHostBattery,
+  );
   if (battery === null) return null;
   return {
     battery,
-    level: hostBatteryLevel(battery, config?.hostPressure),
+    level: hostBatteryLevel(battery, hostPressure),
   };
 }
 
