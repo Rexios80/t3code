@@ -11977,21 +11977,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           .replace(/\r?\n$/u, "")
           .split("/")
           .filter(Boolean);
-        let parentDir = input.cwd;
-        if (prefixSegments.length > 0) {
-          const ups = prefixSegments.map(() => "..");
-          const physicalRoot = path.resolve(
-            yield* fileSystem
-              .realPath(input.cwd)
-              .pipe(Effect.orElseSucceed(() => path.resolve(input.cwd))),
-            ...ups,
-          );
-          const rawRoot = path.resolve(input.cwd, ...ups);
-          const rawMatches =
-            (yield* fileSystem.realPath(rawRoot).pipe(Effect.orElseSucceed(() => null))) ===
-            physicalRoot;
-          parentDir = rawMatches ? rawRoot : physicalRoot;
-        }
+        const parentDir =
+          prefixSegments.length > 0
+            ? path.resolve(
+                yield* fileSystem
+                  .realPath(input.cwd)
+                  .pipe(Effect.orElseSucceed(() => path.resolve(input.cwd))),
+                ...prefixSegments.map(() => ".."),
+              )
+            : input.cwd;
         const commonDir = yield* resolveCommonDir.pipe(Effect.orElseSucceed(() => null));
         yield* worktreeBootstrapper.bootstrap({
           parentDir,
@@ -12804,7 +12798,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
     yield* FiberMap.remove(indexRefreshes, target);
-    yield* worktreeBootstrapper.cancel(target);
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
       cwd: input.cwd,

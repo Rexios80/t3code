@@ -111,9 +111,9 @@ const ANTIGRAVITY_BUILTIN_SLASH_COMMANDS = [
   "logout",
 ];
 const ANTIGRAVITY_SANDBOX_INSTRUCTIONS = `<antigravity_sandbox>
-Keep local repo checks and workspace formatting (\`git status\`/\`diff\`/\`log\`, \`git grep\`, \`dart format\`, \`dart analyze\`, \`dart\`/\`flutter pub get --offline\`, \`./node_modules/.bin/vp\`) inside the sandbox.
+Keep local read-only repo checks and workspace formatting/linting (\`git status\`/\`diff\`/\`log\`, \`git grep\`, local linters/formatters) inside the sandbox.
 For \`BypassSandbox: true\` calls, send a single bare, prefix-matchable command: never chain with \`&&\`/\`;\`, redirect with \`>\`, use heredocs, or prepend \`cd ... &&\`, \`PATH=\`, or \`date &&\` wrappers.
-Bypass the sandbox on the first try for commands that always fail or hang in the sandbox: \`flutter test\` (loopback WebSocket harness), \`flutter build\`, \`./gradlew\`, online \`dart\`/\`flutter pub get|upgrade|publish\` (DNS retry hangs), \`jaspr build\`, \`xcodebuild\`/\`xcrun\`, \`ffprobe\`/\`ffmpeg\`, \`wrangler\`, \`railway\`, \`firebase\`, \`gcloud\`, \`security\`, \`curl\`, bare \`vp\` when \`./node_modules/.bin/vp\` is unavailable, git/gh ops not covered by T3 tools, and explicit out-of-workspace scripts or user file ops.
+Bypass the sandbox on the first try for commands needing network access, loopback sockets, OS tooling/keychains, or out-of-workspace paths (e.g. \`curl\`, \`xcodebuild\`/\`xcrun\`, \`./gradlew\`, \`security\`, \`ffprobe\`/\`ffmpeg\`, online package installs/publishes, cloud deploy CLIs, git/gh ops not covered by T3 tools, and explicit out-of-workspace scripts or user file ops).
 </antigravity_sandbox>`;
 const ANTIGRAVITY_SESSION_SYSTEM_PROMPT_APPEND = `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${ANTIGRAVITY_SANDBOX_INSTRUCTIONS}`;
 
