@@ -684,4 +684,61 @@ describe("issue toolkit handlers", () => {
       }),
     ),
   );
+
+  it.effect("strips leading # from numeric and prefixed keys across issue handlers", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const seenKeys: Array<string> = [];
+        const recordKey = (key: string) => {
+          seenKeys.push(key);
+        };
+        const harness = yield* makeHarness({
+          issueOverrides: {
+            ...defaultIssueOverrides,
+            detail: (input) => {
+              recordKey(input.key);
+              return Effect.succeed({ ...detail, key: input.key });
+            },
+            linkMetadata: (input) => {
+              recordKey(input.key);
+              return Effect.succeed({ ...detail, key: input.key });
+            },
+            update: (input) => {
+              recordKey(input.key);
+              return Effect.void;
+            },
+            setState: (input) => {
+              recordKey(input.key);
+              return Effect.void;
+            },
+            comment: (input) => {
+              recordKey(input.key);
+              return Effect.void;
+            },
+          },
+        });
+
+        expect(yield* harness.call("read_issue", { key: "#3938" })).toMatchObject({ key: "3938" });
+        expect(
+          yield* harness.call("update_issue", { key: "# 3938", title: "Updated" }),
+        ).toMatchObject({
+          key: "3938",
+        });
+        expect(
+          yield* harness.call("set_issue_state", { key: "#3938", state: "closed" }),
+        ).toMatchObject({ key: "3938" });
+        expect(yield* harness.call("link_issue", { key: "#3938" })).toMatchObject({
+          key: "3938",
+          alreadyLinked: false,
+        });
+        expect(
+          yield* harness.call("comment_on_issue", { key: "#eng-7", body: "hi" }),
+        ).toMatchObject({
+          key: "ENG-7",
+        });
+        expect(yield* harness.call("read_issue", { key: "#" })).toMatchObject({ key: "#" });
+        expect(seenKeys).toEqual(["3938", "3938", "3938", "3938", "ENG-7", "#"]);
+      }),
+    ),
+  );
 });

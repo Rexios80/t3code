@@ -986,21 +986,35 @@ const make = Effect.gen(function* () {
       }
       const mergeDriver = parseSafeMergeDriverConfig(input.args);
       if (mergeDriver?.kind === "script") {
-        const candidatePath = path.resolve(cwd, mergeDriver.scriptPath);
+        const toplevelLines = yield* readGitOutputLines(cwd, ["rev-parse", "--show-toplevel"]);
+        if (toplevelLines[0] === undefined) {
+          return yield* failure(
+            "invalid_request",
+            `Merge driver script '${mergeDriver.scriptPath}' can only be registered inside a git work tree.`,
+          );
+        }
+        const repoRoot = yield* fileSystem
+          .realPath(toplevelLines[0])
+          .pipe(Effect.orElseSucceed(() => path.resolve(toplevelLines[0]!)));
+        // Git executes merge.<name>.driver from the repository top-level, not the invoking cwd.
+        const candidatePath = path.resolve(repoRoot, mergeDriver.scriptPath);
         const resolvedPath = yield* fileSystem
           .realPath(candidatePath)
           .pipe(
             Effect.mapError(() =>
               failure(
                 "invalid_request",
-                `Merge driver script '${mergeDriver.scriptPath}' does not exist inside this thread's checkout.`,
+                `Merge driver script '${mergeDriver.scriptPath}' does not exist inside the target git repository.`,
               ),
             ),
           );
-        if (!isWithinCheckout(resolvedPath, resolvedBase)) {
+        if (
+          !isWithinCheckout(resolvedPath, resolvedBase) ||
+          !isWithinCheckout(resolvedPath, repoRoot)
+        ) {
           return yield* failure(
             "invalid_request",
-            `Merge driver script '${mergeDriver.scriptPath}' is outside this thread's checkout ('${resolvedBase}').`,
+            `Merge driver script '${mergeDriver.scriptPath}' is outside the target git repository ('${repoRoot}').`,
           );
         }
         const stat = yield* fileSystem
@@ -1019,10 +1033,10 @@ const make = Effect.gen(function* () {
             `Merge driver script '${mergeDriver.scriptPath}' must be a regular file.`,
           );
         }
-        const repoRelPath = path.relative(resolvedBase, resolvedPath).split(path.sep).join("/");
+        const repoRelPath = path.relative(repoRoot, resolvedPath).split(path.sep).join("/");
         const [tracked, statusLines] = yield* Effect.all([
-          readGitOutputLines(resolvedBase, ["ls-tree", "--name-only", "HEAD", "--", repoRelPath]),
-          readGitOutputLines(resolvedBase, ["status", "--porcelain", "--", repoRelPath]),
+          readGitOutputLines(repoRoot, ["ls-tree", "--name-only", "HEAD", "--", repoRelPath]),
+          readGitOutputLines(repoRoot, ["status", "--porcelain", "--", repoRelPath]),
         ]);
         if (!tracked.includes(repoRelPath)) {
           return yield* failure(

@@ -609,14 +609,14 @@ export function validateGitExecArgs(
   ) {
     return "Arbitrary `--exec` / `-x` commands on `git rebase` are not allowed via `t3_git_exec`.";
   }
+  const isStashShow = subcommand === "stash" && rest[0] === "show";
   if (
     ["add", "checkout", "rebase", "reset", "restore", "stash"].includes(subcommand) &&
     options.some(
       (arg) =>
         hasShortFlag(arg, "i") ||
         matchesLongOptionPrefix(arg, "interactive") ||
-        hasShortFlag(arg, "p") ||
-        matchesLongOptionPrefix(arg, "patch"),
+        (!isStashShow && (hasShortFlag(arg, "p") || matchesLongOptionPrefix(arg, "patch"))),
     )
   ) {
     return `Interactive flags (\`-i\` / \`-p\`) are not supported in \`t3_git_exec\`.`;
