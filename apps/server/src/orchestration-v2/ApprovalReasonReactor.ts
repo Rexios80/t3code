@@ -24,6 +24,7 @@ import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -89,24 +90,7 @@ const MCP_QUALIFIED_TOOL_NAME = /^(?<server>[a-z][a-z0-9_-]*)\.(?<tool>[a-z][a-z
 const SHELL_CONTROL_CHARS = /[\u0000-\u0008\u000A-\u001F\u007F]/;
 const UNQUOTED_SHELL_METACHARS = /[;&|<>(){}$`\\!#*?[\]~^]/;
 const DOUBLE_QUOTED_SHELL_METACHARS = /[$`\\!]/;
-const URI_SCHEME_PREFIX = /^[a-z][a-z0-9+.-]*:/i;
-const POSITIVE_INT_PATTERN = /^[1-9]\d*$/;
 const NON_NEGATIVE_INT_PATTERN = /^\d+$/;
-const DART_TEST_REPORTERS = new Set([
-  "compact",
-  "expanded",
-  "failures-only",
-  "github",
-  "json",
-  "silent",
-]);
-const DART_ANALYZE_FORMATS = new Set(["default", "machine", "json"]);
-const DART_FORMAT_READ_ONLY_OUTPUTS = new Set(["show", "json", "none"]);
-const DART_FORMAT_SHOW_MODES = new Set(["all", "changed", "none"]);
-const DART_FORMAT_SUMMARIES = new Set(["line", "profile", "none"]);
-const DART_TEST_TIMEOUT_PATTERN = /^(?:none|\d+(?:\.\d+)?[smhx]?)$/i;
-const DART_TEST_SEED_PATTERN = /^(?:random|\d+)$/i;
-const DART_LANGUAGE_VERSION_PATTERN = /^(?:latest|\d+\.\d+)$/;
 const FFPROBE_PROBESIZE_PATTERN = /^\d+[KMG]?$/i;
 const SAFE_TEMP_MEDIA_PREFIXES = [
   "/tmp/",
@@ -119,19 +103,6 @@ const isNonEmptyValue = (value: string): boolean => value.length > 0;
 
 const hasParentTraversal = (value: string): boolean =>
   value.split(/[\\/]/).some((segment) => segment === "..");
-
-const isWorkspaceRelativePath = (value: string): boolean =>
-  value.length > 0 &&
-  !value.startsWith("/") &&
-  !value.startsWith("\\") &&
-  !value.startsWith("~") &&
-  !value.startsWith("=") &&
-  !value.startsWith("-") &&
-  !URI_SCHEME_PREFIX.test(value) &&
-  !hasParentTraversal(value);
-
-const isWorkspaceRelativeTestPath = (value: string): boolean =>
-  !value.includes("://") && isWorkspaceRelativePath(value.replace(/:\d+$/, ""));
 
 const normalizeAbsolutePosixPath = (value: string): string => {
   const segments = value.split("/").filter((segment) => segment.length > 0 && segment !== ".");
@@ -148,7 +119,7 @@ const isSafeLocalMediaPath = (value: string): boolean => {
     const normalized = normalizeAbsolutePosixPath(value);
     return SAFE_TEMP_MEDIA_PREFIXES.some((prefix) => normalized.startsWith(prefix));
   }
-  return isWorkspaceRelativePath(value);
+  return !value.startsWith("~") && !value.startsWith("=");
 };
 
 /**
@@ -212,14 +183,22 @@ const tokenizeBareShellCommand = (command: string): ReadonlyArray<string> | unde
 interface AllowedCommandArgSpec {
   readonly booleanFlags: ReadonlySet<string>;
   readonly valueFlags: ReadonlyMap<string, (value: string) => boolean>;
+  readonly pathValueFlags: ReadonlySet<string>;
   readonly isPositionalAllowed: (value: string) => boolean;
 }
 
 const parseAllowedCommandArgs = (
   args: ReadonlyArray<string>,
   spec: AllowedCommandArgSpec,
-): { readonly seenFlags: ReadonlySet<string>; readonly positionalCount: number } | undefined => {
+):
+  | {
+      readonly seenFlags: ReadonlySet<string>;
+      readonly positionalCount: number;
+      readonly filePaths: ReadonlyArray<string>;
+    }
+  | undefined => {
   const seenFlags = new Set<string>();
+  const filePaths: Array<string> = [];
   let positionalCount = 0;
   let afterDoubleDash = false;
 
@@ -230,15 +209,6 @@ const parseAllowedCommandArgs = (
       continue;
     }
     if (!afterDoubleDash && token.startsWith("-")) {
-      const equalsIndex = token.startsWith("--") ? token.indexOf("=") : -1;
-      if (equalsIndex !== -1) {
-        const flag = token.slice(0, equalsIndex);
-        const value = token.slice(equalsIndex + 1);
-        const validator = spec.valueFlags.get(flag);
-        if (validator === undefined || value.startsWith("-") || !validator(value)) return undefined;
-        seenFlags.add(flag);
-        continue;
-      }
       if (spec.booleanFlags.has(token)) {
         seenFlags.add(token);
         continue;
@@ -248,14 +218,16 @@ const parseAllowedCommandArgs = (
       const value = args[i + 1];
       if (value === undefined || value.startsWith("-") || !validator(value)) return undefined;
       seenFlags.add(token);
+      if (spec.pathValueFlags.has(token)) filePaths.push(value);
       i += 1;
       continue;
     }
     if (!spec.isPositionalAllowed(token)) return undefined;
     positionalCount += 1;
+    filePaths.push(token);
   }
 
-  return { seenFlags, positionalCount };
+  return { seenFlags, positionalCount, filePaths };
 };
 
 const FFPROBE_ARG_SPEC: AllowedCommandArgSpec = {
@@ -293,128 +265,29 @@ const FFPROBE_ARG_SPEC: AllowedCommandArgSpec = {
     ["-analyzeduration", (value) => NON_NEGATIVE_INT_PATTERN.test(value)],
     ["-i", isSafeLocalMediaPath],
   ]),
+  pathValueFlags: new Set(["-i"]),
   isPositionalAllowed: isSafeLocalMediaPath,
 };
 
-const SHARED_DART_TEST_VALUE_FLAGS: ReadonlyArray<readonly [string, (value: string) => boolean]> = [
-  ["--name", isNonEmptyValue],
-  ["-n", isNonEmptyValue],
-  ["--plain-name", isNonEmptyValue],
-  ["--tags", isNonEmptyValue],
-  ["-t", isNonEmptyValue],
-  ["--exclude-tags", isNonEmptyValue],
-  ["-x", isNonEmptyValue],
-  ["--reporter", (value) => DART_TEST_REPORTERS.has(value)],
-  ["-r", (value) => DART_TEST_REPORTERS.has(value)],
-  ["--concurrency", (value) => POSITIVE_INT_PATTERN.test(value)],
-  ["-j", (value) => POSITIVE_INT_PATTERN.test(value)],
-  ["--timeout", (value) => DART_TEST_TIMEOUT_PATTERN.test(value)],
-  ["--test-randomize-ordering-seed", (value) => DART_TEST_SEED_PATTERN.test(value)],
-];
-
-const FLUTTER_TEST_ARG_SPEC: AllowedCommandArgSpec = {
-  booleanFlags: new Set([
-    "--no-pub",
-    "--fail-fast",
-    "--run-skipped",
-    "--chain-stack-traces",
-    "--no-chain-stack-traces",
-    "--verbose",
-    "-v",
-    "--machine",
-    "--no-track-widget-creation",
-    "--track-widget-creation",
-    "--no-color",
-    "--color",
-    "--no-test-assets",
-    "-h",
-    "--help",
-  ]),
-  valueFlags: new Map(SHARED_DART_TEST_VALUE_FLAGS),
-  isPositionalAllowed: isWorkspaceRelativeTestPath,
-};
-
-const DART_TEST_ARG_SPEC: AllowedCommandArgSpec = {
-  booleanFlags: new Set([
-    "--fail-fast",
-    "--run-skipped",
-    "--chain-stack-traces",
-    "--no-chain-stack-traces",
-    "--verbose-trace",
-    "--no-color",
-    "--color",
-    "-h",
-    "--help",
-  ]),
-  valueFlags: new Map<string, (value: string) => boolean>([
-    ...SHARED_DART_TEST_VALUE_FLAGS,
-    ["--platform", (value) => value === "vm"],
-    ["-p", (value) => value === "vm"],
-  ]),
-  isPositionalAllowed: isWorkspaceRelativeTestPath,
-};
-
-const DART_ANALYZE_ARG_SPEC: AllowedCommandArgSpec = {
-  booleanFlags: new Set([
-    "--fatal-infos",
-    "--no-fatal-infos",
-    "--fatal-warnings",
-    "--no-fatal-warnings",
-    "-h",
-    "--help",
-  ]),
-  valueFlags: new Map<string, (value: string) => boolean>([
-    ["--format", (value) => DART_ANALYZE_FORMATS.has(value)],
-  ]),
-  isPositionalAllowed: isWorkspaceRelativePath,
-};
-
-const FLUTTER_ANALYZE_ARG_SPEC: AllowedCommandArgSpec = {
-  booleanFlags: new Set([
-    "--no-pub",
-    "--fatal-infos",
-    "--no-fatal-infos",
-    "--fatal-warnings",
-    "--no-fatal-warnings",
-    "--preamble",
-    "--no-preamble",
-    "--current-package",
-    "--no-current-package",
-    "--congratulate",
-    "--no-congratulate",
-    "-h",
-    "--help",
-  ]),
-  valueFlags: new Map(),
-  isPositionalAllowed: isWorkspaceRelativePath,
-};
-
-const DART_FORMAT_ARG_SPEC: AllowedCommandArgSpec = {
-  booleanFlags: new Set(["--set-exit-if-changed", "-h", "--help", "--version"]),
-  valueFlags: new Map<string, (value: string) => boolean>([
-    ["--output", (value) => DART_FORMAT_READ_ONLY_OUTPUTS.has(value)],
-    ["-o", (value) => DART_FORMAT_READ_ONLY_OUTPUTS.has(value)],
-    ["--show", (value) => DART_FORMAT_SHOW_MODES.has(value)],
-    ["--summary", (value) => DART_FORMAT_SUMMARIES.has(value)],
-    ["--line-length", (value) => POSITIVE_INT_PATTERN.test(value)],
-    ["-l", (value) => POSITIVE_INT_PATTERN.test(value)],
-    ["--page-width", (value) => POSITIVE_INT_PATTERN.test(value)],
-    ["--indent", (value) => NON_NEGATIVE_INT_PATTERN.test(value)],
-    ["-i", (value) => NON_NEGATIVE_INT_PATTERN.test(value)],
-    ["--language-version", (value) => DART_LANGUAGE_VERSION_PATTERN.test(value)],
-  ]),
-  isPositionalAllowed: isWorkspaceRelativePath,
-};
-
-const resolveTier1SafeCommand = (
+const parseTier1SafeCommand = (
   command: string | undefined,
   platform: NodeJS.Platform,
-): { readonly reason: string } | undefined => {
+): { readonly reason: string; readonly filePaths: ReadonlyArray<string> } | undefined => {
   // Tokenizer enforces POSIX shell quoting/expansion rules; keep Windows shells on Tier-2.
   if (platform === "win32" || !command) return undefined;
   const tokens = tokenizeBareShellCommand(command);
   if (tokens === undefined) return undefined;
 
+  // Re-check dequoted tokens and joined command so quote-splitting cannot bypass HARD_ASK_PATTERNS.
+  if (
+    isHardAskApproval(tokens.join(" "), undefined) ||
+    tokens.some((token) => isHardAskApproval(token, undefined))
+  ) {
+    return undefined;
+  }
+
+  // Only strictly read-only, non-code-executing local tools (never test runners, analyzers, or
+  // version wrappers like fvm that execute repo code/plugins outside the sandbox) belong in Tier 1.
   if (tokens[0] === "ffprobe") {
     const parsed = parseAllowedCommandArgs(tokens.slice(1), FFPROBE_ARG_SPEC);
     if (
@@ -428,54 +301,10 @@ const resolveTier1SafeCommand = (
     ) {
       return undefined;
     }
-    return { reason: "Read-only local command (ffprobe) auto-approved." };
-  }
-
-  const usesFvm = tokens[0] === "fvm";
-  const prefix = usesFvm ? "fvm " : "";
-  const rest = usesFvm ? tokens.slice(1) : tokens;
-  const binary = rest[0];
-  const subcommand = rest[1];
-  const args = rest.slice(2);
-
-  if (binary === "flutter" && subcommand === "test") {
-    if (parseAllowedCommandArgs(args, FLUTTER_TEST_ARG_SPEC) === undefined) return undefined;
-    return { reason: `Local test command (${prefix}flutter test) auto-approved.` };
-  }
-  if (binary === "dart" && subcommand === "test") {
-    if (parseAllowedCommandArgs(args, DART_TEST_ARG_SPEC) === undefined) return undefined;
-    return { reason: `Local test command (${prefix}dart test) auto-approved.` };
-  }
-  if (binary === "dart" && subcommand === "analyze") {
-    if (parseAllowedCommandArgs(args, DART_ANALYZE_ARG_SPEC) === undefined) return undefined;
-    return { reason: `Read-only local command (${prefix}dart analyze) auto-approved.` };
-  }
-  if (binary === "flutter" && subcommand === "analyze") {
-    const parsed = parseAllowedCommandArgs(args, FLUTTER_ANALYZE_ARG_SPEC);
-    if (
-      parsed === undefined ||
-      (!parsed.seenFlags.has("--no-pub") &&
-        !parsed.seenFlags.has("-h") &&
-        !parsed.seenFlags.has("--help"))
-    ) {
-      return undefined;
-    }
-    return { reason: `Read-only local command (${prefix}flutter analyze) auto-approved.` };
-  }
-  if (binary === "dart" && subcommand === "format") {
-    const parsed = parseAllowedCommandArgs(args, DART_FORMAT_ARG_SPEC);
-    const isHelpOrVersion =
-      parsed?.seenFlags.has("--version") === true ||
-      parsed?.seenFlags.has("-h") === true ||
-      parsed?.seenFlags.has("--help") === true;
-    const hasReadOnlyOutput = parsed?.seenFlags.has("--output") || parsed?.seenFlags.has("-o");
-    if (
-      parsed === undefined ||
-      (!isHelpOrVersion && (parsed.positionalCount === 0 || !hasReadOnlyOutput))
-    ) {
-      return undefined;
-    }
-    return { reason: `Read-only local command (${prefix}dart format) auto-approved.` };
+    return {
+      reason: "Read-only local command (ffprobe) auto-approved.",
+      filePaths: parsed.filePaths,
+    };
   }
 
   return undefined;
@@ -545,10 +374,25 @@ const isTrustedHumanInstruction = (
   !message.id.startsWith("approval-feedback:") &&
   message.text.trim().length > 0;
 
+const matchesHardAskPattern = (text: string): boolean =>
+  HARD_ASK_PATTERNS.some((pattern) => pattern.test(text));
+
 const isHardAskApproval = (prompt: string | undefined, appName: string | undefined): boolean => {
-  return HARD_ASK_PATTERNS.some(
-    (pattern) => pattern.test(prompt ?? "") || pattern.test(appName ?? ""),
-  );
+  if (matchesHardAskPattern(prompt ?? "") || matchesHardAskPattern(appName ?? "")) {
+    return true;
+  }
+  // Re-check POSIX-dequoted tokens so quote-splitting (e.g. `".e""nv"`, `id''_rsa`) cannot bypass
+  // HARD_ASK_PATTERNS for either Tier-1 or Tier-2 auto-approval.
+  if (prompt) {
+    const tokens = tokenizeBareShellCommand(prompt);
+    if (
+      tokens !== undefined &&
+      (matchesHardAskPattern(tokens.join(" ")) || tokens.some(matchesHardAskPattern))
+    ) {
+      return true;
+    }
+  }
+  return false;
 };
 
 const errorTagFromCause = (cause: Cause.Cause<unknown>): string => {
@@ -702,8 +546,102 @@ const make = Effect.gen(function* () {
   const textGeneration = yield* TextGeneration.TextGeneration;
   const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const hostPlatform = yield* HostProcess.Platform;
   const semaphore = yield* Semaphore.make(MAX_CONCURRENT_REASONS);
+
+  const isStrictlyInsideDir = (root: string, target: string): boolean => {
+    const relative = path.relative(root, target);
+    return (
+      relative.length > 0 &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
+  };
+
+  const verifyPathWithoutSymlinks = Effect.fn("ApprovalReasonReactor.verifyPathWithoutSymlinks")(
+    function* (
+      canonicalRoot: string,
+      relativeTail: string,
+    ): Effect.fn.Return<"ok" | "unsafe" | "unavailable"> {
+      const segments = relativeTail
+        .split("/")
+        .filter((segment) => segment.length > 0 && segment !== ".");
+      if (segments.length === 0 || segments.some((segment) => segment === "..")) {
+        return "unsafe";
+      }
+      let cursor = canonicalRoot;
+      for (let i = 0; i < segments.length; i += 1) {
+        cursor = path.join(cursor, segments[i]!);
+        const info = yield* fileSystem.lstat(cursor).pipe(Effect.orElseSucceed(() => undefined));
+        if (info === undefined) return "unavailable";
+        if (info.type === "SymbolicLink") return "unsafe";
+        const expectedType = i < segments.length - 1 ? "Directory" : "File";
+        if (info.type !== expectedType) return "unavailable";
+      }
+      const resolved = yield* fileSystem
+        .realPath(cursor)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (resolved === undefined) return "unavailable";
+      if (!isStrictlyInsideDir(canonicalRoot, resolved) || isHardAskApproval(resolved, undefined)) {
+        return "unsafe";
+      }
+      return "ok";
+    },
+  );
+
+  const resolveTier1SafeCommand = Effect.fn("ApprovalReasonReactor.resolveTier1SafeCommand")(
+    function* (
+      command: string | undefined,
+      cwd: string,
+    ): Effect.fn.Return<
+      | { readonly kind: "allow"; readonly reason: string }
+      | { readonly kind: "hard-ask" }
+      | undefined
+    > {
+      const candidate = parseTier1SafeCommand(command, hostPlatform);
+      if (candidate === undefined) return undefined;
+      if (candidate.filePaths.length === 0) {
+        return { kind: "allow", reason: candidate.reason };
+      }
+
+      const realCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => undefined));
+      if (realCwd === undefined) return undefined;
+
+      let sawUnavailable = false;
+      for (const filePath of candidate.filePaths) {
+        if (filePath.startsWith("/")) {
+          const normalized = normalizeAbsolutePosixPath(filePath);
+          const matchedPrefix = SAFE_TEMP_MEDIA_PREFIXES.find((prefix) =>
+            normalized.startsWith(prefix),
+          );
+          if (matchedPrefix === undefined) return { kind: "hard-ask" };
+          const prefixRoot = yield* fileSystem
+            .realPath(matchedPrefix.slice(0, -1))
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (prefixRoot === undefined) {
+            sawUnavailable = true;
+            continue;
+          }
+          const relativeTail = normalized.slice(matchedPrefix.length);
+          const verdict = yield* verifyPathWithoutSymlinks(prefixRoot, relativeTail);
+          if (verdict === "unsafe") return { kind: "hard-ask" };
+          if (verdict === "unavailable") sawUnavailable = true;
+        } else {
+          const candidatePath = path.resolve(realCwd, filePath);
+          if (!isStrictlyInsideDir(realCwd, candidatePath)) return { kind: "hard-ask" };
+          const relativeTail = path.relative(realCwd, candidatePath);
+          const verdict = yield* verifyPathWithoutSymlinks(realCwd, relativeTail);
+          if (verdict === "unsafe") return { kind: "hard-ask" };
+          if (verdict === "unavailable") sawUnavailable = true;
+        }
+      }
+
+      if (sawUnavailable) return undefined;
+      return { kind: "allow", reason: candidate.reason };
+    },
+  );
 
   const attempted = new Map<string, string>();
   const recordAttempt = (key: string, contentKey: string) => {
@@ -1015,11 +953,14 @@ const make = Effect.gen(function* () {
           : undefined;
         const tier1Decision =
           tier1ToolName !== undefined
-            ? { reason: `Read-only MCP tool (${tier1ToolName}) auto-approved.` }
+            ? ({
+                kind: "allow",
+                reason: `Read-only MCP tool (${tier1ToolName}) auto-approved.`,
+              } as const)
             : classifyAuto && matchedTool === undefined && !enriched.appName
-              ? resolveTier1SafeCommand(enriched.prompt, hostPlatform)
+              ? yield* resolveTier1SafeCommand(enriched.prompt, cwd)
               : undefined;
-        if (tier1Decision !== undefined) {
+        if (tier1Decision?.kind === "allow") {
           const write = yield* writeApprovalUpdate(threadId, initial, {
             reason: tier1Decision.reason,
           });
@@ -1030,13 +971,16 @@ const make = Effect.gen(function* () {
           }
           return;
         }
+        // Symlink/escape detections from Tier-1 path verification must not fall through to the
+        // text-only Tier-2 LLM classifier (which cannot inspect the filesystem).
+        const effectiveClassifyAuto = classifyAuto && tier1Decision?.kind !== "hard-ask";
         if (initial.reasonGenerating !== true) {
           const startWrite = yield* writeApprovalUpdate(threadId, initial, {
             reasonGenerating: true,
           });
           if (!startWrite.committed) continue;
         }
-        if (!classifyAuto && allowAutoReview) {
+        if (!effectiveClassifyAuto && allowAutoReview) {
           yield* escalateAutoReview(threadId, initial.requestId);
         }
 
@@ -1053,11 +997,11 @@ const make = Effect.gen(function* () {
             projectTitle: project.value.title,
             ...(threadTitle ? { threadTitle } : {}),
             ...(recentContext ? { recentContext } : {}),
-            ...(classifyAuto ? { classifyAuto: true } : {}),
-            ...(classifyAuto && userMessages ? { userMessages } : {}),
+            ...(effectiveClassifyAuto ? { classifyAuto: true } : {}),
+            ...(effectiveClassifyAuto && userMessages ? { userMessages } : {}),
             modelSelection: settings.textGenerationModelSelection,
             projectId: thread.projectId,
-            responseTimeout: classifyAuto ? "15 seconds" : "30 seconds",
+            responseTimeout: effectiveClassifyAuto ? "15 seconds" : "30 seconds",
           }),
         );
 
@@ -1071,7 +1015,7 @@ const make = Effect.gen(function* () {
 
         const write = yield* writeApprovalUpdate(threadId, current, { reason: result.reason });
         if (write.committed) {
-          if (classifyAuto && stillAllowed && result.decision === "allow") {
+          if (effectiveClassifyAuto && stillAllowed && result.decision === "allow") {
             const approved = yield* dispatchAutoApprove(threadId, current);
             if (!approved) {
               yield* escalateAutoReview(threadId, current.requestId);
@@ -1080,7 +1024,7 @@ const make = Effect.gen(function* () {
             if (stillAllowed) {
               yield* escalateAutoReview(threadId, current.requestId);
             }
-            if (classifyAuto) {
+            if (effectiveClassifyAuto) {
               yield* Effect.logDebug("Classifier escalated runtime request to user", {
                 threadId,
                 requestId: current.requestId,

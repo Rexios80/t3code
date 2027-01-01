@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -168,6 +169,109 @@ describe("AntigravityWorktreeGrants", () => {
         const rootWt = yield* addGitWorktree(repoA, path.join(root, "root-wt"), "feat/root-wt");
         yield* addGitWorktree(repoB, path.join(rootWt, "nested-beta"), "feat/root-wt");
         expect(yield* resolveWorkspaceGitCommonDirs(rootWt)).toEqual([commonA, commonB].toSorted());
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "rejects crafted .git files, .git/commondir directories, symlinked worktree admin dirs, world-writable common dirs, and grant-syntax-breaking paths",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-ag-grants-security-" }),
+        );
+        const victimRepo = path.join(root, "victim");
+        const victimCommon = yield* createGitRepoWithCommit(victimRepo);
+        yield* addGitWorktree(victimRepo, path.join(root, "victim-legit-wt"), "feat/legit");
+
+        // 1. Crafted `.git` file pointing directly to another repo's `.git` (gitDir === commonDir).
+        const spoofDirect = path.join(root, "spoof-direct");
+        yield* fs.makeDirectory(spoofDirect, { recursive: true });
+        yield* fs.writeFileString(path.join(spoofDirect, ".git"), `gitdir: ${victimCommon}\n`);
+        expect(yield* resolveWorkspaceGitCommonDirs(spoofDirect)).toEqual([]);
+
+        // 2. Crafted `.git` file pointing to another repo's real worktree admin dir (fails bidirectional back-ref).
+        const spoofWorktreeAdmin = path.join(root, "spoof-worktree-admin");
+        yield* fs.makeDirectory(spoofWorktreeAdmin, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(spoofWorktreeAdmin, ".git"),
+          `gitdir: ${path.join(victimCommon, "worktrees", "victim-legit-wt")}\n`,
+        );
+        expect(yield* resolveWorkspaceGitCommonDirs(spoofWorktreeAdmin)).toEqual([]);
+
+        // 3. Crafted `.git` directory containing `commondir` pointing to an external repo (root and subdir).
+        const spoofCommonDir = path.join(root, "spoof-commondir");
+        const spoofCommonSubdir = path.join(spoofCommonDir, "nested");
+        yield* fs.makeDirectory(path.join(spoofCommonDir, ".git"), { recursive: true });
+        yield* fs.makeDirectory(spoofCommonSubdir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(spoofCommonDir, ".git", "HEAD"),
+          "ref: refs/heads/main\n",
+        );
+        yield* fs.writeFileString(
+          path.join(spoofCommonDir, ".git", "commondir"),
+          `${victimCommon}\n`,
+        );
+        expect(yield* resolveWorkspaceGitCommonDirs(spoofCommonDir)).toEqual([]);
+        expect(yield* resolveWorkspaceGitCommonDirs(spoofCommonSubdir)).toEqual([]);
+
+        // 4. Symlink hop inside `<commonDir>/worktrees/`.
+        const realAdminDir = path.join(root, "external-admin-dir");
+        const symlinkWt = path.join(root, "symlink-wt");
+        yield* fs.makeDirectory(realAdminDir, { recursive: true });
+        yield* fs.makeDirectory(symlinkWt, { recursive: true });
+        yield* fs.writeFileString(path.join(realAdminDir, "HEAD"), "ref: refs/heads/main\n");
+        yield* fs.writeFileString(path.join(realAdminDir, "commondir"), `${victimCommon}\n`);
+        yield* fs.writeFileString(
+          path.join(realAdminDir, "gitdir"),
+          `${path.join(symlinkWt, ".git")}\n`,
+        );
+        const symlinkedAdminEntry = path.join(victimCommon, "worktrees", "symlink-admin");
+        yield* fs.symlink(realAdminDir, symlinkedAdminEntry);
+        yield* fs.writeFileString(path.join(symlinkWt, ".git"), `gitdir: ${symlinkedAdminEntry}\n`);
+        expect(yield* resolveWorkspaceGitCommonDirs(symlinkWt)).toEqual([]);
+
+        // 4b. Nested admin dir at depth > 1 under `<commonDir>/worktrees/` must be rejected.
+        const nestedAdminDir = path.join(victimCommon, "worktrees", "nested", "forged");
+        const nestedForgedWt = path.join(root, "nested-forged-wt");
+        yield* fs.makeDirectory(nestedAdminDir, { recursive: true });
+        yield* fs.makeDirectory(nestedForgedWt, { recursive: true });
+        yield* fs.writeFileString(path.join(nestedAdminDir, "HEAD"), "ref: refs/heads/main\n");
+        yield* fs.writeFileString(path.join(nestedAdminDir, "commondir"), "../../..\n");
+        yield* fs.writeFileString(
+          path.join(nestedAdminDir, "gitdir"),
+          `${path.join(nestedForgedWt, ".git")}\n`,
+        );
+        yield* fs.writeFileString(path.join(nestedForgedWt, ".git"), `gitdir: ${nestedAdminDir}\n`);
+        expect(yield* resolveWorkspaceGitCommonDirs(nestedForgedWt)).toEqual([]);
+
+        // 5. World-writable common dir (mode & 0o002 !== 0 on POSIX).
+        const worldWritableRepo = path.join(root, "world-writable-repo");
+        const worldWritableCommon = yield* createGitRepoWithCommit(worldWritableRepo);
+        const worldWritableWt = yield* addGitWorktree(
+          worldWritableRepo,
+          path.join(root, "world-writable-wt"),
+          "feat/world",
+        );
+        const platform = yield* HostProcess.Platform;
+        if (platform !== "win32") {
+          yield* fs.chmod(worldWritableCommon, 0o777);
+          expect(yield* resolveWorkspaceGitCommonDirs(worldWritableWt)).toEqual([]);
+          yield* fs.chmod(worldWritableCommon, 0o755);
+        }
+
+        // 6. Common dir containing `)` must never be granted or formatted into `read_file(...)`.
+        const parenRepo = path.join(root, "evil),write_file(repo");
+        yield* createGitRepoWithCommit(parenRepo);
+        const parenWt = yield* addGitWorktree(parenRepo, path.join(root, "paren-wt"), "feat/paren");
+        expect(yield* resolveWorkspaceGitCommonDirs(parenWt)).toEqual([]);
+        const profileDir = path.join(root, "profile-security");
+        yield* ensureAntigravityProfileWorktreeGrants({
+          profileDirectory: profileDir,
+          workspaceDir: parenWt,
+        });
+        expect(yield* fs.exists(path.join(profileDir, "config", "config.json"))).toBe(false);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 

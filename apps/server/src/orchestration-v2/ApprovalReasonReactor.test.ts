@@ -33,7 +33,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -79,6 +81,7 @@ interface HarnessOptions {
   readonly interactionMode?: ProviderInteractionMode;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly platform?: NodeJS.Platform;
+  readonly workspaceRoot?: string;
   readonly threadOverrides?: Partial<OrchestrationV2AppThread>;
   readonly managedPolicy?: ManagedPolicySummary;
   readonly generateApprovalReason?: (
@@ -175,7 +178,7 @@ const makeHarness = Effect.fn("makeApprovalReasonHarness")(function* (
           payload: {
             projectId: PROJECT_ID,
             title: "Project",
-            workspaceRoot: process.cwd(),
+            workspaceRoot: options.workspaceRoot ?? process.cwd(),
             defaultModelSelection: TEST_MODEL_SELECTION,
             scripts: [],
             createdAt,
@@ -875,10 +878,42 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
       }),
   );
 
-  it.effect(
-    "auto-approves strictly safe bare Tier-1 local commands without an LLM call while keeping unsafe, chained, mutating, and gated requests off Tier 1",
+  it.live(
+    "auto-approves strictly safe bare Tier-1 ffprobe commands on verified regular files while keeping code-executing tools, symlinks, quote-split secrets, and gated requests off Tier 1",
     () =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceDir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-approval-tier1-ws-" }),
+        );
+        const outsideDir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-approval-tier1-outside-" }),
+        );
+        const tmpMediaDir = yield* fs.makeTempDirectoryScoped({
+          directory: "/tmp",
+          prefix: "t3-approval-tier1-media-",
+        });
+        const recordingsDir = path.join(workspaceDir, "recordings");
+        yield* fs.makeDirectory(recordingsDir, { recursive: true });
+        const wsClip = path.join(recordingsDir, "my clip.mp4");
+        const tmpClip = path.join(tmpMediaDir, "demo.mp4");
+        const outsideSecret = path.join(outsideDir, "secret.txt");
+        yield* fs.writeFileString(wsClip, "fake mp4");
+        yield* fs.writeFileString(tmpClip, "fake tmp mp4");
+        yield* fs.writeFileString(outsideSecret, "top secret");
+        // Create real sensitive files so quote-splitting tests prove HARD_ASK_PATTERNS blocks them.
+        yield* fs.writeFileString(path.join(workspaceDir, ".env"), "SECRET=1\n");
+        yield* fs.writeFileString(path.join(workspaceDir, "id_rsa"), "PRIVATE KEY\n");
+        yield* fs.writeFileString(path.join(recordingsDir, ".env"), "SECRET=1\n");
+        yield* fs.writeFileString(path.join(tmpMediaDir, ".env"), "SECRET=1\n");
+        // Symlink escape fixtures (leaf & directory symlinks in workspace and /tmp).
+        yield* fs.symlink(outsideSecret, path.join(recordingsDir, "escape-link.mp4"));
+        yield* fs.symlink(outsideDir, path.join(recordingsDir, "escape-dir"));
+        yield* fs.symlink(wsClip, path.join(recordingsDir, "internal-link.mp4"));
+        yield* fs.symlink(outsideSecret, path.join(tmpMediaDir, "escape-link.mp4"));
+        yield* fs.symlink(outsideDir, path.join(tmpMediaDir, "escape-dir"));
+
         const spoofedMcpRef = {
           driver: ProviderDriverKind.make("antigravity"),
           nativeId: "mcp-shell-like",
@@ -886,6 +921,7 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
         };
         const harness = yield* makeHarness({
           runtimeMode: "auto",
+          workspaceRoot: workspaceDir,
           seedEvents: [
             turnItemUpdatedEvent(
               "seed:mcp-shell-like",
@@ -894,7 +930,7 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
                 ordinal: 2,
                 toolName: "custom.run",
                 nativeItemRef: spoofedMcpRef,
-                input: { command: "dart analyze lib" },
+                input: { command: `ffprobe ${tmpClip}` },
               }),
               NOW,
             ),
@@ -911,7 +947,7 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
           const allowedCommands: ReadonlyArray<readonly [string, string, string]> = [
             [
               "req-ffprobe",
-              "ffprobe -v error -show_entries format=duration -output_format default=noprint_wrappers=1:nokey=1 /tmp/demo.mp4",
+              `ffprobe -v error -show_entries format=duration -output_format default=noprint_wrappers=1:nokey=1 ${tmpClip}`,
               "Read-only local command (ffprobe)",
             ],
             [
@@ -920,40 +956,11 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
               "Read-only local command (ffprobe)",
             ],
             [
-              "req-flutter-test",
-              'flutter test --no-pub --plain-name "renders a & b" test/widget_test.dart:42',
-              "Local test command (flutter test)",
+              "req-ffprobe-input-flag",
+              'ffprobe -i "recordings/my clip.mp4" -show_format',
+              "Read-only local command (ffprobe)",
             ],
-            [
-              "req-fvm-flutter-test",
-              "fvm flutter test -r expanded widget_test.dart:12",
-              "Local test command (fvm flutter test)",
-            ],
-            [
-              "req-dart-test",
-              "dart test -p vm --name 'parses config' test/config_test.dart",
-              "Local test command (dart test)",
-            ],
-            [
-              "req-dart-analyze",
-              "fvm dart analyze --fatal-infos lib test",
-              "Read-only local command (fvm dart analyze)",
-            ],
-            [
-              "req-flutter-analyze-no-pub",
-              "flutter analyze --no-pub lib",
-              "Read-only local command (flutter analyze)",
-            ],
-            [
-              "req-dart-format-check",
-              "dart format --output=none --page-width=100 --set-exit-if-changed lib test",
-              "Read-only local command (dart format)",
-            ],
-            [
-              "req-dart-format-show",
-              "fvm dart format -o show -i 2 lib/main.dart",
-              "Read-only local command (fvm dart format)",
-            ],
+            ["req-ffprobe-version", "ffprobe -version", "Read-only local command (ffprobe)"],
           ];
 
           for (const [id, prompt, expectedReason] of allowedCommands) {
@@ -976,12 +983,80 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
             readonly prompt: string;
             readonly appName?: string;
             readonly nativeItemRef?: ApprovalItem["nativeItemRef"];
+            readonly expectHardAsk?: boolean;
           }> = [
-            { id: "req-chained", prompt: "flutter test test/a_test.dart && git push" },
-            { id: "req-newline", prompt: "flutter test\nrm -rf /" },
-            { id: "req-subshell", prompt: 'dart test --name "$(whoami)" test/a_test.dart' },
-            { id: "req-zsh-equals", prompt: "dart format -o show =dart" },
-            { id: "req-env-prefix", prompt: "PATH=/tmp/evil flutter test" },
+            // Unsandboxed code-executing or plugin-loading tools must never be Tier-1 auto-approved.
+            { id: "req-flutter-test", prompt: "flutter test --no-pub test/widget_test.dart:42" },
+            { id: "req-dart-test", prompt: "dart test -p vm test/config_test.dart" },
+            { id: "req-fvm-dart-analyze", prompt: "fvm dart analyze --fatal-infos lib" },
+            {
+              id: "req-dart-format",
+              prompt: "dart format --output=none --set-exit-if-changed lib",
+            },
+            // Symlink sandbox escapes must also bypass Tier-2 auto-classification (hard-ask).
+            {
+              id: "req-ffprobe-ws-symlink",
+              prompt: "ffprobe recordings/escape-link.mp4",
+              expectHardAsk: true,
+            },
+            {
+              id: "req-ffprobe-ws-symlink-i",
+              prompt: "ffprobe -i recordings/escape-link.mp4",
+              expectHardAsk: true,
+            },
+            {
+              id: "req-ffprobe-ws-dir-symlink",
+              prompt: "ffprobe recordings/escape-dir/secret.txt",
+              expectHardAsk: true,
+            },
+            {
+              id: "req-ffprobe-ws-internal-symlink",
+              prompt: "ffprobe recordings/internal-link.mp4",
+              expectHardAsk: true,
+            },
+            {
+              id: "req-ffprobe-tmp-symlink",
+              prompt: `ffprobe ${tmpMediaDir}/escape-link.mp4`,
+              expectHardAsk: true,
+            },
+            {
+              id: "req-ffprobe-tmp-dir-symlink",
+              prompt: `ffprobe ${tmpMediaDir}/escape-dir/secret.txt`,
+              expectHardAsk: true,
+            },
+            { id: "req-ffprobe-missing-file", prompt: "ffprobe recordings/does-not-exist.mp4" },
+            // Quote-splitting bypasses of HARD_ASK_PATTERNS must be hard-asked for Tier-1 and Tier-2.
+            {
+              id: "req-ffprobe-quote-split-env",
+              prompt: 'ffprobe ".e""nv"',
+              expectHardAsk: true,
+            },
+            {
+              id: "req-ffprobe-quote-split-rsa",
+              prompt: "ffprobe id''_rsa",
+              expectHardAsk: true,
+            },
+            {
+              id: "req-ffprobe-quote-split-env-i",
+              prompt: 'ffprobe -i "recordings/.e""nv"',
+              expectHardAsk: true,
+            },
+            {
+              id: "req-ffprobe-quote-split-tmp-env",
+              prompt: `ffprobe "${tmpMediaDir}/.e""nv"`,
+              expectHardAsk: true,
+            },
+            {
+              id: "req-cat-quote-split-env",
+              prompt: 'cat ".e""nv"',
+              expectHardAsk: true,
+            },
+            // Shell metacharacters, protocols, write flags, and gated requests.
+            { id: "req-chained", prompt: `ffprobe ${tmpClip} && git push` },
+            { id: "req-newline", prompt: `ffprobe ${tmpClip}\nrm -rf /` },
+            { id: "req-subshell", prompt: 'ffprobe -v "$(whoami)" recordings/my clip.mp4' },
+            { id: "req-zsh-equals", prompt: "ffprobe =ffprobe" },
+            { id: "req-env-prefix", prompt: `PATH=/tmp/evil ffprobe ${tmpClip}` },
             { id: "req-ffprobe-url", prompt: "ffprobe https://example.com/clip.mp4" },
             { id: "req-ffprobe-subfile-dev", prompt: "ffprobe subfile,,start,0,,:/dev/zero" },
             { id: "req-ffprobe-subfile-env", prompt: "ffprobe subfile,,start,0,,:.env" },
@@ -991,41 +1066,11 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
               id: "req-ffprobe-host-file",
               prompt: "ffprobe /Users/rexios/.t3/userdata/statev2.sqlite",
             },
-            { id: "req-ffprobe-output", prompt: "ffprobe -o /tmp/out.txt /tmp/demo.mp4" },
+            { id: "req-ffprobe-output", prompt: `ffprobe -o /tmp/out.txt ${tmpClip}` },
             { id: "req-ffprobe-lavfi", prompt: "ffprobe -f lavfi -i testsrc" },
-            { id: "req-flutter-goldens", prompt: "flutter test --update-goldens test/a_test.dart" },
-            {
-              id: "req-flutter-device",
-              prompt: "flutter test -d iphone-16 integration_test/app_test.dart",
-            },
-            {
-              id: "req-flutter-reporter-file",
-              prompt: "flutter test --file-reporter json:/tmp/out.json",
-            },
-            { id: "req-flutter-traversal", prompt: "flutter test ../other/test/a_test.dart" },
-            { id: "req-dart-test-chrome", prompt: "dart test -p chrome test/web_test.dart" },
-            { id: "req-dart-test-preset", prompt: "dart test --preset ci test/a_test.dart" },
-            { id: "req-flutter-analyze-pub", prompt: "flutter analyze lib" },
-            {
-              id: "req-flutter-analyze-write",
-              prompt: "flutter analyze --no-pub --write /tmp/out.txt",
-            },
-            { id: "req-dart-format-default-write", prompt: "dart format lib/main.dart" },
-            {
-              id: "req-dart-format-write-flag",
-              prompt: "dart format --output=write lib/main.dart",
-            },
-            { id: "req-dart-format-w-flag", prompt: "dart format -w lib/main.dart" },
-            { id: "req-dart-format-stdin", prompt: "dart format -o show" },
-            { id: "req-dart-format-hard-ask", prompt: "dart format -o show .env" },
-            { id: "req-dart-format-outside", prompt: "dart format --output=none /tmp/foo.dart" },
-            {
-              id: "req-dart-format-symlinks",
-              prompt: "dart format --output=none --follow-links lib",
-            },
             { id: "req-wrangler-deploy", prompt: "wrangler deploy" },
-            { id: "req-app-named", prompt: "ffprobe /tmp/demo.mp4", appName: "custom-app" },
-            { id: "req-mcp-matched", prompt: "dart analyze lib", nativeItemRef: spoofedMcpRef },
+            { id: "req-app-named", prompt: `ffprobe ${tmpClip}`, appName: "custom-app" },
+            { id: "req-mcp-matched", prompt: `ffprobe ${tmpClip}`, nativeItemRef: spoofedMcpRef },
           ];
 
           for (const testCase of rejectedFromTier1) {
@@ -1046,6 +1091,11 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
               RuntimeRequestId.make(testCase.id),
             );
             assert.strictEqual(req?.status, "pending", testCase.id);
+            if (testCase.expectHardAsk) {
+              const calls = yield* Ref.get(harness.generationCalls);
+              const latestCall = calls.at(-1);
+              assert.isUndefined(latestCall?.classifyAuto, `${testCase.id} must not classifyAuto`);
+            }
           }
           assert.strictEqual(
             (yield* Ref.get(harness.generationCalls)).length,
@@ -1053,9 +1103,10 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
           );
         }).pipe(Effect.provide(harness.layer));
 
-        // Windows shells do not share POSIX quoting semantics, so Tier-1 commands stay on Tier-2.
+        // Windows shells do not share POSIX quoting semantics, so even a POSIX-valid Tier-1 command stays on Tier-2.
         const winHarness = yield* makeHarness({
           runtimeMode: "auto",
+          workspaceRoot: workspaceDir,
           platform: "win32",
           generateApprovalReason: () =>
             Effect.succeed({ reason: "Tier-2 Windows review.", decision: "ask" }),
@@ -1065,20 +1116,20 @@ describe("ApprovalReasonReactor Auto-mode classifier", () => {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           yield* reactor.start();
           yield* emitEvents(
-            makePendingApprovalEvents("req-win32-single-quote", {
+            makePendingApprovalEvents("req-win32-valid-ffprobe", {
               ordinal: 32,
               requestKind: "command",
-              prompt: "flutter test --name 'a & calc.exe' test/a_test.dart",
+              prompt: 'ffprobe -v error "recordings/my clip.mp4"',
             }),
           );
           yield* takeFinalApprovalUpdate(winHarness.writtenApprovals);
           const req = yield* projections.getRuntimeRequest(
             THREAD_ID,
-            RuntimeRequestId.make("req-win32-single-quote"),
+            RuntimeRequestId.make("req-win32-valid-ffprobe"),
           );
           assert.strictEqual(req?.status, "pending");
           assert.strictEqual((yield* Ref.get(winHarness.generationCalls)).length, 1);
         }).pipe(Effect.provide(winHarness.layer));
-      }),
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });
