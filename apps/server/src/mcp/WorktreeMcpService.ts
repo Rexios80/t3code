@@ -984,8 +984,17 @@ const make = Effect.gen(function* () {
           );
         }
       }
+      const allowHooks =
+        TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+        "permitted";
       const mergeDriver = parseSafeMergeDriverConfig(input.args);
       if (mergeDriver?.kind === "script") {
+        if (!allowHooks) {
+          return yield* failure(
+            "invalid_request",
+            "Registering a script-based `merge.<name>.driver` via `t3_git_exec` requires Full access (project commands permitted).",
+          );
+        }
         const toplevelLines = yield* readGitOutputLines(cwd, ["rev-parse", "--show-toplevel"]);
         if (toplevelLines[0] === undefined) {
           return yield* failure(
@@ -998,6 +1007,48 @@ const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed(() => path.resolve(toplevelLines[0]!)));
         // Git executes merge.<name>.driver from the repository top-level, not the invoking cwd.
         const candidatePath = path.resolve(repoRoot, mergeDriver.scriptPath);
+        if (
+          !isWithinCheckout(candidatePath, resolvedBase) ||
+          !isWithinCheckout(candidatePath, repoRoot)
+        ) {
+          return yield* failure(
+            "invalid_request",
+            `Merge driver script '${mergeDriver.scriptPath}' is outside the target git repository ('${repoRoot}').`,
+          );
+        }
+        // Walk downward from canonical `repoRoot` so no segment (including symlinks pointing back
+        // to `repoRoot` or external absolute symlink prefixes) can be repointed after registration.
+        const relSegments = path.relative(repoRoot, candidatePath).split(path.sep);
+        if (
+          relSegments.length === 0 ||
+          relSegments.some((segment) => segment === "" || segment === "." || segment === "..")
+        ) {
+          return yield* failure(
+            "invalid_request",
+            `Merge driver script '${mergeDriver.scriptPath}' must be a regular file inside the target git repository.`,
+          );
+        }
+        let cursor = repoRoot;
+        for (let i = 0; i < relSegments.length; i += 1) {
+          cursor = path.join(cursor, relSegments[i]!);
+          const info = yield* fileSystem
+            .lstat(cursor)
+            .pipe(
+              Effect.mapError(() =>
+                failure(
+                  "invalid_request",
+                  `Merge driver script '${mergeDriver.scriptPath}' does not exist inside the target git repository.`,
+                ),
+              ),
+            );
+          const expectedType = i < relSegments.length - 1 ? "Directory" : "File";
+          if (info.type !== expectedType) {
+            return yield* failure(
+              "invalid_request",
+              `Merge driver script '${mergeDriver.scriptPath}' must be a regular file without symlinks.`,
+            );
+          }
+        }
         const resolvedPath = yield* fileSystem
           .realPath(candidatePath)
           .pipe(
@@ -1015,22 +1066,6 @@ const make = Effect.gen(function* () {
           return yield* failure(
             "invalid_request",
             `Merge driver script '${mergeDriver.scriptPath}' is outside the target git repository ('${repoRoot}').`,
-          );
-        }
-        const stat = yield* fileSystem
-          .stat(resolvedPath)
-          .pipe(
-            Effect.mapError(() =>
-              failure(
-                "invalid_request",
-                `Merge driver script '${mergeDriver.scriptPath}' is not readable.`,
-              ),
-            ),
-          );
-        if (stat.type !== "File") {
-          return yield* failure(
-            "invalid_request",
-            `Merge driver script '${mergeDriver.scriptPath}' must be a regular file.`,
           );
         }
         const repoRelPath = path.relative(repoRoot, resolvedPath).split(path.sep).join("/");
@@ -1051,9 +1086,6 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      const allowHooks =
-        TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
-        "permitted";
       const isForkPush = (() => {
         if (pushTarget === null) return false;
         if (rawPushRemoteKey !== null) return true;

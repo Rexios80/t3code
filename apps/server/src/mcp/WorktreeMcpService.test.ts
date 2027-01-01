@@ -82,6 +82,7 @@ const scope: McpInvocationContext.McpInvocationScope = {
 
 interface ThreadFixture {
   readonly linkOrigin?: OrchestrationV2ThreadProjection["thread"]["linkOrigin"];
+  readonly runtimeMode?: OrchestrationV2ThreadProjection["thread"]["runtimeMode"];
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
 }
@@ -253,7 +254,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         projectId,
         title: "Worktree test thread",
         modelSelection: { instanceId: claudeInstanceId, model: "claude-test" },
-        runtimeMode: "full-access",
+        runtimeMode: thread.runtimeMode ?? "full-access",
         interactionMode: "default",
         branch: thread.branch ?? null,
         worktreePath: thread.worktreePath ?? null,
@@ -656,11 +657,50 @@ describe("worktreeGitExec validation", () => {
           "config",
           "--local",
           "merge.json-i18n.driver",
+          'node "/repo/fork/scripts/merge-json-i18n.cjs" %O %A %B %L',
+        ],
+        baseContext,
+      ),
+    ).toBeUndefined();
+    expect(
+      validateGitExecArgs(
+        [
+          "config",
+          "--local",
+          "merge.json-i18n.driver",
           "node fork/scripts/merge-json-i18n.cjs %O %A %B; touch /tmp/pwn",
         ],
         baseContext,
       ),
     ).toBeDefined();
+    // Quoted placeholders and attacker-controlled path/label placeholders (%P/%S/%X/%Y) enable sh -c injection.
+    for (const unsafeDriverValue of [
+      'node fork/scripts/merge-json-i18n.cjs "%O" %A %B',
+      'node fork/scripts/merge-json-i18n.cjs %O %A %B "%P"',
+      "node fork/scripts/merge-json-i18n.cjs %O %A %B %P",
+      "node fork/scripts/merge-json-i18n.cjs %O %A %B %S",
+      "node fork/scripts/merge-json-i18n.cjs %O %A %B %X",
+      "node fork/scripts/merge-json-i18n.cjs %O %A %B %Y",
+      "node fork/scripts/%P.cjs %O %A %B",
+      "FOO=bar/merge.sh %O %A %B",
+    ]) {
+      expect(
+        parseSafeMergeDriverConfig([
+          "config",
+          "--local",
+          "merge.json-i18n.driver",
+          unsafeDriverValue,
+        ]),
+        unsafeDriverValue,
+      ).toBeNull();
+      expect(
+        validateGitExecArgs(
+          ["config", "--local", "merge.json-i18n.driver", unsafeDriverValue],
+          baseContext,
+        ),
+        unsafeDriverValue,
+      ).toBeDefined();
+    }
   });
 
   it("allows contributor-fork pushes matching an open PR head branch, including main", () => {
@@ -683,11 +723,24 @@ describe("worktreeGitExec validation", () => {
     expect(validateGitExecArgs(["push", "origin", "HEAD:main"], forkContext)).toBeDefined();
   });
 
-  it("allows non-interactive stash show -p while blocking interactive stash -p forms", () => {
+  it("allows non-interactive stash show -p while blocking interactive stash -p, --output, and --textconv", () => {
     expect(validateGitExecArgs(["stash", "show", "-p"], baseContext)).toBeUndefined();
     expect(validateGitExecArgs(["stash", "push", "-p"], baseContext)).toBeDefined();
     expect(validateGitExecArgs(["stash", "-p", "--", "show"], baseContext)).toBeDefined();
     expect(validateGitExecArgs(["stash", "-m", "show", "-p"], baseContext)).toBeDefined();
+    expect(
+      validateGitExecArgs(["stash", "show", "-p", "--output=/tmp/pwn"], baseContext),
+    ).toBeDefined();
+    expect(
+      validateGitExecArgs(["stash", "show", "-p", "--out=/tmp/pwn"], baseContext),
+    ).toBeDefined();
+    expect(validateGitExecArgs(["stash", "show", "-p", "--textconv"], baseContext)).toBeDefined();
+    expect(validateGitExecArgs(["stash", "show", "-p", "--textc"], baseContext)).toBeDefined();
+    expect(validateGitExecArgs(["diff", "--output=/tmp/pwn"], baseContext)).toBeDefined();
+    expect(validateGitExecArgs(["show", "--textconv", "HEAD"], baseContext)).toBeDefined();
+    // Legitimate `--text` flag (long form of `-a`) must remain allowed.
+    expect(validateGitExecArgs(["diff", "--text"], baseContext)).toBeUndefined();
+    expect(validateGitExecArgs(["grep", "--text", "needle"], baseContext)).toBeUndefined();
   });
 });
 
@@ -719,16 +772,41 @@ describe("t3_git_exec", () => {
         yield* fs.writeFileString(`${subRepo}/merge.sh`, "#!/bin/sh\nexit 0\n");
         yield* fs.writeFileString(`${nestedDir}/merge.sh`, "#!/bin/sh\nexit 0\n");
         yield* fs.writeFileString(`${otherRepo}/merge.sh`, "#!/bin/sh\nexit 0\n");
+        yield* fs.symlink("merge.sh", `${subRepo}/symlink-merge.sh`);
+        yield* fs.symlink("nested", `${subRepo}/dir-link`);
+        yield* fs.symlink(".", `${subRepo}/root-link`);
+        const outsideRepoSymlink = `${tmp}/outside-repo-link`;
+        yield* fs.symlink(subRepo, outsideRepoSymlink);
         yield* git.execute({
           operation: "gitexec-setup",
           cwd: subRepo,
-          args: ["add", "merge.sh", "nested/merge.sh"],
+          args: ["add", "merge.sh", "nested/merge.sh", "symlink-merge.sh", "dir-link", "root-link"],
         });
         yield* git.execute({
           operation: "gitexec-setup",
           cwd: subRepo,
           args: ["commit", "-m", "initial"],
         });
+
+        // Reject symlinked merge driver scripts, directory symlinks, root self-symlinks, and external symlink prefixes.
+        for (const symlinkScriptPath of [
+          "symlink-merge.sh",
+          "dir-link/merge.sh",
+          "root-link/merge.sh",
+          `"${outsideRepoSymlink}/merge.sh"`,
+        ]) {
+          const rejected = yield* Effect.exit(
+            service.gitExec(subHarness.scope, {
+              args: [
+                "config",
+                "--local",
+                "merge.custom.driver",
+                `sh ${symlinkScriptPath} %O %A %B`,
+              ],
+            }),
+          );
+          expectTypedFailure(rejected, { code: "invalid_request" });
+        }
 
         yield* fs.writeFileString(`${subRepo}/note.txt`, "hello\n");
         const added = yield* service.gitExec(subHarness.scope, { args: ["add", "note.txt"] });
@@ -788,6 +866,25 @@ describe("t3_git_exec", () => {
         );
         expectTypedFailure(escaped, { code: "invalid_request" });
       }).pipe(Effect.provide(multiRepoHarness.layer));
+
+      // Script-based merge.<name>.driver requires Full access (allowHooks === true), while merge.ours.driver true remains allowed.
+      const autoHarness = makeHarness({
+        workspaceRoot: subRepo,
+        thread: { worktreePath: null, branch: "feature/non-worktree", runtimeMode: "auto" },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        const scriptDriverBelowFullAccess = yield* Effect.exit(
+          service.gitExec(autoHarness.scope, {
+            args: ["config", "--local", "merge.custom.driver", "sh merge.sh %O %A %B"],
+          }),
+        );
+        expectTypedFailure(scriptDriverBelowFullAccess, { code: "invalid_request" });
+        const oursDriverBelowFullAccess = yield* service.gitExec(autoHarness.scope, {
+          args: ["config", "--local", "merge.ours.driver", "true"],
+        });
+        expect(oursDriverBelowFullAccess.exitCode).toBe(0);
+      }).pipe(Effect.provide(autoHarness.layer));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

@@ -135,6 +135,8 @@ const GLOBALLY_BLOCKED_LONG_OPTIONS = [
   "config-env",
   "ext-diff",
   "no-index",
+  "output",
+  "textconv",
 ] as const;
 
 const STACK_HELP_ONLY_ARGS = new Set(["--help", "-h", "--version", "version", "help"]);
@@ -200,15 +202,22 @@ const SCP_SSH_REMOTE_PATTERN = /^git@([a-z0-9.-]+):([a-z0-9_.-]+)\/([a-z0-9_.-]+
 const MERGE_DRIVER_KEY_PATTERN = /^merge\.([a-z0-9][a-z0-9._-]*)\.driver$/i;
 const MERGE_DRIVER_FORBIDDEN_CHARS = /[;|&`$><(){}*?[\]!#~\r\n\0'\\]/;
 const SAFE_MERGE_DRIVER_INTERPRETERS = new Set(["node", "sh", "bash", "python3"]);
-const SAFE_MERGE_DRIVER_PLACEHOLDERS = new Set(["%O", "%A", "%B", "%L", "%P", "%S", "%X", "%Y"]);
+// Only Git-generated temp filenames (%O/%A/%B) and marker size (%L) are safe in `sh -c`;
+// %P/%S/%X/%Y expand attacker-controlled paths/labels and enable shell injection.
+const SAFE_MERGE_DRIVER_PLACEHOLDERS = new Set(["%O", "%A", "%B", "%L"]);
 
 export type SafeMergeDriverConfig =
   | { readonly kind: "ours"; readonly driverName: "ours" }
   | { readonly kind: "script"; readonly driverName: string; readonly scriptPath: string };
 
-function tokenizeMergeDriverValue(value: string): ReadonlyArray<string> | null {
+interface MergeDriverToken {
+  readonly value: string;
+  readonly quoted: boolean;
+}
+
+function tokenizeMergeDriverValue(value: string): ReadonlyArray<MergeDriverToken> | null {
   if (value.trim() === "" || MERGE_DRIVER_FORBIDDEN_CHARS.test(value)) return null;
-  const tokens: Array<string> = [];
+  const tokens: Array<MergeDriverToken> = [];
   let index = 0;
   while (index < value.length) {
     while (index < value.length && (value[index] === " " || value[index] === "\t")) index++;
@@ -222,14 +231,14 @@ function tokenizeMergeDriverValue(value: string): ReadonlyArray<string> | null {
       if (token.length === 0) return null;
       index++;
       if (index < value.length && value[index] !== " " && value[index] !== "\t") return null;
-      tokens.push(token);
+      tokens.push({ value: token, quoted: true });
     } else {
       const start = index;
       while (index < value.length && value[index] !== " " && value[index] !== "\t") {
         if (value[index] === '"') return null;
         index++;
       }
-      tokens.push(value.slice(start, index));
+      tokens.push({ value: value.slice(start, index), quoted: false });
     }
   }
   return tokens;
@@ -237,8 +246,8 @@ function tokenizeMergeDriverValue(value: string): ReadonlyArray<string> | null {
 
 /**
  * Parses a safe repo-local `git config [--local] merge.<name>.driver <value>` invocation:
- * either `merge.ours.driver true`, or a merge driver invoking a repo script with only Git
- * merge-driver placeholders (`%O`, `%A`, `%B`, etc.) and no shell metacharacters or flags.
+ * either `merge.ours.driver true`, or a merge driver invoking a repo script with only unquoted Git
+ * merge-driver placeholders (`%O`, `%A`, `%B`, `%L`) and no shell metacharacters or flags.
  */
 export function parseSafeMergeDriverConfig(
   args: ReadonlyArray<string>,
@@ -258,23 +267,27 @@ export function parseSafeMergeDriverConfig(
   const tokens = tokenizeMergeDriverValue(value);
   if (tokens === null || tokens.length < 2) return null;
   let scriptIndex = 0;
-  if (SAFE_MERGE_DRIVER_INTERPRETERS.has(tokens[0]!)) {
+  if (!tokens[0]!.quoted && SAFE_MERGE_DRIVER_INTERPRETERS.has(tokens[0]!.value)) {
     scriptIndex = 1;
-  } else if (!tokens[0]!.includes("/")) {
+  } else if (!tokens[0]!.value.includes("/")) {
     return null;
   }
-  const scriptPath = tokens[scriptIndex];
+  const scriptToken = tokens[scriptIndex];
   const placeholders = tokens.slice(scriptIndex + 1);
   if (
-    scriptPath === undefined ||
-    scriptPath.length === 0 ||
-    scriptPath.startsWith("-") ||
+    scriptToken === undefined ||
+    scriptToken.value.length === 0 ||
+    scriptToken.value.startsWith("-") ||
+    scriptToken.value.includes("%") ||
+    (scriptIndex === 0 && !scriptToken.quoted && scriptToken.value.includes("=")) ||
     placeholders.length === 0 ||
-    !placeholders.every((placeholder) => SAFE_MERGE_DRIVER_PLACEHOLDERS.has(placeholder))
+    !placeholders.every(
+      (placeholder) => !placeholder.quoted && SAFE_MERGE_DRIVER_PLACEHOLDERS.has(placeholder.value),
+    )
   ) {
     return null;
   }
-  return { kind: "script", driverName, scriptPath };
+  return { kind: "script", driverName, scriptPath: scriptToken.value };
 }
 
 /**
@@ -385,10 +398,14 @@ function splitOptionsAndPositionals(
   return { options, positionals };
 }
 
-function matchesLongOptionPrefix(arg: string, canonicalWithoutDashes: string): boolean {
+function matchesLongOptionPrefix(
+  arg: string,
+  canonicalWithoutDashes: string,
+  minPrefixLength = 2,
+): boolean {
   if (!arg.startsWith("--")) return false;
   const name = arg.slice(2).split("=")[0] ?? "";
-  return name.length >= 2 && canonicalWithoutDashes.startsWith(name);
+  return name.length >= minPrefixLength && canonicalWithoutDashes.startsWith(name);
 }
 
 function hasShortFlag(arg: string, flagChar: string): boolean {
@@ -599,7 +616,12 @@ export function validateGitExecArgs(
   const rest = args.slice(subcommandIndex + 1);
   const { options, positionals } = splitOptionsAndPositionals(rest);
   for (const arg of options) {
-    if (GLOBALLY_BLOCKED_LONG_OPTIONS.some((blocked) => matchesLongOptionPrefix(arg, blocked))) {
+    if (
+      GLOBALLY_BLOCKED_LONG_OPTIONS.some((blocked) =>
+        // `--text` is a valid option on diff/grep/show/log; `--textconv` starts abbreviating at `--textc`.
+        matchesLongOptionPrefix(arg, blocked, blocked === "textconv" ? 5 : 2),
+      )
+    ) {
       return `Flag \`${arg}\` is not allowed via \`t3_git_exec\`.`;
     }
   }
@@ -672,7 +694,7 @@ export function validateGitExecArgs(
       key === "remote.pushDefault" && value !== undefined && context.configuredRemotes.has(value);
     const validMergeDriver = parseSafeMergeDriverConfig(args) !== null;
     if (positionals.length !== 2 || (!validRerere && !validPushDefault && !validMergeDriver)) {
-      return "Only `git config [--local] rerere.enabled <true|false>`, `remote.pushDefault <configured-remote>`, `merge.ours.driver true`, or repo-local `merge.<name>.driver` pointing to a tracked repo script with Git merge placeholders (`%O`, `%A`, `%B`, ...) is allowed via `t3_git_exec`.";
+      return "Only `git config [--local] rerere.enabled <true|false>`, `remote.pushDefault <configured-remote>`, `merge.ours.driver true`, or repo-local `merge.<name>.driver` pointing to a tracked repo script with unquoted Git merge placeholders (`%O`, `%A`, `%B`, `%L`) is allowed via `t3_git_exec`.";
     }
   }
   if (subcommand === "fetch" || subcommand === "pull" || subcommand === "ls-remote") {

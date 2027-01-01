@@ -51,8 +51,19 @@ class ConfigLockError extends Schema.TaggedError<ConfigLockError>()("ConfigLockE
   cause: Schema.Defect(),
 }) {}
 
+const UNSAFE_GRANT_COMMON_DIR_CHARS = /[()[\]{}*?\u0000-\u001F\u007F]/;
+const CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
+
+function hasSafeGrantPathCharacters(commonDir: string): boolean {
+  return commonDir.length > 0 && !UNSAFE_GRANT_COMMON_DIR_CHARS.test(commonDir);
+}
+
 function formatReadFileGrant(commonDir: string): string {
   return `read_file(${commonDir})`;
+}
+
+function formatSafeReadFileGrants(commonDirs: ReadonlyArray<string>): ReadonlyArray<string> {
+  return commonDirs.filter(hasSafeGrantPathCharacters).map(formatReadFileGrant);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -176,6 +187,140 @@ const resolveSingleGitCommonDir = Effect.fn("AntigravityWorktreeGrants.resolveSi
   },
 );
 
+const isSafeGrantCommonDir = Effect.fn("AntigravityWorktreeGrants.isSafeGrantCommonDir")(function* (
+  commonDir: string,
+): Effect.fn.Return<boolean, never, FileSystem.FileSystem> {
+  if (!hasSafeGrantPathCharacters(commonDir)) return false;
+  const fs = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
+  const info = yield* fs.stat(commonDir).pipe(Effect.orElseSucceed(() => null));
+  if (info?.type !== "Directory") return false;
+  // Reject world-writable directories (e.g. /tmp) so an untrusted workspace cannot grant broad temp reads.
+  if (platform !== "win32" && (info.mode & 0o002) !== 0) return false;
+  return true;
+});
+
+/**
+ * Verifies bidirectional linked-worktree ownership before granting `read_file(<commonDir>)`:
+ * `gitDir` must differ from `commonDir`, live inside `<commonDir>/worktrees/` with no symlink hops,
+ * and `<gitDir>/gitdir` (owned by the target repo) must resolve back to `<topLevel>/.git`.
+ */
+const resolveVerifiedLinkedWorktreeCommonDir = Effect.fn(
+  "AntigravityWorktreeGrants.resolveVerifiedLinkedWorktreeCommonDir",
+)(function* (
+  dir: string,
+  options: { readonly exactWorktreeRoot: boolean },
+): Effect.fn.Return<
+  string | null,
+  never,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+
+  const stdout = yield* runGit([
+    "-C",
+    dir,
+    "rev-parse",
+    "--show-toplevel",
+    "--git-dir",
+    "--git-common-dir",
+  ]);
+  if (stdout === null) return null;
+  const lines = stdout.replace(/\r?\n$/u, "").split(/\r?\n/u);
+  if (lines.length !== 3) return null;
+  const [rawTopLevel, rawGitDir, rawCommonDir] = lines;
+  if (!rawTopLevel || !rawGitDir || !rawCommonDir) return null;
+
+  const resolvedTopLevel = path.resolve(dir, rawTopLevel);
+  const resolvedGitDir = path.resolve(dir, rawGitDir);
+  const resolvedCommonDir = path.resolve(dir, rawCommonDir);
+
+  const [canonicalDir, canonicalTopLevel, canonicalGitDir, canonicalCommonDir] = yield* Effect.all([
+    fs.realPath(dir).pipe(Effect.orElseSucceed(() => null)),
+    fs.realPath(resolvedTopLevel).pipe(Effect.orElseSucceed(() => null)),
+    fs.realPath(resolvedGitDir).pipe(Effect.orElseSucceed(() => null)),
+    fs.realPath(resolvedCommonDir).pipe(Effect.orElseSucceed(() => null)),
+  ]);
+  if (
+    canonicalDir === null ||
+    canonicalTopLevel === null ||
+    canonicalGitDir === null ||
+    canonicalCommonDir === null
+  ) {
+    return null;
+  }
+
+  if (options.exactWorktreeRoot) {
+    if (pathKey(platform, canonicalTopLevel) !== pathKey(platform, canonicalDir)) return null;
+  } else if (!isSameOrInsidePath(platform, path, canonicalTopLevel, canonicalDir)) {
+    return null;
+  }
+
+  if (pathKey(platform, canonicalGitDir) === pathKey(platform, canonicalCommonDir)) return null;
+  if (!(yield* isSafeGrantCommonDir(canonicalCommonDir))) return null;
+
+  // Require `gitDir` itself not to be a symlink and to be a direct child `<commonDir>/worktrees/<name>`
+  // with a regular `commondir` file and no symlink at `<commonDir>/worktrees`.
+  const worktreesRoot = path.join(canonicalCommonDir, "worktrees");
+  if (pathKey(platform, path.dirname(canonicalGitDir)) !== pathKey(platform, worktreesRoot)) {
+    return null;
+  }
+  const [rawGitDirLstat, worktreesRootLstat, canonicalGitDirLstat, commonDirFileLstat] =
+    yield* Effect.all([
+      fs.lstat(resolvedGitDir).pipe(Effect.orElseSucceed(() => null)),
+      fs.lstat(worktreesRoot).pipe(Effect.orElseSucceed(() => null)),
+      fs.lstat(canonicalGitDir).pipe(Effect.orElseSucceed(() => null)),
+      fs.lstat(path.join(canonicalGitDir, "commondir")).pipe(Effect.orElseSucceed(() => null)),
+    ]);
+  if (
+    rawGitDirLstat?.type !== "Directory" ||
+    worktreesRootLstat?.type !== "Directory" ||
+    canonicalGitDirLstat?.type !== "Directory" ||
+    commonDirFileLstat?.type !== "File"
+  ) {
+    return null;
+  }
+
+  // Bidirectional check: `<gitDir>/gitdir` lives in the target repo and must resolve back to `<topLevel>/.git`.
+  const gitdirBackRefFile = path.join(canonicalGitDir, "gitdir");
+  const backRefFileLstat = yield* fs
+    .lstat(gitdirBackRefFile)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (backRefFileLstat?.type !== "File") return null;
+
+  const rawBackRef = yield* fs.readFileString(gitdirBackRefFile).pipe(
+    Effect.map((content) => content.replace(/\r?\n$/u, "")),
+    Effect.orElseSucceed(() => null),
+  );
+  if (rawBackRef === null || rawBackRef.length === 0 || CONTROL_CHARS.test(rawBackRef)) {
+    return null;
+  }
+
+  const resolvedBackRef = path.resolve(canonicalGitDir, rawBackRef);
+  const expectedDotGit = path.join(canonicalTopLevel, ".git");
+  const [backRefLstat, expectedDotGitLstat] = yield* Effect.all([
+    fs.lstat(resolvedBackRef).pipe(Effect.orElseSucceed(() => null)),
+    fs.lstat(expectedDotGit).pipe(Effect.orElseSucceed(() => null)),
+  ]);
+  if (backRefLstat?.type !== "File" || expectedDotGitLstat?.type !== "File") return null;
+
+  const [canonicalBackRef, canonicalExpectedDotGit] = yield* Effect.all([
+    fs.realPath(resolvedBackRef).pipe(Effect.orElseSucceed(() => null)),
+    fs.realPath(expectedDotGit).pipe(Effect.orElseSucceed(() => null)),
+  ]);
+  if (
+    canonicalBackRef === null ||
+    canonicalExpectedDotGit === null ||
+    pathKey(platform, canonicalBackRef) !== pathKey(platform, canonicalExpectedDotGit)
+  ) {
+    return null;
+  }
+
+  return canonicalCommonDir;
+});
+
 const inspectGitEntry = Effect.fn("AntigravityWorktreeGrants.inspectGitEntry")(function* (
   dir: string,
 ): Effect.fn.Return<
@@ -188,12 +333,8 @@ const inspectGitEntry = Effect.fn("AntigravityWorktreeGrants.inspectGitEntry")(f
   const dotGit = path.join(dir, ".git");
   const info = yield* fs.lstat(dotGit).pipe(Effect.option);
   if (Option.isNone(info)) return "none";
-  if (info.value.type === "Directory") {
-    const hasCommonDir = yield* fs
-      .exists(path.join(dotGit, "commondir"))
-      .pipe(Effect.orElseSucceed(() => false));
-    return hasCommonDir ? "git-entry" : "local-repo-dir";
-  }
+  // Real git linked worktrees always use a `.git` file, never a `.git` directory with `commondir`.
+  if (info.value.type === "Directory") return "local-repo-dir";
   // Ignore symlinked `.git` entries so an untrusted workspace cannot grant reads on arbitrary repos.
   return info.value.type === "File" ? "git-entry" : "none";
 });
@@ -291,12 +432,22 @@ const discoverGitCommonDirs = Effect.fn("AntigravityWorktreeGrants.discoverGitCo
     }
 
     if (rootKind !== "none") {
-      record(yield* resolveSingleGitCommonDir(root));
+      record(
+        options.externalOnly
+          ? yield* resolveVerifiedLinkedWorktreeCommonDir(root, { exactWorktreeRoot: true })
+          : yield* resolveSingleGitCommonDir(root),
+      );
       // TaskFolders can combine a root repository with direct nested repository worktrees.
       const nested = yield* walkNestedGitDirectories(root, 1);
       for (const candidate of nested) {
-        if (!options.externalOnly || candidate.kind === "git-entry") {
+        if (!options.externalOnly) {
           record(yield* resolveSingleGitCommonDir(candidate.dir));
+        } else if (candidate.kind === "git-entry") {
+          record(
+            yield* resolveVerifiedLinkedWorktreeCommonDir(candidate.dir, {
+              exactWorktreeRoot: true,
+            }),
+          );
         }
       }
       return deduplicateOuterCommonDirs(platform, path, collected);
@@ -309,7 +460,9 @@ const discoverGitCommonDirs = Effect.fn("AntigravityWorktreeGrants.discoverGitCo
     }
 
     // `root` has no `.git` directly: it may be inside an enclosing worktree or a multi-repo folder.
-    const enclosingCommonDir = yield* resolveSingleGitCommonDir(root);
+    const enclosingCommonDir = options.externalOnly
+      ? yield* resolveVerifiedLinkedWorktreeCommonDir(root, { exactWorktreeRoot: false })
+      : yield* resolveSingleGitCommonDir(root);
     if (enclosingCommonDir !== null) {
       record(enclosingCommonDir);
       return deduplicateOuterCommonDirs(platform, path, collected);
@@ -317,8 +470,14 @@ const discoverGitCommonDirs = Effect.fn("AntigravityWorktreeGrants.discoverGitCo
 
     const nested = yield* walkNestedGitDirectories(root, MAX_DISCOVERY_DEPTH);
     for (const candidate of nested) {
-      if (!options.externalOnly || candidate.kind === "git-entry") {
+      if (!options.externalOnly) {
         record(yield* resolveSingleGitCommonDir(candidate.dir));
+      } else if (candidate.kind === "git-entry") {
+        record(
+          yield* resolveVerifiedLinkedWorktreeCommonDir(candidate.dir, {
+            exactWorktreeRoot: true,
+          }),
+        );
       }
     }
     return deduplicateOuterCommonDirs(platform, path, collected);
@@ -664,10 +823,11 @@ export const ensureAntigravityProfileWorktreeGrants = Effect.fn(
 > {
   const path = yield* Path.Path;
   const commonDirs = yield* resolveWorkspaceGitCommonDirs(input.workspaceDir);
-  if (commonDirs.length === 0) return;
+  const grants = formatSafeReadFileGrants(commonDirs);
+  if (grants.length === 0) return;
   yield* updateAntigravityConfigGrants({
     configPath: path.join(input.profileDirectory, "config", "config.json"),
-    add: commonDirs.map(formatReadFileGrant),
+    add: grants,
     createIfMissing: true,
   });
 });
@@ -948,8 +1108,8 @@ const make = Effect.gen(function* () {
       const configPaths = yield* provideIo(discoverAntigravityProfileConfigPaths(config.stateDir));
       if (configPaths.length === 0) return;
       const commonDirs = yield* provideIo(resolveWorkspaceGitCommonDirs(worktreePath));
-      if (commonDirs.length === 0) return;
-      const grants = commonDirs.map(formatReadFileGrant);
+      const grants = formatSafeReadFileGrants(commonDirs);
+      if (grants.length === 0) return;
       yield* Effect.forEach(
         configPaths,
         (configPath) =>
