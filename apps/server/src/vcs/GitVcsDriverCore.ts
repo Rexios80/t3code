@@ -80,6 +80,7 @@ import {
   unsetInheritedRepositoryEnv,
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
 } from "./VcsProcess.ts";
+import { makeWorktreeBootstrapper } from "./worktreeBootstrap.ts";
 import { makeWorktreeCheckoutCache, runPostCheckoutHook } from "./worktreeCheckoutCache.ts";
 import {
   linkedAdminDir,
@@ -2376,6 +2377,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cacheDir: worktreeCheckoutCacheDir,
     execute,
   });
+  const worktreeBootstrapper = yield* makeWorktreeBootstrapper({ execute });
 
   const executeGit = (
     operation: string,
@@ -11608,6 +11610,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     input: VcsCreateWorktreeInput,
     options: GitVcsDriver.CreateWorktreeOptions | undefined,
     resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+    shouldBootstrap: boolean,
   ) {
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.refName);
     yield* refuseOptionLikeRefName("GitVcsDriver.createWorktree", input.cwd, input.newRefName);
@@ -11968,6 +11971,45 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     }
 
+    if (shouldBootstrap) {
+      yield* Effect.gen(function* () {
+        const prefixSegments = prefix.stdout
+          .replace(/\r?\n$/u, "")
+          .split("/")
+          .filter(Boolean);
+        let parentDir = input.cwd;
+        if (prefixSegments.length > 0) {
+          const ups = prefixSegments.map(() => "..");
+          const physicalRoot = path.resolve(
+            yield* fileSystem
+              .realPath(input.cwd)
+              .pipe(Effect.orElseSucceed(() => path.resolve(input.cwd))),
+            ...ups,
+          );
+          const rawRoot = path.resolve(input.cwd, ...ups);
+          const rawMatches =
+            (yield* fileSystem.realPath(rawRoot).pipe(Effect.orElseSucceed(() => null))) ===
+            physicalRoot;
+          parentDir = rawMatches ? rawRoot : physicalRoot;
+        }
+        const commonDir = yield* resolveCommonDir.pipe(Effect.orElseSucceed(() => null));
+        yield* worktreeBootstrapper.bootstrap({
+          parentDir,
+          worktreeDir: worktreePath,
+          commonDir,
+        });
+      }).pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("worktree bootstrap failed", {
+              worktreePath,
+              cause: Cause.pretty(cause),
+            }),
+        ),
+      );
+    }
+
     return {
       worktree: {
         path: worktreePath,
@@ -12070,7 +12112,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const detached = { cwd, refName: commitSha, path: folder };
       // Git cannot move a worktree whose submodules are checked out; the thread's own launch does it.
       const ahead = { ...options, submodules: "none" } as const;
-      yield* createWorktree(detached, ahead, readGitCommonDir(cwd)).pipe(
+      yield* createWorktree(detached, ahead, readGitCommonDir(cwd), false).pipe(
         Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
         Effect.andThen(
           Effect.gen(function* () {
@@ -12762,6 +12804,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
     yield* FiberMap.remove(indexRefreshes, target);
+    yield* worktreeBootstrapper.cancel(target);
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",
       cwd: input.cwd,
@@ -13388,7 +13431,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const resolveCommonDir = Effect.gen(function* () {
         return (cachedCommonDir ??= yield* readGitCommonDir(input.cwd));
       });
-      return yield* createWorktree(input, options, resolveCommonDir).pipe(
+      return yield* createWorktree(input, options, resolveCommonDir, true).pipe(
         Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd, resolveCommonDir)),
       );
     }),
