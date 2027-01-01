@@ -123,7 +123,7 @@ const make = Effect.gen(function* () {
     // canonical.
     const key = input.key
       .trim()
-      .replace(/^#(?=\d+$)/, "")
+      .replace(/^#\s*(?=\d+$|[a-z][a-z0-9_]*-\d+$)/i, "")
       .toUpperCase();
     if (input.repository !== undefined) {
       const preferredProjectId = input.projectId ?? (yield* callerThread())?.projectId;

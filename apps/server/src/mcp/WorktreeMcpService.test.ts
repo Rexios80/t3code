@@ -88,6 +88,7 @@ interface ThreadFixture {
 
 interface HarnessOptions {
   readonly realRefs?: boolean;
+  readonly workspaceRoot?: string;
   readonly git?: Partial<GitWorkflowService.GitWorkflowService["Service"]>;
   readonly thread?: ThreadFixture;
   readonly currentBranch?: string | null;
@@ -102,6 +103,7 @@ interface HarnessOptions {
 
 const makeHarness = (options: HarnessOptions = {}) => {
   const thread = options.thread ?? {};
+  const projectWorkspaceRoot = options.workspaceRoot ?? workspaceRoot;
   const dispatch = vi.fn(
     (
       command: Parameters<
@@ -236,7 +238,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         payload: {
           projectId,
           title: "Worktree test project",
-          workspaceRoot,
+          workspaceRoot: projectWorkspaceRoot,
           defaultModelSelection: null,
           scripts: [],
           createdAt: "2026-01-01T00:00:00.000Z",
@@ -680,6 +682,114 @@ describe("worktreeGitExec validation", () => {
     ).toBeDefined();
     expect(validateGitExecArgs(["push", "origin", "HEAD:main"], forkContext)).toBeDefined();
   });
+
+  it("allows non-interactive stash show -p while blocking interactive stash -p forms", () => {
+    expect(validateGitExecArgs(["stash", "show", "-p"], baseContext)).toBeUndefined();
+    expect(validateGitExecArgs(["stash", "push", "-p"], baseContext)).toBeDefined();
+    expect(validateGitExecArgs(["stash", "-p", "--", "show"], baseContext)).toBeDefined();
+    expect(validateGitExecArgs(["stash", "-m", "show", "-p"], baseContext)).toBeDefined();
+  });
+});
+
+describe("t3_git_exec", () => {
+  it.live("runs cleanly on a non-worktree project checkout and multi-repo sub-folders", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmp = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "mcp-gitexec-" }));
+      const subRepo = `${tmp}/sub-repo`;
+      const nestedDir = `${subRepo}/nested`;
+      const otherRepo = `${tmp}/other-repo`;
+      yield* fs.makeDirectory(nestedDir, { recursive: true });
+      yield* fs.makeDirectory(otherRepo, { recursive: true });
+
+      const subHarness = makeHarness({
+        workspaceRoot: subRepo,
+        thread: { worktreePath: null, branch: "feature/non-worktree" },
+      });
+      yield* Effect.gen(function* () {
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        for (const args of [
+          ["init", "-b", "feature/non-worktree"],
+          ["config", "user.name", "Test"],
+          ["config", "user.email", "test@example.test"],
+        ]) {
+          yield* git.execute({ operation: "gitexec-setup", cwd: subRepo, args });
+        }
+        yield* fs.writeFileString(`${subRepo}/merge.sh`, "#!/bin/sh\nexit 0\n");
+        yield* fs.writeFileString(`${nestedDir}/merge.sh`, "#!/bin/sh\nexit 0\n");
+        yield* fs.writeFileString(`${otherRepo}/merge.sh`, "#!/bin/sh\nexit 0\n");
+        yield* git.execute({
+          operation: "gitexec-setup",
+          cwd: subRepo,
+          args: ["add", "merge.sh", "nested/merge.sh"],
+        });
+        yield* git.execute({
+          operation: "gitexec-setup",
+          cwd: subRepo,
+          args: ["commit", "-m", "initial"],
+        });
+
+        yield* fs.writeFileString(`${subRepo}/note.txt`, "hello\n");
+        const added = yield* service.gitExec(subHarness.scope, { args: ["add", "note.txt"] });
+        expect(added.exitCode).toBe(0);
+        const committed = yield* service.gitExec(subHarness.scope, {
+          args: ["commit", "-m", "add note"],
+        });
+        expect(committed.exitCode).toBe(0);
+        const status = yield* service.gitExec(subHarness.scope, { args: ["status", "-sb"] });
+        expect(status.exitCode).toBe(0);
+        expect(status.stdout).toContain("feature/non-worktree");
+
+        // Relative merge-driver paths resolve from repoRoot (where git runs them), not cwd.
+        yield* fs.writeFileString(`${subRepo}/merge.sh`, "#!/bin/sh\necho dirty\n");
+        const dirtyRootDriver = yield* Effect.exit(
+          service.gitExec(subHarness.scope, {
+            cwd: "nested",
+            args: ["config", "--local", "merge.custom.driver", "sh merge.sh %O %A %B"],
+          }),
+        );
+        expectTypedFailure(dirtyRootDriver, { code: "invalid_request" });
+        yield* git.execute({
+          operation: "gitexec-setup",
+          cwd: subRepo,
+          args: ["checkout", "--", "merge.sh"],
+        });
+      }).pipe(Effect.provide(subHarness.layer));
+
+      const multiRepoHarness = makeHarness({
+        workspaceRoot: tmp,
+        thread: { worktreePath: null, branch: null },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* WorktreeMcpService.WorktreeMcpService;
+        const configured = yield* service.gitExec(multiRepoHarness.scope, {
+          cwd: "sub-repo",
+          args: ["config", "--local", "merge.custom.driver", "sh merge.sh %O %A %B"],
+        });
+        expect(configured.exitCode).toBe(0);
+        const outsideRepo = yield* Effect.exit(
+          service.gitExec(multiRepoHarness.scope, {
+            cwd: "sub-repo",
+            args: [
+              "config",
+              "--local",
+              "merge.custom.driver",
+              "sh ../other-repo/merge.sh %O %A %B",
+            ],
+          }),
+        );
+        expectTypedFailure(outsideRepo, { code: "invalid_request" });
+        const escaped = yield* Effect.exit(
+          service.gitExec(multiRepoHarness.scope, {
+            cwd: "..",
+            args: ["status", "-sb"],
+          }),
+        );
+        expectTypedFailure(escaped, { code: "invalid_request" });
+      }).pipe(Effect.provide(multiRepoHarness.layer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
 });
 
 describe("t3_worktree_status", () => {
