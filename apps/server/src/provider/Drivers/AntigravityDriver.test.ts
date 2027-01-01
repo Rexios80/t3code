@@ -37,6 +37,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
@@ -1877,6 +1878,112 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(yield* sharedProcess.handle.isRunning).toBe(false);
         expect((yield* h.readRequests).some((request) => request.method === "logout")).toBe(true);
         for (const launch of textLaunches()) {
+          yield* launch.handle.exitCode.pipe(Effect.ignore);
+          expect(yield* launch.handle.isRunning).toBe(false);
+        }
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "registers read_file(<git-common-dir>) in profile config.json when starting a session in a git worktree and ignores invalid config.json",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-wt-grant-home-" });
+        const root = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-wt-grant-repo-" }),
+        );
+        const repoDir = path.join(root, "repo");
+        const worktreeDir = path.join(root, "wt-1");
+        yield* fs.makeDirectory(repoDir, { recursive: true });
+        const runGit = (cwd: string, args: ReadonlyArray<string>) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const child = yield* spawner.spawn(
+                ChildProcess.make("git", [...args], {
+                  cwd,
+                  env: {
+                    GIT_AUTHOR_NAME: "Test",
+                    GIT_AUTHOR_EMAIL: "test@example.com",
+                    GIT_COMMITTER_NAME: "Test",
+                    GIT_COMMITTER_EMAIL: "test@example.com",
+                  },
+                  extendEnv: true,
+                }),
+              );
+              const [, , exitCode] = yield* Effect.all(
+                [Stream.runDrain(child.stdout), Stream.runDrain(child.stderr), child.exitCode],
+                { concurrency: "unbounded" },
+              );
+              expect(Number(exitCode)).toBe(0);
+            }),
+          );
+        yield* runGit(repoDir, ["init", "-q", "-b", "main"]);
+        yield* fs.writeFileString(path.join(repoDir, "README.md"), "hello\n");
+        yield* runGit(repoDir, ["add", "README.md"]);
+        yield* runGit(repoDir, ["commit", "-q", "-m", "initial"]);
+        yield* runGit(repoDir, ["worktree", "add", "-q", "-b", "feat/grant", worktreeDir]);
+        const expectedCommonDir = yield* fs.realPath(path.join(repoDir, ".git"));
+
+        const h = yield* makeHarness({ environment: [{ name: "HOME", value: fakeHome }] });
+        const modelSelection = {
+          instanceId: h.instance.instanceId,
+          model: ANTIGRAVITY_DEFAULT_MODEL,
+        };
+        const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: worktreeDir,
+        });
+        const threadId = ThreadId.make("thread-antigravity-wt-grant");
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const session = yield* h.instance.orchestrationAdapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make("provider-session-antigravity-wt-grant"),
+              modelSelection,
+              runtimePolicy: policy,
+            });
+            yield* session.ensureThread({
+              threadId,
+              modelSelection,
+              runtimePolicy: policy,
+            });
+          }),
+        );
+
+        const configPath = path.join(h.profileDirectory, "config", "config.json");
+        const parsed = JSON.parse(yield* fs.readFileString(configPath)) as {
+          userSettings?: { globalPermissionGrants?: { allow?: ReadonlyArray<string> } };
+        };
+        expect(parsed.userSettings?.globalPermissionGrants?.allow).toContain(
+          `read_file(${expectedCommonDir})`,
+        );
+
+        // Corrupt config.json must not fail session startup or be overwritten.
+        yield* fs.writeFileString(configPath, "{ invalid json");
+        const secondThreadId = ThreadId.make("thread-antigravity-wt-grant-invalid-json");
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const session = yield* h.instance.orchestrationAdapter.openSession({
+              threadId: secondThreadId,
+              providerSessionId: ProviderSessionId.make(
+                "provider-session-antigravity-wt-grant-invalid-json",
+              ),
+              modelSelection,
+              runtimePolicy: policy,
+            });
+            yield* session.ensureThread({
+              threadId: secondThreadId,
+              modelSelection,
+              runtimePolicy: policy,
+            });
+          }),
+        );
+        expect(yield* fs.readFileString(configPath)).toBe("{ invalid json");
+        for (const launch of h.launches) {
           yield* launch.handle.exitCode.pipe(Effect.ignore);
           expect(yield* launch.handle.isRunning).toBe(false);
         }

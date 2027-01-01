@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 
 import { trimAsciiWhitespace } from "@t3tools/contracts/baseSchemas";
 import {
@@ -31,6 +32,7 @@ import {
 import type { VcsError } from "@t3tools/contracts/vcs";
 
 import * as GitManager from "./GitManager.ts";
+import * as AntigravityWorktreeGrants from "../provider/acp/AntigravityWorktreeGrants.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { withGitActionLease, withGitCheckoutLease } from "../workspace/workspaceLease.ts";
@@ -239,6 +241,9 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
   const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
+  const antigravityWorktreeGrants = yield* Effect.serviceOption(
+    AntigravityWorktreeGrants.AntigravityWorktreeGrants,
+  );
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const checkoutRoot = (rootPath: string) =>
@@ -617,7 +622,23 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
       },
     ),
     // A bare project has no work tree to resolve; the driver checks the worktree belongs to `cwd`.
-    removeWorktree: git.removeWorktree,
+    removeWorktree: Effect.fn("GitWorkflowService.removeWorktree")(function* (input) {
+      let commonDirs: ReadonlyArray<string> = [];
+      if (Option.isSome(antigravityWorktreeGrants)) {
+        const fromPath = yield* antigravityWorktreeGrants.value.resolveCommonDirsForDirectory(
+          input.path,
+          input.cwd,
+        );
+        commonDirs =
+          fromPath.length > 0
+            ? fromPath
+            : yield* antigravityWorktreeGrants.value.resolveCommonDirsForDirectory(input.cwd);
+      }
+      yield* git.removeWorktree(input);
+      if (Option.isSome(antigravityWorktreeGrants) && commonDirs.length > 0) {
+        yield* antigravityWorktreeGrants.value.pruneIfUnused(commonDirs);
+      }
+    }),
     pruneWorktrees: Effect.fn("GitWorkflowService.pruneWorktrees")(function (input) {
       return ensureGitCommand("GitWorkflowService.pruneWorktrees", input.cwd).pipe(
         Effect.andThen(git.pruneWorktrees(input)),

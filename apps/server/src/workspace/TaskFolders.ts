@@ -58,6 +58,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as AntigravityWorktreeGrants from "../provider/acp/AntigravityWorktreeGrants.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -473,6 +474,9 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const approvals = yield* LayoutCommandApprovals.LayoutCommandApprovals;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+  const antigravityWorktreeGrants = yield* Effect.serviceOption(
+    AntigravityWorktreeGrants.AntigravityWorktreeGrants,
+  );
   const layoutCommandsOffBy = ManagedPolicy.deniedBy(managedPolicy, "worktreeLayoutCommands");
   // Set when the administrator's limit leaves no thread in Full access: "Example Corp limits…".
   const fullAccessOff = managedRuntimeModeDenial(managedPolicy.summary, "full-access");
@@ -1102,6 +1106,7 @@ const make = Effect.gen(function* () {
     const layout = laidOut
       ? yield* layoutCommand(taskFolder, "remove", input.projectCommands)
       : null;
+    let layoutCommonDirs: ReadonlyArray<string> = [];
     if (layout !== null && "refusal" in layout) {
       yield* Effect.logInfo("The project's worktree layout remove command was left out", {
         root: taskFolder.root,
@@ -1123,6 +1128,12 @@ const make = Effect.gen(function* () {
         return true;
       });
       if (yield* allGo) {
+        if (Option.isSome(antigravityWorktreeGrants)) {
+          const resolved = yield* Effect.forEach(checkouts, (checkout) =>
+            antigravityWorktreeGrants.value.resolveCommonDirsForDirectory(checkout.worktreePath),
+          );
+          layoutCommonDirs = [...new Set(resolved.flat())];
+        }
         yield* runLayoutCommand(
           "remove",
           layout.command,
@@ -1254,6 +1265,9 @@ const make = Effect.gen(function* () {
         yield* store.remove(taskFolder.root);
         failedCreations.delete(taskFolder.root);
       }
+    }
+    if (Option.isSome(antigravityWorktreeGrants) && layoutCommonDirs.length > 0) {
+      yield* antigravityWorktreeGrants.value.pruneIfUnused(layoutCommonDirs);
     }
     return { removed, kept } satisfies TaskFolderRemoval;
   });
@@ -1525,6 +1539,17 @@ const make = Effect.gen(function* () {
               taskPlan.projectIsRepository && (yield* isRepository(empty.projectPath)),
           };
           yield* store.put(taskFolder);
+          if (Option.isSome(antigravityWorktreeGrants)) {
+            const grantTargets = [
+              ...new Set([
+                ...taskFolder.repositories.map((repository) => repository.worktreePath),
+                ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : [taskFolder.root]),
+              ]),
+            ];
+            for (const target of grantTargets) {
+              yield* antigravityWorktreeGrants.value.ensureForWorktree(target);
+            }
+          }
           return {
             taskFolder,
             branch,

@@ -87,6 +87,7 @@ import {
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
 } from "../acp/AntigravitySessionFiles.ts";
+import { ensureAntigravityProfileWorktreeGrants } from "../acp/AntigravityWorktreeGrants.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type {
@@ -843,7 +844,7 @@ export const AntigravityDriver: ProviderDriver<
 
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
       input: AntigravityAdapterRuntimeInput,
-      options?: { readonly shareProcess: boolean },
+      options?: { readonly shareProcess: boolean; readonly ensureWorktreeGrants?: boolean },
     ): Effect.fn.Return<
       Effect.Success<ReturnType<AntigravityAdapterOptions["makeRuntime"]>>,
       AcpErrors.AcpError | ProviderSetupError,
@@ -859,6 +860,19 @@ export const AntigravityDriver: ProviderDriver<
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
       );
+      const ensureSessionWorktreeGrants =
+        options?.ensureWorktreeGrants === false
+          ? Effect.void
+          : ensureAntigravityProfileWorktreeGrants({
+              profileDirectory,
+              workspaceDir: runtimeInput.cwd,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(HostProcess.Platform, hostPlatform),
+            );
+      yield* ensureSessionWorktreeGrants;
       const { makeAntigravityAcpRuntime, spawnAcpAgent } = yield* loadAcpSupport;
       let sharedLogFile: string | undefined;
       const mcpServers = (runtimeInput.httpMcpServers ?? []).filter(
@@ -945,6 +959,20 @@ export const AntigravityDriver: ProviderDriver<
               runtime.setMode(antigravitySessionMode(modeId, modeState)),
             ),
           ),
+        newSession: (activationOptions) =>
+          ensureSessionWorktreeGrants.pipe(Effect.andThen(runtime.newSession(activationOptions))),
+        loadSession: (sessionId, activationOptions) =>
+          ensureSessionWorktreeGrants.pipe(
+            Effect.andThen(runtime.loadSession(sessionId, activationOptions)),
+          ),
+        resumeSession: (sessionId, activationOptions) =>
+          ensureSessionWorktreeGrants.pipe(
+            Effect.andThen(runtime.resumeSession(sessionId, activationOptions)),
+          ),
+        forkSession: (sessionId, activationOptions, meta) =>
+          ensureSessionWorktreeGrants.pipe(
+            Effect.andThen(runtime.forkSession(sessionId, activationOptions, meta)),
+          ),
         start: () =>
           startCompatible().pipe(
             Effect.tapError((cause): Effect.Effect<void> =>
@@ -984,11 +1012,14 @@ export const AntigravityDriver: ProviderDriver<
           Effect.provideService(Path.Path, path),
         ),
       );
-      const runtime = yield* makeRuntime({
-        cwd,
-        mcpServers: [],
-        ...(input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {}),
-      });
+      const runtime = yield* makeRuntime(
+        {
+          cwd,
+          mcpServers: [],
+          ...(input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {}),
+        },
+        { shareProcess: false, ensureWorktreeGrants: false },
+      );
       return {
         ...runtime,
         start: () =>
@@ -1418,7 +1449,7 @@ export const AntigravityDriver: ProviderDriver<
                   cwd,
                   mcpServers: [],
                 },
-                { shareProcess: true },
+                { shareProcess: true, ensureWorktreeGrants: false },
               ),
           }),
         ),

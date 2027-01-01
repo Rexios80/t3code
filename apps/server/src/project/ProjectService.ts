@@ -43,6 +43,7 @@ import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
+import * as AntigravityWorktreeGrants from "../provider/acp/AntigravityWorktreeGrants.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
@@ -228,6 +229,9 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const antigravityWorktreeGrants = yield* Effect.serviceOption(
+    AntigravityWorktreeGrants.AntigravityWorktreeGrants,
+  );
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
     Effect.provide(ProcessRunner.layer),
@@ -1055,6 +1059,9 @@ export const make = Effect.gen(function* () {
         yield* clearProjectSettingsOverrides(projectId);
       }
       yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
+      if (isFirstDelete && Option.isSome(antigravityWorktreeGrants)) {
+        yield* antigravityWorktreeGrants.value.pruneForDirectory(existing.value.workspaceRoot);
+      }
       return yield* readCommitted(projectId);
     },
   );
