@@ -102,9 +102,7 @@ private struct AgentActivityWidgetView: View {
       renderingMode == .accented || renderingMode == .vibrant || isLuminanceReduced
 
     let loaded = props?.activities != nil
-    let rows = (props?.activities ?? []).sorted {
-      AgentPhaseStyle.priority($0.phase) < AgentPhaseStyle.priority($1.phase)
-    }
+    let rows = AgentPhaseStyle.sort(props?.activities ?? [])
     let shown = Array(rows.prefix(accessory || small ? 2 : 4))
     let attentionCount = rows.filter {
       $0.phase == "waiting_for_approval" || $0.phase == "waiting_for_input"
@@ -133,8 +131,20 @@ private struct AgentActivityWidgetView: View {
       return ""
     }()
 
-    let summaryTint: Color = rows.first.map {
-      AgentPhaseStyle.color($0.phase, colorScheme: colorScheme, monochrome: monochrome)
+    let summaryPhase: String? = {
+      if let attention = rows.first(where: {
+        $0.phase == "waiting_for_approval" || $0.phase == "waiting_for_input"
+      }) {
+        return attention.phase
+      }
+      if workingCount > 0 { return "running" }
+      if rows.contains(where: { $0.phase == "stale" }) { return "stale" }
+      if rows.contains(where: { $0.phase == "failed" }) { return "failed" }
+      return rows.first?.phase
+    }()
+
+    let summaryTint: Color = summaryPhase.map {
+      AgentPhaseStyle.color($0, colorScheme: colorScheme, monochrome: monochrome)
     } ?? .secondary
 
     let emptyMessage = loaded

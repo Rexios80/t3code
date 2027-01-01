@@ -118,8 +118,21 @@ function AgentActivity(
   const phasePriority = (phase: AgentActivityPhase): number => {
     if (phase === "waiting_for_approval" || phase === "waiting_for_input") return 0;
     if (phase === "failed") return 1;
-    if (phase === "running" || phase === "starting") return 2;
-    return 3;
+    if (phase === "completed") return 2;
+    if (phase === "running" || phase === "starting") return 3;
+    return 4;
+  };
+  const updatedAtMs = (value: string): number => {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+  };
+  const compareRows = (a: AgentActivityRowProps, b: AgentActivityRowProps): number => {
+    const byPhase = phasePriority(a.phase) - phasePriority(b.phase);
+    if (byPhase !== 0) return byPhase;
+    const aMs = updatedAtMs(a.updatedAt);
+    const bMs = updatedAtMs(b.updatedAt);
+    if (aMs !== bMs) return bMs > aMs ? 1 : -1;
+    return a.updatedAt === b.updatedAt ? 0 : b.updatedAt > a.updatedAt ? 1 : -1;
   };
   // Mark in-flight rows stale after expiry so they cannot claim agents still work.
   const activities: ReadonlyArray<AgentActivityRowProps> = environment.isStale
@@ -129,27 +142,29 @@ function AgentActivity(
           : { ...row, phase: "stale", status: text?.outOfDate ?? "Out of date" },
       )
     : props.activities;
-  const ordered = [...activities].sort((a, b) => phasePriority(a.phase) - phasePriority(b.phase));
+  const ordered = [...activities].sort(compareRows);
   const row0 = ordered[0];
   const row1 = ordered[1];
   const row2 = ordered[2];
   const row3 = ordered[3];
   const row4 = ordered[4];
 
-  const attentionRows = activities.filter(
+  const attentionRows = ordered.filter(
     (row) => row.phase === "waiting_for_approval" || row.phase === "waiting_for_input",
   );
   const attentionRow = attentionRows[0];
-  const failedRow = activities.find((row) => row.phase === "failed");
-  const heroRow = attentionRow ?? failedRow ?? row0;
-  const tint = phaseTint(heroRow?.phase);
-  const headerTint = attentionRow
-    ? phaseTint(attentionRow.phase)
-    : failedRow
-      ? phaseTint(failedRow.phase)
-      : tint;
-
+  const failedRow = ordered.find((row) => row.phase === "failed");
   const allDone = props.activeCount === 0;
+  const activeRow = ordered.find((row) => row.phase === "running" || row.phase === "starting");
+  const statusPhase: AgentActivityPhase | undefined =
+    attentionRow?.phase ??
+    failedRow?.phase ??
+    (allDone
+      ? row0?.phase
+      : environment.isStale
+        ? "stale"
+        : (activeRow?.phase ?? (row0 ? "running" : undefined)));
+  const tint = phaseTint(statusPhase);
   const doneLabel = failedRow ? (text?.failed ?? "Failed") : (text?.done ?? "Done");
   const outcomeLabel = failedRow
     ? (text?.workFailed ?? "Agent work failed")
@@ -181,7 +196,7 @@ function AgentActivity(
     row && row.deepLink.startsWith("/") && !row.deepLink.startsWith("//")
       ? `${deepLinkScheme}://${row.deepLink.slice(1)}`
       : null;
-  const deepLink = rowDeepLink(attentionRow ?? row0);
+  const deepLink = rowDeepLink(row0);
   const linkModifiers = deepLink ? [widgetURL(deepLink)] : [];
 
   type SFName = NonNullable<ComponentProps<typeof Image>["systemName"]>;
@@ -295,7 +310,7 @@ function AgentActivity(
             <Text
               modifiers={[
                 font({ weight: "semibold", size: 13 }),
-                foregroundStyle(allDone ? headerTint : primaryForeground),
+                foregroundStyle(allDone ? tint : primaryForeground),
                 lineLimit(1),
               ]}
             >
@@ -308,7 +323,7 @@ function AgentActivity(
               <Text
                 modifiers={[
                   font({ weight: "semibold", size: 13 }),
-                  foregroundStyle(headerTint),
+                  foregroundStyle(tint),
                   lineLimit(1),
                 ]}
               >
@@ -326,15 +341,11 @@ function AgentActivity(
       </VStack>
     ),
     bannerSmall: (
-      <VStack alignment="leading" spacing={5} modifiers={[padding({ all: 10 })]}>
+      <VStack alignment="leading" spacing={5} modifiers={[padding({ all: 10 }), ...linkModifiers]}>
         <HStack spacing={7} alignment="center">
           {renderLogo(14, primaryForeground)}
           <Text
-            modifiers={[
-              font({ weight: "bold", size: 13 }),
-              foregroundStyle(headerTint),
-              lineLimit(1),
-            ]}
+            modifiers={[font({ weight: "bold", size: 13 }), foregroundStyle(tint), lineLimit(1)]}
           >
             {attentionRows.length > 0 ? summary : activeLabel}
           </Text>
@@ -371,7 +382,7 @@ function AgentActivity(
           ...linkModifiers,
         ]}
       >
-        {renderGlyph(phaseSymbol(heroRow?.phase ?? "running"), 14, tint)}
+        {renderGlyph(phaseSymbol(statusPhase ?? "running"), 14, tint)}
       </HStack>
     ) : (
       <Text
@@ -395,8 +406,8 @@ function AgentActivity(
             : activeLabel}
       </Text>
     ),
-    minimal: heroRow
-      ? renderGlyph(phaseSymbol(heroRow.phase), 13, phaseTint(heroRow.phase), linkModifiers)
+    minimal: statusPhase
+      ? renderGlyph(phaseSymbol(statusPhase), 13, phaseTint(statusPhase), linkModifiers)
       : renderLogo(11, tint, linkModifiers),
     expandedLeading: (
       <HStack spacing={5} alignment="center" modifiers={[padding({ leading: 4, vertical: 4 })]}>

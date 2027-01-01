@@ -64,14 +64,25 @@ export function AgentActivityWidget(
   const phasePriority = (phase: AgentActivityPhase): number => {
     if (phase === "waiting_for_approval" || phase === "waiting_for_input") return 0;
     if (phase === "failed") return 1;
-    if (phase === "running" || phase === "starting") return 2;
-    return 3;
+    if (phase === "completed") return 2;
+    if (phase === "running" || phase === "starting") return 3;
+    return 4;
+  };
+  const updatedAtMs = (value: string): number => {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+  };
+  const compareRows = (a: AgentActivityRowProps, b: AgentActivityRowProps): number => {
+    const byPhase = phasePriority(a.phase) - phasePriority(b.phase);
+    if (byPhase !== 0) return byPhase;
+    const aMs = updatedAtMs(a.updatedAt);
+    const bMs = updatedAtMs(b.updatedAt);
+    if (aMs !== bMs) return bMs > aMs ? 1 : -1;
+    return a.updatedAt === b.updatedAt ? 0 : b.updatedAt > a.updatedAt ? 1 : -1;
   };
 
   const loaded = props.activities !== undefined;
-  const rows = [...(props.activities ?? [])].sort(
-    (a, b) => phasePriority(a.phase) - phasePriority(b.phase),
-  );
+  const rows = [...(props.activities ?? [])].sort(compareRows);
   const shown = rows.slice(0, accessory || small ? 2 : 4);
   const attentionCount = rows.filter(
     (row) => row.phase === "waiting_for_approval" || row.phase === "waiting_for_input",
@@ -93,7 +104,19 @@ export function AgentActivityWidget(
             : rows.length > 0
               ? (text?.done ?? "Done")
               : "";
-  const summaryTint = rows[0] ? phaseTint(rows[0].phase) : secondaryForeground;
+  const attentionRow = rows.find(
+    (row) => row.phase === "waiting_for_approval" || row.phase === "waiting_for_input",
+  );
+  const summaryPhase: AgentActivityPhase | undefined = attentionRow
+    ? attentionRow.phase
+    : workingCount > 0
+      ? "running"
+      : rows.some((row) => row.phase === "stale")
+        ? "stale"
+        : rows.some((row) => row.phase === "failed")
+          ? "failed"
+          : rows[0]?.phase;
+  const summaryTint = summaryPhase ? phaseTint(summaryPhase) : secondaryForeground;
   const emptyMessage = loaded
     ? (props.subtitle ?? text?.noActiveAgents ?? "No active agents")
     : "Open T3 Code to load agent activity";

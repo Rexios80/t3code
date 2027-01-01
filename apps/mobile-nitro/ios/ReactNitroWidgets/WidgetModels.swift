@@ -99,9 +99,40 @@ enum AgentPhaseStyle {
     switch phase {
     case "waiting_for_approval", "waiting_for_input": return 0
     case "failed": return 1
-    case "running", "starting": return 2
-    default: return 3
+    case "completed": return 2
+    case "running", "starting": return 3
+    default: return 4
     }
+  }
+
+  static func sort(_ rows: [AgentActivityRow]) -> [AgentActivityRow] {
+    guard rows.count > 1 else { return rows }
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let standard = ISO8601DateFormatter()
+    standard.formatOptions = [.withInternetDateTime]
+    let keyed = rows.map { row in
+      (
+        row: row,
+        priority: priority(row.phase),
+        timestamp: fractional.date(from: row.updatedAt) ?? standard.date(from: row.updatedAt)
+      )
+    }
+    return keyed.sorted { lhs, rhs in
+      if lhs.priority != rhs.priority {
+        return lhs.priority < rhs.priority
+      }
+      switch (lhs.timestamp, rhs.timestamp) {
+      case let (l?, r?) where l != r:
+        return l > r
+      case (_?, nil):
+        return true
+      case (nil, _?):
+        return false
+      default:
+        return lhs.row.updatedAt > rhs.row.updatedAt
+      }
+    }.map(\.row)
   }
 
   static func symbol(_ phase: String) -> String {

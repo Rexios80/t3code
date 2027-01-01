@@ -73,17 +73,27 @@ class AgentActivityWidgetProvider : AppWidgetProvider() {
       val isTerminal = rawPhase == "completed" || rawPhase == "failed"
       val phase = if (stale && !isTerminal) "stale" else rawPhase
       val status = if (stale && !isTerminal) outOfDateLabel else obj.optString("status", "")
+      val updatedAt = obj.optString("updatedAt", "")
+      val updatedAtMs = updatedAt.takeIf { it.isNotBlank() }?.let {
+        runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
+      }
       rows.add(
         Row(
           threadTitle = obj.optString("threadTitle", ""),
           projectTitle = obj.optString("projectTitle", ""),
           phase = phase,
           status = status,
+          updatedAt = updatedAt,
+          updatedAtMs = updatedAtMs,
           deepLink = obj.optString("deepLink", "/"),
         ),
       )
     }
-    rows.sortBy { phasePriority(it.phase) }
+    rows.sortWith(
+      compareBy<Row> { phasePriority(it.phase) }
+        .thenByDescending { it.updatedAtMs ?: Long.MIN_VALUE }
+        .thenByDescending { it.updatedAt },
+    )
 
     val attentionCount = rows.count {
       it.phase == "waiting_for_approval" || it.phase == "waiting_for_input"
@@ -108,7 +118,17 @@ class AgentActivityWidgetProvider : AppWidgetProvider() {
       else -> "T3 Code"
     }
 
-    val summaryColor = rows.firstOrNull()?.let { phaseColor(it.phase, isDark) } ?: primaryColor
+    val summaryPhase = when {
+      attentionCount > 0 ->
+        rows.firstOrNull {
+          it.phase == "waiting_for_approval" || it.phase == "waiting_for_input"
+        }?.phase
+      workingCount > 0 -> "running"
+      rows.any { it.phase == "stale" } -> "stale"
+      rows.any { it.phase == "failed" } -> "failed"
+      else -> rows.firstOrNull()?.phase
+    }
+    val summaryColor = summaryPhase?.let { phaseColor(it, isDark) } ?: primaryColor
     views.setTextViewText(R.id.activity_widget_summary, summary)
     views.setTextColor(R.id.activity_widget_summary, summaryColor)
 
@@ -176,14 +196,17 @@ class AgentActivityWidgetProvider : AppWidgetProvider() {
     val projectTitle: String,
     val phase: String,
     val status: String,
+    val updatedAt: String,
+    val updatedAtMs: Long?,
     val deepLink: String,
   )
 
   private fun phasePriority(phase: String): Int = when (phase) {
     "waiting_for_approval", "waiting_for_input" -> 0
     "failed" -> 1
-    "running", "starting" -> 2
-    else -> 3
+    "completed" -> 2
+    "running", "starting" -> 3
+    else -> 4
   }
 
   private fun phaseColor(phase: String, isDark: Boolean): Int = Color.parseColor(
