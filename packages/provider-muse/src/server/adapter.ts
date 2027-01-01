@@ -25,12 +25,14 @@ import type { MuseSettings } from "../settings.ts";
 import { TERMINAL_OUTPUT_TAIL_CHARS } from "@t3tools/shared/terminalOutput";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { trackAgentProcess, AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -41,7 +43,10 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  readGlobalAgentInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import {
   MuseApproval,
@@ -210,6 +215,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const providerHost = yield* ProviderHost.ProviderHost;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostHome = yield* HostProcess.HomeDirectory;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const agentScope = yield* AgentScope;
 
@@ -239,6 +247,16 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       const requestedCwd = input.runtimePolicy.cwd ?? providerHost.paths.cwd;
       const cwd = yield* museCanonicalPath(requestedCwd);
       const workspaceRoot = yield* museWorkspaceRoot(cwd);
+      const globalInstructions = yield* readGlobalAgentInstructions({
+        fileSystem,
+        path,
+        platform: hostPlatform,
+        environment: options.environment,
+        homeDirectory: hostHome,
+        nativeInstructionPaths: (userHome) => [path.join(userHome, ".muse", "AGENTS.md")],
+      });
+      // Muse has no dedicated system-prompt channel; send global instructions once per session/compaction.
+      let globalInstructionsDelivered = false;
       const now = yield* DateTime.now;
       let session: OrchestrationV2ProviderSession = {
         id: input.providerSessionId,
@@ -2195,11 +2213,14 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             );
             if (declined !== undefined)
               yield* eventPermit.withPermits(1)(finish(turn, "failed", declined));
+            else globalInstructionsDelivered = false;
           } else {
             const extraWorkspaceRoots = yield* Effect.forEach(
               turnInput.runtimePolicy.workspace?.extraRoots ?? [],
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
+            const includeGlobalInstructions =
+              !globalInstructionsDelivered && globalInstructions !== undefined;
             yield* turnInput.onPromptOffer ?? Effect.void;
             const result = yield* request(
               "turn/start",
@@ -2207,7 +2228,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 input: [
                   {
                     type: "text",
-                    text:
+                    text: [
                       buildRuntimeInstructions({
                         agentFeedback: hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
                         harness: "Muse Code",
@@ -2215,7 +2236,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                         reasoningEffort: effort,
                         runtimePolicy: turnInput.runtimePolicy,
                       }) +
-                      (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
+                        (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
+                      includeGlobalInstructions ? globalInstructions : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join("\n\n"),
                   },
                   ...parts,
                 ],
@@ -2229,6 +2254,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               true,
               nativeId,
             ).pipe(Effect.flatMap((value) => decode(MuseTurnStartResult, value)));
+            if (includeGlobalInstructions) globalInstructionsDelivered = true;
             if (result.turnId !== nativeId) {
               yield* eventPermit.withPermits(1)(
                 failHost(new Error("Muse admitted an unowned turn")),

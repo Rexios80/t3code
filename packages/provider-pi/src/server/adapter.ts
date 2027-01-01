@@ -77,6 +77,12 @@ import {
   parsePiDiscoveredCommands,
   type PiCompactCommand,
 } from "./commands.ts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import {
+  readGlobalAgentInstructions,
+  resolveGlobalAgentsPaths,
+  resolveUserHomeDirectory,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -463,6 +469,8 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
   const agentScope = yield* AgentScope;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostHome = yield* HostProcess.HomeDirectory;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -550,15 +558,46 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         (yield* sessionHeaderNamesCwd(input.initialNativeThreadId))
           ? input.initialNativeThreadId
           : undefined;
+      const sessionEnvironment: NodeJS.ProcessEnv = {
+        ...options.environment,
+        ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+      };
+      const resolvePiGlobalInstructionsPath = Effect.fnUntraced(function* () {
+        if (
+          resolvedLaunchArgs.args.includes("--no-context-files") ||
+          resolvedLaunchArgs.args.includes("-nc")
+        ) {
+          return undefined;
+        }
+        const instructions = yield* readGlobalAgentInstructions({
+          fileSystem,
+          path,
+          platform: hostPlatform,
+          environment: sessionEnvironment,
+          homeDirectory: hostHome,
+          nativeInstructionPaths: (userHome) => {
+            const configuredAgentDir = sessionEnvironment.PI_CODING_AGENT_DIR?.trim();
+            const piAgentDir = configuredAgentDir
+              ? expandHomePath(configuredAgentDir, userHome)
+              : path.join(userHome, ".pi", "agent");
+            return [path.join(piAgentDir, "AGENTS.md"), path.join(piAgentDir, "CLAUDE.md")];
+          },
+        });
+        if (instructions === undefined) return undefined;
+        const userHome = resolveUserHomeDirectory(hostPlatform, sessionEnvironment, hostHome);
+        return userHome === undefined
+          ? undefined
+          : resolveGlobalAgentsPaths(path, userHome).agentsMdPath;
+      });
       const startConnection = Effect.fnUntraced(function* (sessionPath?: string) {
         const connectionScope = yield* Scope.fork(scope, "sequential");
         return yield* Effect.gen(function* () {
+          const globalInstructionsPath = yield* resolvePiGlobalInstructionsPath();
           const launch = buildPiRpcLaunch({
             launchArgs: resolvedLaunchArgs.args,
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             environment: {
-              ...options.environment,
-              ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
+              ...sessionEnvironment,
               T3CODE_THREAD_ID: input.threadId,
               [LISTENER_OWNER_ENV]: listenerOwner(input.providerSessionId),
             },
@@ -566,6 +605,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             extensionPath,
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
+            ...(globalInstructionsPath === undefined ? {} : { globalInstructionsPath }),
           });
           const scopedLaunch = yield* agentScope.wrap({
             command: options.settings.binaryPath || "pi",
@@ -3519,13 +3559,15 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         readonly liveLike?: boolean;
         readonly environment?: NodeJS.ProcessEnv;
       }) {
+        const copyGlobalInstructionsPath =
+          copyInput.liveLike === true ? yield* resolvePiGlobalInstructionsPath() : undefined;
         const launch = buildPiRpcLaunch({
           launchArgs: resolvedLaunchArgs.args,
           shortLived: true,
           ...(copyInput.liveLike === true
             ? {
                 environment: {
-                  ...options.environment,
+                  ...sessionEnvironment,
                   ...copyInput.environment,
                   T3CODE_THREAD_ID: input.threadId,
                 },
@@ -3533,6 +3575,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 extensionPath,
                 // Approvals would wait on a user no one asks; the guard blocks every call instead.
                 runtimeMode: "full-access" as const,
+                ...(copyGlobalInstructionsPath === undefined
+                  ? {}
+                  : { globalInstructionsPath: copyGlobalInstructionsPath }),
               }
             : {
                 environment: options.environment,

@@ -5,7 +5,12 @@ import {
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3CodeOrchestrationSections,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  GLOBAL_AGENTS_INSTRUCTIONS_CLOSE,
+  GLOBAL_AGENTS_INSTRUCTIONS_OPEN,
+  GLOBAL_AGENTS_MD_MAX_BYTES,
+  PULL_REQUEST_LINKING_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { SKILL_TRAILING_PUNCTUATION } from "@t3tools/shared/composerInlineTokens";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
 
@@ -17,6 +22,7 @@ export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
+export const T3_PI_GLOBAL_INSTRUCTIONS_PATH_ENV = "T3_PI_GLOBAL_INSTRUCTIONS_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
 // Tells the extension how much of the next prompt is handed-off history: "<history length> <prompt length>".
 export const PI_T3_INLINE_CONTEXT_COMMAND = "t3-inline-context";
@@ -106,6 +112,10 @@ export const piMcpConfig = {
   TOKEN_ENV: T3_MCP_BEARER_ENV,
   RUNTIME_MODE_ENV: T3_PI_RUNTIME_MODE_ENV,
   EXTENSION_PATH_ENV: T3_PI_MCP_EXTENSION_PATH_ENV,
+  GLOBAL_INSTRUCTIONS_PATH_ENV: T3_PI_GLOBAL_INSTRUCTIONS_PATH_ENV,
+  GLOBAL_AGENTS_MD_MAX_BYTES,
+  GLOBAL_AGENTS_INSTRUCTIONS_OPEN,
+  GLOBAL_AGENTS_INSTRUCTIONS_CLOSE,
   BROWSER_TOOLS_ENV: T3_MCP_BROWSER_TOOLS_ENV,
   BROWSER_INSTRUCTIONS: T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
   ORCHESTRATION_INSTRUCTIONS: T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),

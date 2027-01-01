@@ -81,6 +81,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -176,7 +177,10 @@ import {
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  readGlobalAgentInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -821,6 +825,17 @@ export interface AcpAdapterFlavor {
     ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   };
   readonly runtimeHarness?: string;
+  /**
+   * Native global instruction file paths already loaded by this ACP agent (deduplicated against
+   * `~/.agents/AGENTS.md`), or `"handled"` when the flavor loads `~/.agents/AGENTS.md` natively.
+   */
+  readonly globalAgentInstructions?:
+    | "handled"
+    | ((input: {
+        readonly userHome: string;
+        readonly path: Path.Path;
+        readonly environment: NodeJS.ProcessEnv;
+      }) => ReadonlyArray<string>);
   readonly registerExtensions?: (
     context: AcpAdapterExtensionContext,
   ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
@@ -2920,6 +2935,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
   const resolveExecutable = yield* SpawnExecutableResolution;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
+  const hostHome = yield* HostProcess.HomeDirectory;
+  const path = yield* Path.Path;
   // Absolute paths for the user's stdio servers; one not found is sent as typed.
   // Each server's own env (a PATH of its own, say) applies to finding its command.
   const resolveCommands = (session: McpProviderSession.McpProviderSessionConfig | undefined) =>
@@ -3034,6 +3051,33 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ),
               );
         const sessionScope = yield* Effect.scope;
+        const sessionGlobalEnv: NodeJS.ProcessEnv = {
+          ...(options.environment ?? hostEnvironment),
+          ...workspaceEnvironment,
+        };
+        const sessionGlobalInstructions =
+          flavor.globalAgentInstructions === "handled"
+            ? undefined
+            : yield* readGlobalAgentInstructions({
+                fileSystem,
+                path,
+                platform: hostPlatform,
+                environment: sessionGlobalEnv,
+                homeDirectory: hostHome,
+                ...(typeof flavor.globalAgentInstructions === "function"
+                  ? {
+                      nativeInstructionPaths: (userHome) =>
+                        flavor.globalAgentInstructions === "handled" ||
+                        flavor.globalAgentInstructions === undefined
+                          ? []
+                          : flavor.globalAgentInstructions({
+                              userHome,
+                              path,
+                              environment: sessionGlobalEnv,
+                            }),
+                    }
+                  : {}),
+              });
         let itemIdentityVersion: 2 | undefined =
           input.initialProviderItemIdentityVersion ??
           (input.initialNativeThreadId === undefined ? 2 : undefined);
@@ -12525,7 +12569,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const thoughtLevel = (yield* runtime.getConfigOptions).find(
             (option) => option.type === "select" && option.category === "thought_level",
           );
-          const runtimeInstructions = buildRuntimeInstructions({
+          const baseRuntimeInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
@@ -12536,6 +12580,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               sessionSetup === null ||
               flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
           });
+          const runtimeInstructions =
+            sessionGlobalInstructions === undefined
+              ? baseRuntimeInstructions
+              : `${baseRuntimeInstructions}\n\n${sessionGlobalInstructions}`;
           const runtimeInstructionsDigest = runtimeInstructionDigest(runtimeInstructions);
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =

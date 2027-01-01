@@ -485,14 +485,14 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
       const path = yield* Path.Path;
       const input = yield* makeWorkspace();
       const skillPath = yield* writeSkill(
-        path.join(input.userHome, ".agents", "skills", "yagni"),
+        path.join(input.userHome, "extra-skills", "yagni"),
         "---\nname: yagni\n---\n",
       );
       const globalConfigDir = path.join(input.userHome, ".gemini", "config");
       yield* fileSystem.makeDirectory(globalConfigDir, { recursive: true });
       yield* fileSystem.writeFileString(
         path.join(globalConfigDir, "skills.json"),
-        JSON.stringify({ entries: [{ path: "~/.agents/skills" }] }),
+        JSON.stringify({ entries: [{ path: "~/extra-skills" }] }),
       );
 
       assert.deepEqual(yield* discoverAntigravitySkills(input), [
@@ -586,6 +586,44 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
         assert.equal(dirReads.get(path.resolve(configSkills)), 1);
         assert.equal(dirReads.get(path.resolve(cliSkills)), 1);
         assert.equal(dirReads.get(path.resolve(extraSkills)), 1);
+      }),
+  );
+
+  it.effect(
+    "discovers global ~/.agents/skills before profile skills.json exists and prefers ~/.gemini overrides",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        const sharedSkillPath = yield* writeSkill(
+          path.join(input.userHome, ".agents", "skills", "shared-only"),
+          "---\nname: shared-only\ndescription: Shared skill.\n---\n",
+        );
+        yield* writeSkill(
+          path.join(input.userHome, ".agents", "skills", "overridden"),
+          "---\nname: overridden\ndescription: From .agents.\n---\n",
+        );
+        const geminiSkillPath = yield* writeSkill(
+          path.join(input.userHome, ".gemini", "config", "skills", "overridden"),
+          "---\nname: overridden\ndescription: From .gemini.\n---\n",
+        );
+
+        assert.deepEqual(yield* discoverAntigravitySkills(input), [
+          {
+            name: "overridden",
+            description: "From .gemini.",
+            path: geminiSkillPath,
+            scope: "user",
+            enabled: true,
+          },
+          {
+            name: "shared-only",
+            description: "Shared skill.",
+            path: sharedSkillPath,
+            scope: "user",
+            enabled: true,
+          },
+        ]);
       }),
   );
 });

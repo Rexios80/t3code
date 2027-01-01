@@ -6,11 +6,14 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
 import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
+  prepareClaudeSharedAgentsSkillsRoot,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
 
@@ -111,6 +114,94 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
           (yield* mergeClaudeProcessEnvironment({ homePath, enabled: false }, instance, host))
             .CLAUDE_CODE_ENTRYPOINT,
         ).toBe("instance");
+      }),
+  );
+
+  it.effect(
+    "prepares a non-destructive ~/.agents/skills shim root for Claude and skips when already linked",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const platform = yield* HostProcess.Platform;
+        const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-shim-" });
+        const userHome = path.join(tempDir, "home");
+        const stateDir = path.join(tempDir, "state");
+        const configDir = path.join(userHome, ".claude");
+        const sharedSkills = path.join(userHome, ".agents", "skills");
+
+        // Absent ~/.agents/skills -> undefined
+        expect(
+          yield* prepareClaudeSharedAgentsSkillsRoot({
+            stateDir,
+            configDirPath: configDir,
+            environment: { HOME: userHome, USERPROFILE: userHome },
+            platform,
+            homeDirectory: userHome,
+          }),
+        ).toBeUndefined();
+
+        // Present ~/.agents/skills -> shim root created with .claude/skills link, safe under concurrency
+        yield* fileSystem.makeDirectory(sharedSkills, { recursive: true });
+        const [shimRoot, concurrentShimRoot] = yield* Effect.all(
+          [
+            prepareClaudeSharedAgentsSkillsRoot({
+              stateDir,
+              configDirPath: configDir,
+              environment: { HOME: userHome, USERPROFILE: userHome },
+              platform,
+              homeDirectory: userHome,
+            }),
+            prepareClaudeSharedAgentsSkillsRoot({
+              stateDir,
+              configDirPath: configDir,
+              environment: { HOME: userHome, USERPROFILE: userHome },
+              platform,
+              homeDirectory: userHome,
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(shimRoot).toBeDefined();
+        expect(concurrentShimRoot).toBe(shimRoot);
+        expect(yield* fileSystem.readLink(path.join(shimRoot!, ".claude", "skills"))).toBe(
+          sharedSkills,
+        );
+
+        // Distinct user homes under the same stateDir get distinct shim roots without clobbering
+        const secondHome = path.join(tempDir, "home-2");
+        const secondSharedSkills = path.join(secondHome, ".agents", "skills");
+        yield* fileSystem.makeDirectory(secondSharedSkills, { recursive: true });
+        const secondShimRoot = yield* prepareClaudeSharedAgentsSkillsRoot({
+          stateDir,
+          configDirPath: path.join(secondHome, ".claude"),
+          environment: { HOME: secondHome, USERPROFILE: secondHome },
+          platform,
+          homeDirectory: secondHome,
+        });
+        expect(secondShimRoot).toBeDefined();
+        expect(secondShimRoot).not.toBe(shimRoot);
+        expect(yield* fileSystem.readLink(path.join(secondShimRoot!, ".claude", "skills"))).toBe(
+          secondSharedSkills,
+        );
+        expect(yield* fileSystem.readLink(path.join(shimRoot!, ".claude", "skills"))).toBe(
+          sharedSkills,
+        );
+
+        // Skips when ~/.claude/skills already symlinks directly to ~/.agents/skills
+        if (platform !== "win32") {
+          yield* fileSystem.makeDirectory(configDir, { recursive: true });
+          yield* fileSystem.symlink(sharedSkills, path.join(configDir, "skills"));
+          expect(
+            yield* prepareClaudeSharedAgentsSkillsRoot({
+              stateDir,
+              configDirPath: configDir,
+              environment: { HOME: userHome, USERPROFILE: userHome },
+              platform,
+              homeDirectory: userHome,
+            }),
+          ).toBeUndefined();
+        }
       }),
   );
 });

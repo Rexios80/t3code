@@ -71,6 +71,28 @@ function resolveOpenCodeConfigContent(
   );
 }
 
+const isOpenCodeTruthyEnv = (value: string | undefined): boolean => {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+};
+
+/** Global instruction files OpenCode loads natively (deduplicated against `~/.agents/AGENTS.md`). */
+export function openCodeNativeInstructionPaths(
+  path: { readonly join: (...parts: ReadonlyArray<string>) => string },
+  environment: NodeJS.ProcessEnv,
+  userHome: string,
+): ReadonlyArray<string> {
+  const xdgConfigHome = environment.XDG_CONFIG_HOME?.trim() || path.join(userHome, ".config");
+  const configDir = environment.OPENCODE_CONFIG_DIR?.trim() || path.join(xdgConfigHome, "opencode");
+  const disableClaudePrompt =
+    isOpenCodeTruthyEnv(environment.OPENCODE_DISABLE_CLAUDE_CODE) ||
+    isOpenCodeTruthyEnv(environment.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT);
+  return [
+    path.join(configDir, "AGENTS.md"),
+    ...(disableClaudePrompt ? [] : [path.join(userHome, ".claude", "CLAUDE.md")]),
+  ];
+}
+
 export function resolveOpenCodeServerPassword(
   input: {
     readonly external: boolean;

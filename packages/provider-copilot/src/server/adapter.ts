@@ -27,10 +27,14 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  readGlobalAgentInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -643,6 +647,8 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostHome = yield* HostProcess.HomeDirectory;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
@@ -677,6 +683,17 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.timeout(OPEN_TIMEOUT),
         );
+      const globalInstructions = yield* readGlobalAgentInstructions({
+        fileSystem,
+        path,
+        platform: hostPlatform,
+        environment,
+        homeDirectory: hostHome,
+        nativeInstructionPaths: (userHome) => {
+          const copilotHome = environment.COPILOT_HOME?.trim() || path.join(userHome, ".copilot");
+          return [path.join(copilotHome, "copilot-instructions.md")];
+        },
+      });
       const { trackAgent } = host;
       if (trackAgent !== undefined) {
         yield* Effect.acquireRelease(Effect.sync(trackAgent), (release) => Effect.sync(release));
@@ -2315,6 +2332,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             yield* copilotCall("user.settings.get", () => client.settings()),
           ),
           systemMessage: [
+            globalInstructions,
             t3OrchestrationSystemPrompt(
               mcp !== undefined,
               mcp?.capabilities?.has("device") === true,

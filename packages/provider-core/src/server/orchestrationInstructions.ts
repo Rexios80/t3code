@@ -2,6 +2,10 @@
 import * as NodeCrypto from "node:crypto";
 import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { McpToolExposureMode } from "./mcpSession.ts";
+import {
+  GLOBAL_AGENTS_INSTRUCTIONS_CLOSE,
+  GLOBAL_AGENTS_INSTRUCTIONS_OPEN,
+} from "./globalAgentInstructions.ts";
 import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";
 
 // In the evals only an OpenAI model (GPT-6 Luna) edited files when asked to restyle T3 Code, so
@@ -203,12 +207,20 @@ function isT3RuntimeBlock(text: string): boolean {
   );
   if (rest === null) return false;
   const feedback = FEEDBACK_LINES.find((line) => rest.startsWith(line)) ?? "";
+  const afterWorkspace = skipSection(
+    rest.slice(feedback.length).trimStart(),
+    "<workspace_folders>",
+    "</workspace_folders>",
+  );
+  if (afterWorkspace === null) return false;
+  if (!afterWorkspace.startsWith(GLOBAL_AGENTS_INSTRUCTIONS_OPEN)) {
+    return afterWorkspace === "";
+  }
+  // Use lastIndexOf so literal closing tags inside ~/.agents/AGENTS.md do not truncate the match.
+  const globalEnd = afterWorkspace.lastIndexOf(GLOBAL_AGENTS_INSTRUCTIONS_CLOSE);
   return (
-    skipSection(
-      rest.slice(feedback.length).trimStart(),
-      "<workspace_folders>",
-      "</workspace_folders>",
-    ) === ""
+    globalEnd >= GLOBAL_AGENTS_INSTRUCTIONS_OPEN.length &&
+    afterWorkspace.slice(globalEnd + GLOBAL_AGENTS_INSTRUCTIONS_CLOSE.length).trimStart() === ""
   );
 }
 

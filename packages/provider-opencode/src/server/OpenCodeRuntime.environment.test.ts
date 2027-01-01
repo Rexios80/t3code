@@ -20,6 +20,26 @@ describe("resolveOpenCodeServerPassword", () => {
   });
 });
 
+describe("openCodeNativeInstructionPaths", () => {
+  it("treats only 1/true as disabling Claude prompt fallback and respects OPENCODE_CONFIG_DIR", () => {
+    const join = (...parts: ReadonlyArray<string>) => parts.join("/");
+    expect(
+      OpenCodeRuntime.openCodeNativeInstructionPaths(
+        { join },
+        { OPENCODE_DISABLE_CLAUDE_CODE: "0", OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: "false" },
+        "/home/ada",
+      ),
+    ).toEqual(["/home/ada/.config/opencode/AGENTS.md", "/home/ada/.claude/CLAUDE.md"]);
+    expect(
+      OpenCodeRuntime.openCodeNativeInstructionPaths(
+        { join },
+        { OPENCODE_CONFIG_DIR: "/custom/opencode", OPENCODE_DISABLE_CLAUDE_CODE: "true" },
+        "/home/ada",
+      ),
+    ).toEqual(["/custom/opencode/AGENTS.md"]);
+  });
+});
+
 describe("startOpenCodeServerProcess", () => {
   it.effect("gives a server started without a configured password a generated one", () =>
     Effect.gen(function* () {

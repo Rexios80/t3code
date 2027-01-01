@@ -814,4 +814,88 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
     }),
   );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "falls back to ~/.agents/AGENTS.md and includes ~/.agents/skills without duplicating GEMINI.md",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const userGemini = path.join(userHome, ".gemini");
+        const sharedAgentsMd = path.join(userHome, ".agents", "AGENTS.md");
+        const sharedSkills = path.join(userHome, ".agents", "skills");
+        const profileAgents = path.join(profileDirectory, "AGENTS.md");
+        const profileSkillsJson = path.join(profileDirectory, "config", "skills.json");
+
+        yield* fs.makeDirectory(sharedSkills, { recursive: true });
+        yield* fs.writeFileString(sharedAgentsMd, "Shared global rule.\n");
+
+        // Fallback when ~/.gemini/AGENTS.md and ~/.gemini/GEMINI.md are absent
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(profileAgents)).toBe(sharedAgentsMd);
+        expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
+          entries: [{ path: sharedSkills }],
+        });
+
+        // Deduplicate when ~/.gemini/GEMINI.md symlinks to ~/.agents/AGENTS.md
+        yield* fs.makeDirectory(userGemini, { recursive: true });
+        yield* fs.symlink(sharedAgentsMd, path.join(userGemini, "GEMINI.md"));
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.exists(profileAgents)).toBe(false);
+        expect(yield* fs.readLink(path.join(profileDirectory, "GEMINI.md"))).toBe(
+          path.join(userGemini, "GEMINI.md"),
+        );
+
+        // Keep both when ~/.gemini/GEMINI.md has distinct provider-specific instructions
+        yield* fs.remove(path.join(userGemini, "GEMINI.md"));
+        yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "Antigravity-only rule.\n");
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(profileAgents)).toBe(sharedAgentsMd);
+        expect(yield* fs.readLink(path.join(profileDirectory, "GEMINI.md"))).toBe(
+          path.join(userGemini, "GEMINI.md"),
+        );
+
+        // Prefer ~/.gemini/AGENTS.md override over ~/.agents/AGENTS.md
+        const geminiAgentsMd = path.join(userGemini, "AGENTS.md");
+        yield* fs.writeFileString(geminiAgentsMd, "Gemini AGENTS override.\n");
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(profileAgents)).toBe(geminiAgentsMd);
+
+        // Deduplicate ~/.agents/skills when ~/.gemini/config/skills symlinks to it
+        const configSkills = path.join(userGemini, "config", "skills");
+        yield* fs.makeDirectory(path.dirname(configSkills), { recursive: true });
+        yield* fs.symlink(sharedSkills, configSkills);
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
+          entries: [{ path: configSkills }],
+        });
+      }),
+  );
+
+  it.effect("copies ~/.agents/AGENTS.md on Windows unless GEMINI.md matches it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
+      const profileDirectory = path.join(temporaryDirectory, "profile");
+      const sharedAgentsMd = path.join(userHome, ".agents", "AGENTS.md");
+      const geminiMd = path.join(userHome, ".gemini", "GEMINI.md");
+      const profileAgents = path.join(profileDirectory, "AGENTS.md");
+
+      yield* fs.makeDirectory(path.dirname(sharedAgentsMd), { recursive: true });
+      yield* fs.writeFileString(sharedAgentsMd, "Shared rule.\n");
+
+      yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
+      expect(yield* fs.readFileString(profileAgents)).toBe("Shared rule.\n");
+
+      yield* fs.makeDirectory(path.dirname(geminiMd), { recursive: true });
+      yield* fs.writeFileString(geminiMd, "Shared rule.\r\n");
+      yield* prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
+      expect(yield* fs.exists(profileAgents)).toBe(false);
+    }),
+  );
 });

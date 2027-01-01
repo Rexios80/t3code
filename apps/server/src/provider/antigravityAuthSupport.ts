@@ -20,6 +20,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
 
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import {
+  matchesExistingInstructionFile,
+  readBoundedTextFile,
+  resolveGlobalAgentsPaths,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityUserSkillDirectories,
@@ -408,7 +413,11 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const userGemini = path.join(input.userHome, ".gemini");
-    const userSkillDirectories = antigravityUserSkillDirectories(path, userGemini);
+    const sharedAgentsSkills = resolveGlobalAgentsPaths(path, input.userHome).skillsDirPath;
+    const userSkillDirectories = [
+      ...antigravityUserSkillDirectories(path, userGemini),
+      sharedAgentsSkills,
+    ];
     const userSkillsJson = path.join(userGemini, "config", "skills.json");
     const profileSkillsJson = path.join(input.profileDirectory, "config", "skills.json");
     const isType = (target: string, type: FileSystem.File.Type) =>
@@ -420,8 +429,15 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
     return yield* Effect.gen(function* () {
       if (yield* isSymlink(fs, path.dirname(profileSkillsJson))) return "profile-owned" as const;
       const entries: Array<{ readonly path: string }> = [];
+      const seenRealDirectories = new Set<string>();
       for (const directory of userSkillDirectories) {
-        if (yield* isType(directory, "Directory")) entries.push({ path: directory });
+        if (!(yield* isType(directory, "Directory"))) continue;
+        const realDirectory = yield* fs
+          .realPath(directory)
+          .pipe(Effect.orElseSucceed(() => path.resolve(directory)));
+        if (seenRealDirectories.has(realDirectory)) continue;
+        seenRealDirectories.add(realDirectory);
+        entries.push({ path: directory });
       }
       const inherits = (yield* isType(userSkillsJson, "File")) ? [{ path: userSkillsJson }] : [];
       const desired =
@@ -511,7 +527,38 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
   },
 );
 
-/** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
+/**
+ * Resolves the source for `<profile>/AGENTS.md`: prefers `~/.gemini/AGENTS.md`, falling back to
+ * `~/.agents/AGENTS.md` unless `~/.gemini/GEMINI.md` already symlinks to or equals it.
+ */
+const resolveAntigravityAgentsMdSource = Effect.fn("resolveAntigravityAgentsMdSource")(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  userHome: string,
+): Effect.fn.Return<string | undefined> {
+  const userGemini = path.join(userHome, ".gemini");
+  const geminiAgents = path.join(userGemini, "AGENTS.md");
+  const geminiAgentsExists = yield* fs.stat(geminiAgents).pipe(
+    Effect.map((info) => info.type === "File"),
+    Effect.orElseSucceed(() => false),
+  );
+  if (geminiAgentsExists) return geminiAgents;
+
+  const sharedAgents = resolveGlobalAgentsPaths(path, userHome).agentsMdPath;
+  const sharedAgentsContent = yield* readBoundedTextFile(fs, sharedAgents);
+  if (sharedAgentsContent === undefined) return undefined;
+
+  const duplicatedByGeminiMd = yield* matchesExistingInstructionFile({
+    fileSystem: fs,
+    path,
+    targetPath: sharedAgents,
+    targetContent: sharedAgentsContent,
+    candidatePaths: [path.join(userGemini, "GEMINI.md")],
+  });
+  return duplicatedByGeminiMd ? undefined : sharedAgents;
+});
+
+/** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini and ~/.agents. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
@@ -521,38 +568,45 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const userGemini = path.join(input.userHome, ".gemini");
+  const sharedAgentsMd = resolveGlobalAgentsPaths(path, input.userHome).agentsMdPath;
+  const agentsMdTarget = yield* resolveAntigravityAgentsMdSource(fs, path, input.userHome);
   const links = antigravityUserSkillDirectories(path, input.profileDirectory);
   const targets = antigravityUserSkillDirectories(path, userGemini);
   const directoryType = input.platform === "win32" ? "junction" : "dir";
-  for (const [link, target, type] of [
-    [links[0], targets[0], directoryType],
-    [links[1], targets[1], directoryType],
+  for (const [link, target, type, managedTargets] of [
+    [links[0], targets[0], directoryType, [targets[0]]],
+    [links[1], targets[1], directoryType, [targets[1]]],
     [
       path.join(input.profileDirectory, "config", "rules"),
       path.join(userGemini, "config", "rules"),
       directoryType,
+      [path.join(userGemini, "config", "rules")],
     ],
     // File symlinks need elevation or Developer Mode on Windows, so config files are copied there.
     ...(input.platform === "win32"
       ? []
-      : antigravityUserConfigFiles.map(
-          (segments) =>
-            [
-              path.join(input.profileDirectory, ...segments),
-              path.join(userGemini, ...segments),
-              "file",
-            ] as const,
-        )),
+      : antigravityUserConfigFiles.map((segments) => {
+          const isAgentsMd = segments.length === 1 && segments[0] === "AGENTS.md";
+          const defaultTarget = path.join(userGemini, ...segments);
+          return [
+            path.join(input.profileDirectory, ...segments),
+            isAgentsMd ? agentsMdTarget : defaultTarget,
+            "file",
+            isAgentsMd ? [defaultTarget, sharedAgentsMd] : [defaultTarget],
+          ] as const;
+        })),
   ] as const) {
     yield* Effect.gen(function* () {
       const parentDir = path.dirname(link);
       if (parentDir !== input.profileDirectory && (yield* isSymlink(fs, parentDir))) return;
       const retireSkillLink =
         !input.linkSkillDirectories && (link === links[0] || link === links[1]);
-      if (retireSkillLink || !(yield* fs.exists(target))) {
+      if (retireSkillLink || target === undefined || !(yield* fs.exists(target))) {
         // We create absolute links. Normalizing a custom link can collapse ".." across a symlink.
         const previous = yield* fs.readLink(link).pipe(Effect.option);
-        if (Option.isSome(previous) && previous.value === target) yield* fs.remove(link);
+        if (Option.isSome(previous) && managedTargets.includes(previous.value)) {
+          yield* fs.remove(link);
+        }
         return;
       }
       const existing = yield* fs.readLink(link).pipe(
@@ -573,7 +627,10 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
           ),
         ),
       );
-      if (existing !== undefined) return;
+      if (existing !== undefined) {
+        if (existing === target || !managedTargets.includes(existing)) return;
+        yield* fs.remove(link);
+      }
       yield* fs.makeDirectory(parentDir, { recursive: true });
       yield* Effect.tryPromise({
         try: () => NodeFSP.symlink(target, link, type),
@@ -608,10 +665,14 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       ...Option.getOrElse(decodeRuleCopies(manifestText), () => ({})),
     };
     if (input.clearLegacySkillsCopy) delete copies["config/skills.json"];
+    const agentsMdTarget = yield* resolveAntigravityAgentsMdSource(fs, path, input.userHome);
     for (const segments of antigravityUserConfigFiles) {
       const key = segments.join("/");
       const link = path.join(input.profileDirectory, ...segments);
-      const target = path.join(input.userHome, ".gemini", ...segments);
+      const isAgentsMd = segments.length === 1 && segments[0] === "AGENTS.md";
+      const target = isAgentsMd
+        ? agentsMdTarget
+        : path.join(input.userHome, ".gemini", ...segments);
       yield* Effect.gen(function* () {
         const parentDir = path.dirname(link);
         if (
@@ -626,7 +687,7 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
           delete copies[key];
           return;
         }
-        const source = yield* readOptional(target);
+        const source = target === undefined ? undefined : yield* readOptional(target);
         if (source === undefined) {
           if (current !== undefined) yield* fs.remove(link);
           delete copies[key];

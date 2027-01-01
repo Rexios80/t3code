@@ -176,7 +176,10 @@ import {
   codexDecodedAudioBytes,
   isCodexAudio,
 } from "../../provider/CodexAudio.ts";
-import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import {
+  buildCodexAdditionalContext,
+  buildCodexGlobalAgentInstructionsContext,
+} from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
   persistableCodexMcpTool,
@@ -233,7 +236,10 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildWorkspaceInstructions,
+  readGlobalAgentInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   CODEX_DRIVER_KIND,
@@ -1036,6 +1042,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2ReasoningSummary;
+    /** Global `~/.agents/AGENTS.md` instructions when not already covered by Codex's native AGENTS.md. */
+    readonly globalAgentInstructions?: string;
   }) {
     const { approvalPolicy, approvalsReviewer, sandboxPolicy } = yield* codexTurnPermissions(
       input.runtimePolicy,
@@ -1085,12 +1093,17 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    const globalInstructionsContext =
+      input.globalAgentInstructions === undefined
+        ? undefined
+        : buildCodexGlobalAgentInstructionsContext(input.globalAgentInstructions);
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      globalInstructionsContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...globalInstructionsContext, ...t3Context, ...workspaceContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -2658,6 +2671,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         ),
       );
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
+  const path = yield* Path.Path;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostHome = yield* HostProcess.HomeDirectory;
   const continuationRequests = adapterOptions.continuationRequests;
   const skillNamesByCwd = adapterOptions.skillNamesByCwd ?? new Map<string, ReadonlySet<string>>();
   // Lets promotion find a loaded thread's skills without I/O.
@@ -2717,6 +2733,25 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           runtimePolicy: input.runtimePolicy,
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
+        });
+        const sessionEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
+        const sessionSettings = resolvedRuntime?.config ?? adapterOptions.settings;
+        const globalAgentInstructions = yield* readGlobalAgentInstructions({
+          fileSystem,
+          path,
+          platform: hostPlatform,
+          environment: sessionEnvironment,
+          homeDirectory: hostHome,
+          nativeInstructionPaths: (userHome) => {
+            const settingsHome = sessionSettings.homePath.trim();
+            const envCodexHome = sessionEnvironment.CODEX_HOME?.trim();
+            const codexHome = settingsHome
+              ? expandHomePath(settingsHome, userHome)
+              : envCodexHome
+                ? envCodexHome
+                : path.join(userHome, ".codex");
+            return [path.join(codexHome, "AGENTS.override.md"), path.join(codexHome, "AGENTS.md")];
+          },
         });
         const pluginSkillsReady = yield* makeCodexPluginSkillsReady(client);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
@@ -9737,6 +9772,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
+              ...(globalAgentInstructions === undefined ? {} : { globalAgentInstructions }),
             });
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {

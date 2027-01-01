@@ -1,6 +1,9 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import type { V2AdditionalContextEntry } from "effect-codex-app-server/schema";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  chunkTextByUtf8Bytes,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
@@ -10,6 +13,20 @@ import {
 
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
 export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
+const CODEX_GLOBAL_INSTRUCTIONS_ENTRY_MAX_BYTES = 3_600;
+
+export function buildCodexGlobalAgentInstructionsContext(
+  instructions: string,
+): Record<string, V2AdditionalContextEntry> {
+  return Object.fromEntries(
+    chunkTextByUtf8Bytes(instructions, CODEX_GLOBAL_INSTRUCTIONS_ENTRY_MAX_BYTES).map(
+      (chunk, index) => [
+        `t3_code_user_global_instructions_${String(index + 1).padStart(2, "0")}`,
+        { kind: "application" as const, value: chunk },
+      ],
+    ),
+  );
+}
 
 export interface T3CodeToolAvailability {
   readonly browser: boolean;
