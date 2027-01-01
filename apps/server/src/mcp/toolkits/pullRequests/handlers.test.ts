@@ -1,3 +1,5 @@
+import * as NodeZlib from "node:zlib";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
@@ -32,10 +34,14 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
 import type * as Tool from "effect/ai/Tool";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import {
@@ -60,6 +66,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
+import { decodePngRgb, encodePngRgb } from "./assetMedia.ts";
 import { PullRequestsToolkit } from "./tools.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
@@ -170,6 +177,7 @@ interface HarnessOptions {
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
   readonly pushHookApprovals?: PushHookApprovals.PushHookApprovals["Service"];
+  readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -343,7 +351,12 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
           }),
       }),
     ),
-    NodeServices.layer,
+    options.spawner === undefined
+      ? NodeServices.layer
+      : Layer.merge(
+          NodeServices.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, options.spawner),
+        ),
     options.pushHookApprovals === undefined
       ? PushHookApprovals.layerMemory
       : Layer.succeed(PushHookApprovals.PushHookApprovals, options.pushHookApprovals),
@@ -2969,6 +2982,473 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             },
           ]);
         }).pipe(Effect.provide(McpProviderSessions.layer)),
+    );
+  });
+
+  describe("pull_request_upload_asset", () => {
+    const makeSolidPng = (width: number, height: number, r: number, g: number, b: number) => {
+      const rgb = new Uint8Array(width * height * 3);
+      for (let i = 0; i < rgb.length; i += 3) {
+        rgb[i] = r;
+        rgb[i + 1] = g;
+        rgb[i + 2] = b;
+      }
+      return encodePngRgb({ width, height, rgb });
+    };
+
+    const pixelAt = (
+      img: { readonly width: number; readonly rgb: Uint8Array },
+      x: number,
+      y: number,
+    ) => {
+      const i = (y * img.width + x) * 3;
+      return [img.rgb[i]!, img.rgb[i + 1]!, img.rgb[i + 2]!] as const;
+    };
+
+    it.effect("uploads plain paths directly without preprocessing", () =>
+      Effect.gen(function* () {
+        const receivedPaths: Array<ReadonlyArray<string>> = [];
+        const harness = yield* makeHarness({
+          pullRequests: {
+            uploadAssets: (input) => {
+              receivedPaths.push(input.paths);
+              return Effect.succeed(
+                input.paths.map((p) => ({
+                  path: p,
+                  name: p.split("/").at(-1)!,
+                  mimeType: "image/png",
+                  url: `https://github.com/user-attachments/assets/${p.split("/").at(-1)!}`,
+                  markdown: `![${p.split("/").at(-1)!}](https://github.com/user-attachments/assets/${p.split("/").at(-1)!})`,
+                })),
+              );
+            },
+          },
+        });
+
+        const result = yield* harness.call("pull_request_upload_asset", {
+          paths: ["/tmp/one.png", "/tmp/two.png"],
+        });
+
+        expect(receivedPaths).toEqual([["/tmp/one.png", "/tmp/two.png"]]);
+        expect(result.note).toBeUndefined();
+        expect(result.assets.map((asset) => asset.path)).toEqual(["/tmp/one.png", "/tmp/two.png"]);
+      }),
+    );
+
+    it.effect(
+      "stitches two PNGs side by side with default Before/After labels and cleans up temp file",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stitch-test-" });
+            const leftPath = path.join(dir, "left.png");
+            const rightPath = path.join(dir, "right.png");
+            yield* fs.writeFile(leftPath, makeSolidPng(200, 120, 220, 40, 40));
+            yield* fs.writeFile(rightPath, makeSolidPng(200, 120, 40, 180, 90));
+
+            let uploadedTempPath = "";
+            let stitchedBytes: Uint8Array | undefined;
+            const harness = yield* makeHarness({
+              pullRequests: {
+                uploadAssets: (input) =>
+                  Effect.gen(function* () {
+                    expect(input.paths).toHaveLength(1);
+                    uploadedTempPath = input.paths[0]!;
+                    stitchedBytes = yield* fs.readFile(uploadedTempPath).pipe(Effect.orDie);
+                    const name = path.basename(uploadedTempPath);
+                    return [
+                      {
+                        path: uploadedTempPath,
+                        name,
+                        mimeType: "image/png",
+                        url: "https://github.com/user-attachments/assets/stitched-1",
+                        markdown: `![${name}](https://github.com/user-attachments/assets/stitched-1)`,
+                      },
+                    ];
+                  }),
+              },
+            });
+
+            const result = yield* harness.call("pull_request_upload_asset", {
+              paths: [leftPath, rightPath],
+              stitch: { name: "toolbar-before-after" },
+            });
+
+            expect(result.assets).toHaveLength(1);
+            expect(result.assets[0]!.name).toBe("toolbar-before-after.png");
+            expect(result.assets[0]!.path).toBe("toolbar-before-after.png");
+            // Temp stitched output should be cleaned up once the scoped call finishes.
+            expect(yield* fs.exists(uploadedTempPath)).toBe(false);
+
+            const decoded = decodePngRgb(stitchedBytes!, "stitched");
+            expect(decoded.ok).toBe(true);
+            if (!decoded.ok) return;
+            const img = decoded.image;
+            // 200 + 200 + 16 * 3 = 448 wide; scale = 2 => headerH = 7*2 + 24 = 38; height = 38 + 120 + 32 = 190
+            expect(img.width).toBe(448);
+            expect(img.height).toBe(190);
+            // Background corner is dark zinc (24, 24, 27).
+            expect(pixelAt(img, 0, 0)).toEqual([24, 24, 27]);
+            // Left panel center is red; right panel center is green.
+            expect(pixelAt(img, 16 + 100, 38 + 16 + 60)).toEqual([220, 40, 40]);
+            expect(pixelAt(img, 16 + 200 + 16 + 100, 38 + 16 + 60)).toEqual([40, 180, 90]);
+            // Both header regions contain bright label pixels (244, 244, 245).
+            const hasLabelPixels = (xStart: number, xEnd: number) => {
+              for (let y = 0; y < 38; y += 1) {
+                for (let x = xStart; x < xEnd; x += 1) {
+                  const [r, g, b] = pixelAt(img, x, y);
+                  if (r === 244 && g === 244 && b === 245) return true;
+                }
+              }
+              return false;
+            };
+            expect(hasLabelPixels(16, 216)).toBe(true);
+            expect(hasLabelPixels(232, 432)).toBe(true);
+          }),
+        ),
+    );
+
+    it.effect("stitches 3 differently sized PNGs and respects maxWidth", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stitch3-test-" });
+          const p1 = path.join(dir, "step1.png");
+          const p2 = path.join(dir, "step2.png");
+          const p3 = path.join(dir, "step3.png");
+          yield* fs.writeFile(p1, makeSolidPng(400, 400, 200, 10, 10));
+          yield* fs.writeFile(p2, makeSolidPng(400, 200, 10, 200, 10));
+          yield* fs.writeFile(p3, makeSolidPng(400, 200, 10, 10, 200));
+
+          let stitchedBytes: Uint8Array | undefined;
+          const harness = yield* makeHarness({
+            pullRequests: {
+              uploadAssets: (input) =>
+                Effect.gen(function* () {
+                  stitchedBytes = yield* fs.readFile(input.paths[0]!).pipe(Effect.orDie);
+                  const name = path.basename(input.paths[0]!);
+                  return [
+                    {
+                      path: input.paths[0]!,
+                      name,
+                      mimeType: "image/png",
+                      url: "https://github.com/user-attachments/assets/stitched-3",
+                      markdown: `![${name}](https://github.com/user-attachments/assets/stitched-3)`,
+                    },
+                  ];
+                }),
+            },
+          });
+
+          const result = yield* harness.call("pull_request_upload_asset", {
+            paths: [p1, p2, p3],
+            stitch: { labels: ["Step 1", "Step 2", "Step 3"], maxWidth: 600, gap: 10 },
+          });
+          expect(result.assets[0]!.name).toBe("comparison.png");
+
+          const decoded = decodePngRgb(stitchedBytes!, "stitched3");
+          expect(decoded.ok).toBe(true);
+          if (!decoded.ok) return;
+          expect(decoded.image.width).toBeLessThanOrEqual(600);
+          expect(decoded.image.width).toBeGreaterThan(550);
+        }),
+      ),
+    );
+
+    it.effect("rejects invalid stitch and video option combinations", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+
+        const tooFew = yield* harness
+          .call("pull_request_upload_asset", { paths: ["/tmp/only-one.png"], stitch: {} })
+          .pipe(Effect.flip);
+        expect(tooFew.message).toContain("at least 2 image paths");
+
+        const badLabels = yield* harness
+          .call("pull_request_upload_asset", {
+            paths: ["/tmp/a.png", "/tmp/b.png"],
+            stitch: { labels: ["Only One"] },
+          })
+          .pipe(Effect.flip);
+        expect(badLabels.message).toContain("same number of entries");
+
+        const combined = yield* harness
+          .call("pull_request_upload_asset", {
+            paths: ["/tmp/a.png", "/tmp/b.png"],
+            stitch: {},
+            normalizeVideo: true,
+          })
+          .pipe(Effect.flip);
+        expect(combined.message).toContain("cannot be combined");
+
+        const badRange = yield* harness
+          .call("pull_request_upload_asset", {
+            paths: ["/tmp/clip.mov"],
+            trimStartSec: 5,
+            trimEndSec: 5,
+          })
+          .pipe(Effect.flip);
+        expect(badRange.message).toContain("trimEndSec must be greater than trimStartSec");
+
+        const noVideos = yield* harness
+          .call("pull_request_upload_asset", {
+            paths: ["/tmp/shot.png"],
+            trimStartSec: 1,
+          })
+          .pipe(Effect.flip);
+        expect(noVideos.message).toContain("at least one video file");
+
+        for (const badName of ["../evil.png", "dir/out.png", ".png"]) {
+          const invalidName = yield* harness
+            .call("pull_request_upload_asset", {
+              paths: ["/tmp/a.png", "/tmp/b.png"],
+              stitch: { name: badName },
+            })
+            .pipe(Effect.flip);
+          expect(invalidName.message).toContain("Invalid stitch.name");
+        }
+      }),
+    );
+
+    it("decodes RGBA PNGs with Up, Average, and Paeth scanline filters and composites alpha over zinc bg", () => {
+      const makeChunk = (type: string, payload: Uint8Array) => {
+        const buf = new Uint8Array(12 + payload.length);
+        const view = new DataView(buf.buffer);
+        view.setUint32(0, payload.length, false);
+        buf.set(new TextEncoder().encode(type), 4);
+        buf.set(payload, 8);
+        view.setUint32(
+          8 + payload.length,
+          NodeZlib.crc32(buf.subarray(4, 8 + payload.length)),
+          false,
+        );
+        return buf;
+      };
+      // 2x4 RGBA image: row0 None (opaque red), row1 Up (same), row2 Avg, row3 Paeth (transparent -> bg)
+      const ihdr = new Uint8Array(13);
+      const ihdrView = new DataView(ihdr.buffer);
+      ihdrView.setUint32(0, 2, false);
+      ihdrView.setUint32(4, 4, false);
+      ihdr[8] = 8;
+      ihdr[9] = 6; // RGBA
+      // Filter 0 (None), 2 (Up), 3 (Avg: px0 alpha 127, px1 alpha 255), 4 (Paeth: alpha 0).
+      const raw = new Uint8Array([
+        0, 200, 40, 20, 255, 200, 40, 20, 255, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0,
+        64, 4, 156, 236, 246, 129, 0, 0, 0, 129,
+      ]);
+      const png = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        makeChunk("IHDR", ihdr),
+        makeChunk("IDAT", NodeZlib.deflateSync(raw)),
+        makeChunk("IEND", new Uint8Array(0)),
+      ]);
+      const decoded = decodePngRgb(png, "rgba.png");
+      expect(decoded.ok).toBe(true);
+      if (!decoded.ok) return;
+      expect(pixelAt(decoded.image, 0, 0)).toEqual([200, 40, 20]);
+      expect(pixelAt(decoded.image, 1, 1)).toEqual([200, 40, 20]);
+      expect(pixelAt(decoded.image, 0, 2)).toEqual([61, 22, 18]);
+      expect(pixelAt(decoded.image, 1, 2)).toEqual([150, 30, 15]);
+      // Fully transparent pixels composite onto dark zinc background (24, 24, 27).
+      expect(pixelAt(decoded.image, 0, 3)).toEqual([24, 24, 27]);
+      expect(pixelAt(decoded.image, 1, 3)).toEqual([24, 24, 27]);
+    });
+
+    it.effect("trims and normalizes video via ffmpeg while keeping non-video files untouched", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-video-test-" });
+          const imagePath = path.join(dir, "shot.png");
+          const videoPath = path.join(dir, "demo.mov");
+          yield* fs.writeFile(imagePath, makeSolidPng(20, 20, 10, 20, 30));
+          yield* fs.writeFile(videoPath, new Uint8Array([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70]));
+
+          let mockExitCode = 0;
+          let mockStdout = "frame=120\nprogress=end\n";
+          let mockStderr = "";
+          const spawnedArgs: Array<ReadonlyArray<string>> = [];
+          const mockSpawner = ChildProcessSpawner.make((command) => {
+            const std = command as {
+              readonly command: string;
+              readonly args: ReadonlyArray<string>;
+            };
+            spawnedArgs.push([std.command, ...std.args]);
+            const outPath = std.args.at(-1)!;
+            const writeOut =
+              mockExitCode === 0
+                ? fs.writeFile(outPath, new Uint8Array([1, 2, 3, 4]))
+                : Effect.void;
+            return writeOut.pipe(
+              Effect.as(
+                ChildProcessSpawner.makeHandle({
+                  pid: ChildProcessSpawner.ProcessId(1),
+                  exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(mockExitCode)),
+                  exitStatus: Effect.succeed({
+                    _tag: "Exited",
+                    code: ChildProcessSpawner.ExitCode(mockExitCode),
+                  }),
+                  isRunning: Effect.succeed(false),
+                  kill: () => Effect.void,
+                  unref: Effect.succeed(Effect.void),
+                  stdin: Sink.drain,
+                  stdout: mockStdout
+                    ? Stream.make(new TextEncoder().encode(mockStdout))
+                    : Stream.empty,
+                  stderr: mockStderr
+                    ? Stream.make(new TextEncoder().encode(mockStderr))
+                    : Stream.empty,
+                  all: Stream.empty,
+                  getInputFd: () => Sink.drain,
+                  getOutputFd: () => Stream.empty,
+                }),
+              ),
+            );
+          });
+
+          let receivedPaths: ReadonlyArray<string> = [];
+          const harness = yield* makeHarness({
+            spawner: mockSpawner,
+            pullRequests: {
+              uploadAssets: (input) => {
+                receivedPaths = input.paths;
+                return Effect.succeed(
+                  input.paths.map((p) => {
+                    const name = path.basename(p);
+                    const isMp4 = name.endsWith(".mp4");
+                    const url = `https://github.com/user-attachments/assets/${name}`;
+                    return {
+                      path: p,
+                      name,
+                      mimeType: isMp4 ? "video/mp4" : "image/png",
+                      url,
+                      markdown: isMp4 ? url : `![${name}](${url})`,
+                    };
+                  }),
+                );
+              },
+            },
+          });
+
+          const result = yield* harness.call("pull_request_upload_asset", {
+            paths: [imagePath, videoPath],
+            trimStartSec: 1.5,
+            trimEndSec: 6.5,
+            fps: 24,
+          });
+
+          expect(spawnedArgs).toHaveLength(1);
+          expect(spawnedArgs[0]![0]).toBe("ffmpeg");
+          expect(spawnedArgs[0]).toEqual(
+            expect.arrayContaining([
+              "-protocol_whitelist",
+              "file",
+              "-i",
+              videoPath,
+              "-ss",
+              "1.5",
+              "-t",
+              "5",
+              "-vf",
+              "fps=24,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+              "-c:v",
+              "libx264",
+              "-pix_fmt",
+              "yuv420p",
+              "-movflags",
+              "+faststart",
+              "-progress",
+              "pipe:1",
+            ]),
+          );
+          expect(receivedPaths[0]).toBe(imagePath);
+          expect(path.basename(receivedPaths[1]!)).toBe("demo.mp4");
+          expect(yield* fs.exists(receivedPaths[1]!)).toBe(false);
+          expect(result.note).toBeUndefined();
+          expect(result.assets.map((asset) => ({ path: asset.path, name: asset.name }))).toEqual([
+            { path: imagePath, name: "shot.png" },
+            { path: videoPath, name: "demo.mp4" },
+          ]);
+
+          // 0-frame MP4 (e.g. trimStartSec past duration) is rejected instead of uploaded.
+          mockStdout = "frame=0\nprogress=end\n";
+          const emptyErr = yield* harness
+            .call("pull_request_upload_asset", { paths: [videoPath], trimStartSec: 99 })
+            .pipe(Effect.flip);
+          expect(emptyErr.message).toContain("0 frames");
+
+          // Non-zero ffmpeg exit surfaces stderr clearly.
+          mockExitCode = 1;
+          mockStderr = "Invalid data found when processing input";
+          const exitErr = yield* harness
+            .call("pull_request_upload_asset", { paths: [videoPath], normalizeVideo: true })
+            .pipe(Effect.flip);
+          expect(exitErr.message).toContain("Invalid data found");
+        }),
+      ),
+    );
+
+    it.effect(
+      "falls back with a note when normalizeVideo is set without ffmpeg, but fails when trimming without ffmpeg",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-noffmpeg-test-" });
+            const videoPath = path.join(dir, "capture.mov");
+            yield* fs.writeFile(videoPath, new Uint8Array([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70]));
+
+            const missingFfmpegSpawner = ChildProcessSpawner.make(() =>
+              Effect.fail(
+                PlatformError.systemError({
+                  _tag: "NotFound",
+                  module: "ChildProcess",
+                  method: "spawn",
+                  description: "spawn ffmpeg ENOENT",
+                }),
+              ),
+            );
+
+            let uploadedPaths: ReadonlyArray<string> = [];
+            const harness = yield* makeHarness({
+              spawner: missingFfmpegSpawner,
+              pullRequests: {
+                uploadAssets: (input) => {
+                  uploadedPaths = input.paths;
+                  return Effect.succeed([
+                    {
+                      path: input.paths[0]!,
+                      name: "capture.mov",
+                      mimeType: "video/quicktime",
+                      url: "https://github.com/user-attachments/assets/orig-mov",
+                      markdown: "https://github.com/user-attachments/assets/orig-mov",
+                    },
+                  ]);
+                },
+              },
+            });
+
+            const normalized = yield* harness.call("pull_request_upload_asset", {
+              paths: [videoPath],
+              normalizeVideo: true,
+            });
+            expect(uploadedPaths).toEqual([videoPath]);
+            expect(normalized.note).toContain("ffmpeg was not found");
+
+            const trimError = yield* harness
+              .call("pull_request_upload_asset", {
+                paths: [videoPath],
+                trimStartSec: 1,
+              })
+              .pipe(Effect.flip);
+            expect(trimError.message).toContain("ffmpeg was not found");
+          }),
+        ),
     );
   });
 });

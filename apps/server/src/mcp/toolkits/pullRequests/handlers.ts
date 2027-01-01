@@ -42,6 +42,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../../../config.ts";
 import * as GitManager from "../../../git/GitManager.ts";
@@ -111,6 +112,7 @@ import {
   OPENED_PULL_REQUEST_NEXT,
   UNLINKED_PULL_REQUEST_NEXT,
 } from "./tools.ts";
+import { prepareAssetsForUpload } from "./assetMedia.ts";
 import { INLINE_PATCH_MAX_CHARS, patchFileName, patchFiles, savePatch } from "./patchFile.ts";
 import { shortenStatusComment } from "./shortenStatusComment.ts";
 
@@ -587,6 +589,7 @@ const make = Effect.gen(function* () {
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
 
   const projects = yield* ProjectService.ProjectService;
@@ -2165,16 +2168,46 @@ const make = Effect.gen(function* () {
               "Could not determine target repository from this project. Pass repository as owner/repo.",
           });
         }
-        const assets = yield* pullRequests
-          .uploadAssets({
-            projectId: project.id,
-            host,
-            repository,
-            cwd: thread.worktreePath ?? project.workspaceRoot,
-            paths: input.paths,
-          })
-          .pipe(Effect.mapError(forgeFailure));
-        return { host, repository, assets };
+        const cwd = thread.worktreePath ?? project.workspaceRoot;
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const prepared = yield* prepareAssetsForUpload({
+              cwd,
+              paths: input.paths,
+              stitch: input.stitch,
+              trimStartSec: input.trimStartSec,
+              trimEndSec: input.trimEndSec,
+              normalizeVideo: input.normalizeVideo,
+              fps: input.fps,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.mapError(
+                (error) => new PullRequestForgeError({ detail: error.message, cause: error }),
+              ),
+            );
+            const uploaded = yield* pullRequests
+              .uploadAssets({
+                projectId: project.id,
+                host,
+                repository,
+                cwd,
+                paths: prepared.uploadPaths,
+              })
+              .pipe(Effect.mapError(forgeFailure));
+            const assets = uploaded.map((asset, index) => ({
+              ...asset,
+              path: prepared.displayPaths[index] ?? asset.path,
+            }));
+            return {
+              host,
+              repository,
+              assets,
+              ...(prepared.note === undefined ? {} : { note: prepared.note }),
+            };
+          }),
+        );
       }),
     ),
     ci_runs: McpToolAccess.reads((input) =>
