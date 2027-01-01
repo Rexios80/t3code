@@ -78,6 +78,8 @@ type AntigravityTextRuntime = Pick<
 
 export interface AntigravityTextGenerationOptions {
   readonly profileDirectory: string;
+  /** Real profile root owning `antigravity-acp` when `profileDirectory` symlinks it. */
+  readonly sessionFilesProfileDirectory?: string;
   readonly defaultModel?: Effect.Effect<string | undefined>;
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly makeRuntime: (
@@ -382,7 +384,8 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                 let sessionId: string | undefined;
                 yield* Effect.addFinalizer(() =>
                   removeAntigravitySessionFiles({
-                    profileDirectory: options.profileDirectory,
+                    profileDirectory:
+                      options.sessionFilesProfileDirectory ?? options.profileDirectory,
                     sessionId,
                     cwd,
                   }).pipe(

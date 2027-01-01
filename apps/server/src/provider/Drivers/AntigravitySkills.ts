@@ -289,7 +289,7 @@ function resolveSkillsConfigPath(
 /** Keep read errors typed so workspace snapshots cannot cache partial results. */
 export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(function* (input: {
   readonly cwd: string;
-  readonly userHome: string;
+  readonly userHome: string | undefined;
   /** The instance's GEMINI_HOME, where agy loads plugins from. */
   readonly profileDirectory: string;
   /** Whether this agy expands a leading `~` in the user's skills.json (1.5.30+). */
@@ -301,10 +301,10 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
 > {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const [configSkills, cliSkills] = antigravityUserSkillDirectories(
-    path,
-    path.join(input.userHome, ".gemini"),
-  );
+  const [configSkills, cliSkills] =
+    input.userHome === undefined
+      ? ([undefined, undefined] as const)
+      : antigravityUserSkillDirectories(path, path.join(input.userHome, ".gemini"));
   const [profileConfigSkills, profileCliSkills] = antigravityUserSkillDirectories(
     path,
     input.profileDirectory,
@@ -312,8 +312,9 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   const userRoot = (directory: string) => ({ directory, scope: "user", agentRoot: false });
   const userSkillRoots = Effect.fn("antigravityUserSkillRoots")(function* (
     profile: string,
-    global: string,
+    global: string | undefined,
   ) {
+    if (global === undefined) return [userRoot(profile)];
     const info = yield* readIfPresent(fileSystem.lstat(profile), profile);
     if (info?.type === "SymbolicLink") {
       const target = yield* readIfPresent(fileSystem.readLink(profile), profile);
@@ -511,12 +512,16 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       home: input.expandsHome ? input.userHome : undefined,
       scope: "user",
     },
-    {
-      configPath: path.join(input.userHome, ".gemini", "config", "skills.json"),
-      baseDir: path.join(input.userHome, ".gemini", "config"),
-      home: input.expandsHome ? input.userHome : undefined,
-      scope: "user",
-    },
+    ...(input.userHome === undefined
+      ? []
+      : [
+          {
+            configPath: path.join(input.userHome, ".gemini", "config", "skills.json"),
+            baseDir: path.join(input.userHome, ".gemini", "config"),
+            home: input.expandsHome ? input.userHome : undefined,
+            scope: "user",
+          },
+        ]),
   ]) {
     yield* scanSkillsConfig(
       config.configPath,
@@ -534,7 +539,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   const profileSkillsJson = path.join(input.profileDirectory, "config", "skills.json");
   const hasProfileSkillsJson =
     (yield* readIfPresent(fileSystem.stat(profileSkillsJson), profileSkillsJson))?.type === "File";
-  if (!hasProfileSkillsJson) {
+  if (input.userHome !== undefined && !hasProfileSkillsJson) {
     yield* scanDirectory(
       resolveGlobalAgentsPaths(path, input.userHome).skillsDirPath,
       "user",

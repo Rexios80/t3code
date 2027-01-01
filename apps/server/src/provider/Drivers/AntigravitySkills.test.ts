@@ -624,6 +624,9 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
             enabled: true,
           },
         ]);
+
+        // Isolated environment (userHome === undefined) skips user-home skill roots.
+        assert.deepEqual(yield* discoverAntigravitySkills({ ...input, userHome: undefined }), []);
       }),
   );
 });

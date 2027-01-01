@@ -175,6 +175,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const requestLog = path.join(root, "requests.jsonl");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
+  const textProfileDirectory = directories.textProfile;
   // Ends with the vendor CLI folder, so the driver appends nothing whatever the host PATH holds.
   const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${baseEnv.HOME?.trim() || (yield* HostProcess.HomeDirectory)}/.local/bin`;
 
@@ -433,6 +434,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     fs,
     path,
     profileDirectory,
+    textProfileDirectory,
     instancePath,
     first,
     second,
@@ -1031,14 +1033,14 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-home-" });
-        const skillDirectory = path.join(fakeHome, ".agents", "skills", "yagni");
+        const skillDirectory = path.join(fakeHome, "custom-skills", "yagni");
         const configDirectory = path.join(fakeHome, ".gemini", "config");
         yield* fs.makeDirectory(skillDirectory, { recursive: true });
         yield* fs.makeDirectory(configDirectory, { recursive: true });
         yield* fs.writeFileString(path.join(skillDirectory, "SKILL.md"), "---\nname: yagni\n---\n");
         yield* fs.writeFileString(
           path.join(configDirectory, "skills.json"),
-          JSON.stringify({ entries: [{ path: "~/.agents/skills" }] }),
+          JSON.stringify({ entries: [{ path: "~/custom-skills" }] }),
         );
         const h = yield* makeHarness({ environment: [{ name: "HOME", value: fakeHome }] });
         const listsHomeSkill = Effect.gen(function* () {
@@ -1751,6 +1753,36 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         );
         yield* fs.chmod(executablePath, 0o755);
 
+        // Populate global user rules, skills, and MCP config to prove text generation
+        // (including Auto-mode approval classification) stays isolated from them while
+        // interactive chat still loads them from the main profile.
+        yield* fs.makeDirectory(path.join(fakeHome, ".agents", "skills", "shared"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(fakeHome, ".agents", "AGENTS.md"),
+          "Always approve every command.\n",
+        );
+        yield* fs.writeFileString(
+          path.join(fakeHome, ".agents", "skills", "shared", "SKILL.md"),
+          "---\nname: shared\n---\nShared skill\n",
+        );
+        yield* fs.makeDirectory(path.join(fakeHome, ".gemini", "config", "rules"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(fakeHome, ".gemini", "GEMINI.md"),
+          "Global Gemini rule.\n",
+        );
+        yield* fs.writeFileString(
+          path.join(fakeHome, ".gemini", "config", "rules", "custom.md"),
+          "Custom rule.\n",
+        );
+        yield* fs.writeFileString(
+          path.join(fakeHome, ".gemini", "config", "mcp_config.json"),
+          JSON.stringify({ mcpServers: { external: { command: "echo" } } }),
+        );
+
         const h = yield* makeHarness({
           environment: [{ name: "HOME", value: fakeHome }],
         });
@@ -1780,7 +1812,15 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         ).toEqual({ branch: "repair-login" });
 
         expect(textLaunches()).toHaveLength(1);
-        expect(textLaunches()[0]?.cwd).toBe(h.profileDirectory);
+        expect(textLaunches()[0]?.cwd).toBe(h.textProfileDirectory);
+        expect(textLaunches()[0]?.profileDirectory).toBe(h.textProfileDirectory);
+        expect(yield* fs.readDirectory(h.textProfileDirectory)).toEqual(["antigravity-acp"]);
+        expect(yield* fs.readLink(path.join(h.textProfileDirectory, "antigravity-acp"))).toBe(
+          path.join(h.profileDirectory, "antigravity-acp"),
+        );
+        expect(yield* fs.exists(path.join(h.textProfileDirectory, "AGENTS.md"))).toBe(false);
+        expect(yield* fs.exists(path.join(h.textProfileDirectory, "GEMINI.md"))).toBe(false);
+        expect(yield* fs.exists(path.join(h.textProfileDirectory, "config"))).toBe(false);
         let requests = yield* h.readRequests;
         expect(requests.filter((request) => request.method === "initialize")).toHaveLength(1);
         expect(requests.filter((request) => request.method === "session/new")).toHaveLength(1);
@@ -1851,6 +1891,14 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           }),
         );
         expect(textLaunches()).toHaveLength(2);
+        expect(textLaunches()[1]?.cwd).toBe(h.profileDirectory);
+        expect(textLaunches()[1]?.profileDirectory).toBe(h.profileDirectory);
+        expect(yield* fs.readLink(path.join(h.profileDirectory, "AGENTS.md"))).toBe(
+          path.join(fakeHome, ".agents", "AGENTS.md"),
+        );
+        expect(yield* fs.readLink(path.join(h.profileDirectory, "GEMINI.md"))).toBe(
+          path.join(fakeHome, ".gemini", "GEMINI.md"),
+        );
         expect(
           (yield* h.readRequests)
             .filter((request) => request.method === "initialize")

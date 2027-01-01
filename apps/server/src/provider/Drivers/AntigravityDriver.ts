@@ -113,6 +113,7 @@ import {
 } from "@t3tools/provider-core/server/instanceEnvironment";
 import { DeferringFailedCheck } from "@t3tools/provider-core/server/managedProvider";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import { resolveUserHomeDirectory } from "@t3tools/provider-core/server/runtimeInstructions";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
 
@@ -464,11 +465,9 @@ export const AntigravityDriver: ProviderDriver<
       yield* mergeProviderInstanceEnvironment(environment),
     );
     const hostPlatform = yield* HostProcess.Platform;
-    const userHome = resolveAntigravityUserHome(
-      hostPlatform,
-      processEnvironment,
-      yield* HostProcess.HomeDirectory,
-    );
+    const hostHome = yield* HostProcess.HomeDirectory;
+    const userHome = resolveAntigravityUserHome(hostPlatform, processEnvironment, hostHome);
+    const isolatedUserHome = resolveUserHomeDirectory(hostPlatform, processEnvironment, hostHome);
     const directories = yield* resolveAntigravityInstanceDirectories(
       host.paths.stateDir,
       instanceId,
@@ -486,6 +485,7 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
     const profileDirectory = directories.profile;
+    const textProfileDirectory = directories.textProfile;
     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
     const rememberedRuntimeModes = yield* fileSystem.readFileString(runtimeModesPath).pipe(
@@ -664,9 +664,11 @@ export const AntigravityDriver: ProviderDriver<
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
       profileMcpLogFile?: string,
+      options?: { readonly isolatedTextProfile?: boolean },
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
+        readonly profileDirectory: string;
         readonly spawn: AcpSessionRuntime.AcpSpawnInput;
         readonly profileMcpNames: ReadonlyArray<string>;
       },
@@ -692,11 +694,18 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      const isolatedTextProfile = options?.isolatedTextProfile === true;
+      const targetProfileDirectory = isolatedTextProfile ? textProfileDirectory : profileDirectory;
       const profile = yield* prepareAntigravityProfile({
-        profileDirectory,
+        profileDirectory: targetProfileDirectory,
         baseEnv: processEnvironment,
         auth,
-        userHome,
+        ...(isolatedTextProfile
+          ? {
+              isolateUserConfig: true,
+              sharedAcpDirectory: path.join(profileDirectory, "antigravity-acp"),
+            }
+          : {}),
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -720,12 +729,17 @@ export const AntigravityDriver: ProviderDriver<
         ),
       );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
-      const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
-      const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.orElseSucceed((): ReadonlyArray<string> => []),
-      );
+      const profileMcpNames: ReadonlyArray<string> = isolatedTextProfile
+        ? []
+        : yield* loadAcpSupport.pipe(
+            Effect.flatMap(({ readAntigravityProfileMcpNames }) =>
+              readAntigravityProfileMcpNames(targetProfileDirectory).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+                Effect.orElseSucceed((): ReadonlyArray<string> => []),
+              ),
+            ),
+          );
       const logFile =
         profileMcpLogFile === undefined
           ? undefined
@@ -737,6 +751,7 @@ export const AntigravityDriver: ProviderDriver<
               );
       return {
         executable,
+        profileDirectory: targetProfileDirectory,
         profileMcpNames,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
@@ -844,7 +859,11 @@ export const AntigravityDriver: ProviderDriver<
 
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
       input: AntigravityAdapterRuntimeInput,
-      options?: { readonly shareProcess: boolean; readonly ensureWorktreeGrants?: boolean },
+      options?: {
+        readonly shareProcess: boolean;
+        readonly ensureWorktreeGrants?: boolean;
+        readonly isolatedTextProfile?: boolean;
+      },
     ): Effect.fn.Return<
       Effect.Success<ReturnType<AntigravityAdapterOptions["makeRuntime"]>>,
       AcpErrors.AcpError | ProviderSetupError,
@@ -853,12 +872,18 @@ export const AntigravityDriver: ProviderDriver<
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
-      const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
+      const {
+        executable,
+        profileDirectory: spawnProfileDirectory,
+        spawn,
+        profileMcpNames,
+      } = yield* prepareSpawn(
         runtimeInput.cwd,
         threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
+        { isolatedTextProfile: options?.isolatedTextProfile === true },
       );
       const ensureSessionWorktreeGrants =
         options?.ensureWorktreeGrants === false
@@ -911,7 +936,7 @@ export const AntigravityDriver: ProviderDriver<
                   start: startSharedProcess(
                     spawnAcpAgent,
                     // The process outlives this thread, so it must not hold on to its worktree.
-                    { ...spawn, cwd: profileDirectory, env: shared.process },
+                    { ...spawn, cwd: spawnProfileDirectory, env: shared.process },
                     profileMcpLogFile,
                   ),
                   onSession: ({ shell }, sessionId) =>
@@ -1343,7 +1368,7 @@ export const AntigravityDriver: ProviderDriver<
           Effect.catch(() => Effect.logWarning("Could not save Antigravity permission modes.")),
         ),
       ...(rememberedMetadata ? { rememberedMetadata } : {}),
-      supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
+      supportsTextGeneration: isAntigravityTextGenerationAvailable(textProfileDirectory).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.orElseSucceed(() => false),
@@ -1439,7 +1464,8 @@ export const AntigravityDriver: ProviderDriver<
       load: Effect.promise(() => import("../../textGeneration/AntigravityTextGeneration.ts")).pipe(
         Effect.flatMap(({ makeAntigravityTextGeneration }) =>
           makeAntigravityTextGeneration({
-            profileDirectory,
+            profileDirectory: textProfileDirectory,
+            sessionFilesProfileDirectory: profileDirectory,
             defaultModel,
             models,
             withProcess: authFlow.withProcess,
@@ -1449,7 +1475,7 @@ export const AntigravityDriver: ProviderDriver<
                   cwd,
                   mcpServers: [],
                 },
-                { shareProcess: true, ensureWorktreeGrants: false },
+                { shareProcess: true, ensureWorktreeGrants: false, isolatedTextProfile: true },
               ),
           }),
         ),
@@ -1527,7 +1553,7 @@ export const AntigravityDriver: ProviderDriver<
           ? provider.snapshot.getSnapshot
           : discoverAntigravitySkills({
               cwd,
-              userHome,
+              userHome: isolatedUserHome,
               profileDirectory,
               // Only the version the last health check read from this executable counts: the
               // cached status may describe a binary that has since been replaced.

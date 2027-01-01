@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pi extensions run outside Effect; these tests exercise their native filesystem boundary.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -1114,6 +1115,49 @@ describe("Pi skill references", () => {
         result?.systemPrompt,
         '<user_global_instructions source="~/.agents/AGENTS.md">\nAlways verify changes.\n</user_global_instructions>',
       );
+    } finally {
+      await NodeFSP.rm(directory, { recursive: true });
+    }
+  });
+
+  it("ignores non-regular global instructions files (directories and POSIX FIFOs) without blocking", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-pi-global-fifo-"));
+    try {
+      const targets: Array<string> = [directory];
+      if (NodePath.sep !== "\\") {
+        const fifoPath = NodePath.join(directory, "AGENTS.md");
+        NodeChildProcess.execFileSync("mkfifo", [fifoPath]);
+        targets.push(fifoPath);
+      }
+      for (const targetPath of targets) {
+        const handlers = new Map<string, (...args: ReadonlyArray<unknown>) => unknown>();
+        await mcpExtensionScript.runInNewContext({
+          process: {
+            env: { [T3_PI_GLOBAL_INSTRUCTIONS_PATH_ENV]: targetPath },
+            argv: [],
+            platform: NodePath.sep === "\\" ? "win32" : "posix",
+            cwd: () => directory,
+          },
+          Buffer,
+          TextDecoder,
+          NodeFSP,
+          NodePath,
+          stripFrontmatter: (content: string) => content,
+          pi: {
+            on: (event: string, fn: (...args: ReadonlyArray<unknown>) => unknown) => {
+              handlers.set(event, fn);
+            },
+            registerCommand: () => {},
+            getCommands: () => [],
+            getAllTools: () => [],
+          },
+        });
+
+        await handlers.get("session_start")!({}, { ui: { notify: () => {} } });
+        assert.isUndefined(
+          handlers.get("before_agent_start")!({ systemPrompt: "Base prompt." }, {}),
+        );
+      }
     } finally {
       await NodeFSP.rm(directory, { recursive: true });
     }
