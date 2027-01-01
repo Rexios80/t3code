@@ -663,14 +663,74 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     }
   });
 
+  let cachedGlobalInstructions: string | undefined;
+  const loadGlobalInstructions = async () => {
+    const filePath = env(piMcpConfig.GLOBAL_INSTRUCTIONS_PATH_ENV);
+    if (!filePath) {
+      cachedGlobalInstructions = undefined;
+      return;
+    }
+    let handle: NodeFSP.FileHandle | undefined;
+    try {
+      handle = await NodeFSP.open(filePath, "r");
+      const maxBytes = piMcpConfig.GLOBAL_AGENTS_MD_MAX_BYTES;
+      const buffer = Buffer.allocUnsafe(maxBytes + 1);
+      let bytesRead = 0;
+      while (bytesRead < maxBytes + 1) {
+        const result = await handle.read(buffer, bytesRead, maxBytes + 1 - bytesRead, bytesRead);
+        if (result.bytesRead === 0) break;
+        bytesRead += result.bytesRead;
+      }
+      const truncated = bytesRead > maxBytes;
+      const slice = buffer.subarray(0, truncated ? maxBytes : bytesRead);
+      const content = new TextDecoder().decode(slice, { stream: truncated }).trim();
+      cachedGlobalInstructions =
+        content.length > 0
+          ? `${piMcpConfig.GLOBAL_AGENTS_INSTRUCTIONS_OPEN}\n${content}\n${piMcpConfig.GLOBAL_AGENTS_INSTRUCTIONS_CLOSE}`
+          : undefined;
+    } catch {
+      cachedGlobalInstructions = undefined;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  };
+  const appendToSystemPrompt = (
+    event: {
+      readonly systemPrompt: string;
+      readonly systemPromptOptions?: {
+        readonly sections?: Record<string, string> | null;
+        readonly forceSystemPrompt?: string;
+      };
+    },
+    sectionKey: string,
+    text: string,
+  ) => {
+    const sections = event.systemPromptOptions?.sections;
+    if (
+      sections &&
+      typeof sections === "object" &&
+      event.systemPromptOptions?.forceSystemPrompt === undefined
+    ) {
+      // A full prompt override bypasses Pi's later section rendering.
+      sections[sectionKey] = text;
+      return undefined;
+    }
+    return { systemPrompt: event.systemPrompt + "\n\n" + text };
+  };
+
   const endpoint = env(piMcpConfig.URL_ENV);
   const token = env(piMcpConfig.TOKEN_ENV);
   if (endpoint === undefined || token === undefined) {
     pi.on("session_start", async (_event, ctx) => {
+      await loadGlobalInstructions();
       ctx.ui.notify(
         "t3-code MCP unavailable: T3_MCP_URL or T3_MCP_BEARER_TOKEN is missing.",
         "warning",
       );
+    });
+    pi.on("before_agent_start", (event) => {
+      if (!cachedGlobalInstructions) return undefined;
+      return appendToSystemPrompt(event, "t3_code_global_instructions", cachedGlobalInstructions);
     });
     return;
   }
@@ -849,6 +909,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     // T3 selects the thread's model over RPC after session_start. Eager tools
     // loaded for Pi's default model would stay active after that switch.
     reconcileDiscovery();
+    await loadGlobalInstructions();
     try {
       await ensureStarted();
     } catch (error) {
@@ -864,20 +925,11 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       ? piMcpConfig.ORCHESTRATION_INSTRUCTIONS
       : piMcpConfig.DELEGATE_ONLY_INSTRUCTIONS;
     const instructions =
+      (cachedGlobalInstructions ? cachedGlobalInstructions + "\n\n" : "") +
       orchestration +
       "\n\n" +
       piMcpConfig.PULL_REQUEST_LINKING_INSTRUCTIONS +
       (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1" ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS : "");
-    const sections = event.systemPromptOptions?.sections;
-    if (
-      sections &&
-      typeof sections === "object" &&
-      event.systemPromptOptions?.forceSystemPrompt === undefined
-    ) {
-      // A full prompt override bypasses Pi's later section rendering.
-      sections.t3_code_orchestration = instructions;
-      return undefined;
-    }
-    return { systemPrompt: event.systemPrompt + "\n\n" + instructions };
+    return appendToSystemPrompt(event, "t3_code_orchestration", instructions);
   });
 }

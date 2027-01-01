@@ -736,6 +736,9 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         extraRoots: ["/repos/api"],
       },
       attachmentsDir: "/attachments",
+      sharedAgentsSkillsRoot: "/state/providers/claude/agents-skills-root",
+      globalAgentInstructions:
+        '<user_global_instructions source="~/.agents/AGENTS.md">\nGlobal rule.\n</user_global_instructions>',
       settings: {
         ...AUTO_COMPACT_CLAUDE_SETTINGS,
         launchArgs:
@@ -749,11 +752,16 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       "../apps",
       "../lib",
       "/shared",
+      "/state/providers/claude/agents-skills-root",
     ]);
     assert.isUndefined(options.extraArgs?.["add-dir"]);
     assert.include(
       (options.systemPrompt as { readonly append?: string }).append,
       "- api (Git repository): /repos/api\n</workspace_folders>",
+    );
+    assert.include(
+      (options.systemPrompt as { readonly append?: string }).append,
+      '<user_global_instructions source="~/.agents/AGENTS.md">\nGlobal rule.\n</user_global_instructions>',
     );
     assert.deepEqual(options.plugins, [
       { type: "local", path: "./a" },

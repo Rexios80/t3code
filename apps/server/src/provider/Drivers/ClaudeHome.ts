@@ -1,5 +1,12 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
+import * as NodeFSP from "node:fs/promises";
+
 import type { ProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
 import type { ClaudeSettings } from "@t3tools/contracts/settings";
+import {
+  resolveGlobalAgentsPaths,
+  resolveUserHomeDirectory,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -15,7 +22,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
-import { readClaudeSettingsEnv } from "./ClaudeSkills.ts";
+import { claudeSettingSources, readClaudeSettingsEnv } from "./ClaudeSkills.ts";
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
@@ -260,3 +267,134 @@ export const claudeSignedOutMessage = (input: {
       : "";
   return `Claude could not authenticate. Sign in to Claude Code in this provider's settings, or run \`claude auth login\` on this environment's machine${configuration}, then start a new thread. For API-key authentication, check this instance's configured credentials.`;
 };
+
+class ClaudeSharedSkillsShimError extends Schema.TaggedError<ClaudeSharedSkillsShimError>()(
+  "ClaudeSharedSkillsShimError",
+  { linkPath: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not link Claude shared agents skills at ${this.linkPath}.`;
+  }
+}
+
+/** Deterministic 16-hex key so instances with distinct homes do not clobber one shim directory. */
+function hashShimKey(value: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ (code + index), 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function isSameTargetPath(platform: NodeJS.Platform, left: string, right: string): boolean {
+  return platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function isEexistError(cause: unknown): boolean {
+  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "EEXIST";
+}
+
+/**
+ * Prepares a non-destructive shim root (`<stateDir>/providers/claude/agents-skills/<hash>/.claude/skills`)
+ * linked to `~/.agents/skills` so Claude Code loads global `~/.agents/skills` via `--add-dir`
+ * without modifying `~/.claude/skills`.
+ */
+export const prepareClaudeSharedAgentsSkillsRoot = Effect.fn("prepareClaudeSharedAgentsSkillsRoot")(
+  function* (input: {
+    readonly stateDir: string;
+    readonly configDirPath: string;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly launchArgs?: string;
+    readonly platform: NodeJS.Platform;
+    readonly homeDirectory: string;
+  }): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
+    if (!claudeSettingSources(input.launchArgs).includes("user")) return undefined;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const userHome = resolveUserHomeDirectory(
+      input.platform,
+      input.environment,
+      input.homeDirectory,
+    );
+    if (!userHome) return undefined;
+    const sharedSkillsDir = resolveGlobalAgentsPaths(path, userHome).skillsDirPath;
+    const sharedInfo = yield* fileSystem
+      .stat(sharedSkillsDir)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (sharedInfo?.type !== "Directory") return undefined;
+
+    const nativeSkillsDir = path.join(input.configDirPath, "skills");
+    const [sharedReal, nativeReal] = yield* Effect.all([
+      fileSystem
+        .realPath(sharedSkillsDir)
+        .pipe(Effect.orElseSucceed(() => path.resolve(sharedSkillsDir))),
+      fileSystem.realPath(nativeSkillsDir).pipe(Effect.orElseSucceed(() => undefined)),
+    ]);
+    if (nativeReal !== undefined && isSameTargetPath(input.platform, nativeReal, sharedReal)) {
+      return undefined;
+    }
+
+    const normalizedKeyInput = input.platform === "win32" ? sharedReal.toLowerCase() : sharedReal;
+    const shimRoot = path.join(
+      input.stateDir,
+      "providers",
+      "claude",
+      "agents-skills",
+      hashShimKey(normalizedKeyInput),
+    );
+    const linkParent = path.join(shimRoot, ".claude");
+    const linkPath = path.join(linkParent, "skills");
+    const linkType = input.platform === "win32" ? "junction" : "dir";
+    const resolvedSharedSkillsDir = path.resolve(sharedSkillsDir);
+    const targetMatches = (existingTarget: string) =>
+      isSameTargetPath(
+        input.platform,
+        path.resolve(linkParent, existingTarget),
+        resolvedSharedSkillsDir,
+      );
+    return yield* Effect.gen(function* () {
+      const existingTarget = yield* fileSystem
+        .readLink(linkPath)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (existingTarget !== undefined) {
+        if (targetMatches(existingTarget)) return shimRoot;
+        yield* fileSystem.remove(linkPath);
+      } else {
+        const existingStat = yield* fileSystem
+          .lstat(linkPath)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (existingStat !== undefined) return undefined;
+      }
+      yield* fileSystem.makeDirectory(linkParent, { recursive: true });
+      yield* Effect.tryPromise({
+        try: () => NodeFSP.symlink(sharedSkillsDir, linkPath, linkType),
+        catch: (cause) => new ClaudeSharedSkillsShimError({ linkPath, cause }),
+      }).pipe(
+        Effect.catchIf(
+          (error) => isEexistError(error.cause),
+          (error) =>
+            fileSystem.readLink(linkPath).pipe(
+              Effect.orElseSucceed(() => undefined),
+              Effect.flatMap((concurrentTarget) =>
+                concurrentTarget !== undefined && targetMatches(concurrentTarget)
+                  ? Effect.void
+                  : Effect.fail(error),
+              ),
+            ),
+        ),
+      );
+      return shimRoot;
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not prepare Claude ~/.agents/skills shim directory.", {
+          linkPath,
+          sharedSkillsDir,
+          error,
+        }).pipe(Effect.as(undefined)),
+      ),
+    );
+  },
+);

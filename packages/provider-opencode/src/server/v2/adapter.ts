@@ -81,7 +81,10 @@ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import { isServerFault } from "../requestFailure.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  readGlobalAgentInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   splitsSurrogatePair,
@@ -1004,6 +1007,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     let client = connection.client;
     const sessionScope = yield* Effect.scope;
     const platform = yield* HostProcess.Platform;
+    const homeDirectory = yield* HostProcess.HomeDirectory;
+    const globalInstructions = yield* readGlobalAgentInstructions({
+      fileSystem,
+      path: paths,
+      platform,
+      environment: connection.environment,
+      homeDirectory,
+      nativeInstructionPaths: (userHome) =>
+        OpenCodeRuntime.openCodeNativeInstructionPaths(paths, connection.environment, userHome),
+    });
     const directoryKey = (directory: string) => {
       const normalized =
         platform === "win32" ? directory.replaceAll("\\", "/").toLowerCase() : directory;
@@ -6258,6 +6271,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         runtimePolicy: turnInput.runtimePolicy,
       };
       const guidance = [
+        globalInstructions,
         t3OrchestrationSystemPrompt(
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,

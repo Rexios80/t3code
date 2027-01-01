@@ -1,4 +1,5 @@
 import type { ServerProviderSkill } from "@t3tools/contracts/server";
+import { resolveGlobalAgentsPaths } from "@t3tools/provider-core/server/runtimeInstructions";
 import { compareEntryNames, resolveEntryType } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -525,6 +526,19 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       EMPTY_SKILL_FILTER,
       new Set(),
       0,
+    );
+  }
+
+  // Include ~/.agents/skills before profile preparation writes config/skills.json.
+  // Once the profile owns or generates config/skills.json, that file already controls its entries.
+  const profileSkillsJson = path.join(input.profileDirectory, "config", "skills.json");
+  const hasProfileSkillsJson =
+    (yield* readIfPresent(fileSystem.stat(profileSkillsJson), profileSkillsJson))?.type === "File";
+  if (!hasProfileSkillsJson) {
+    yield* scanDirectory(
+      resolveGlobalAgentsPaths(path, input.userHome).skillsDirPath,
+      "user",
+      "directory",
     );
   }
 

@@ -270,7 +270,8 @@ export const replayServer = (
       url: BASE_URL,
       version: transcript.version,
       external: options?.external ?? false,
-      environment: {},
+      // Isolate replay fixtures from the host's ~/.agents/AGENTS.md.
+      environment: { HOME: "", USERPROFILE: "" },
     };
     const lend = () => {
       const exits = controller.exits;

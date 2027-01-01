@@ -624,6 +624,7 @@ export function makeAntigravityAcpAdapterFlavor(
           executedModel: (sessionId: string) =>
             readAntigravityExecutedModel({ profileDirectory, sessionId }),
         }),
+    globalAgentInstructions: "handled",
   };
 }
 

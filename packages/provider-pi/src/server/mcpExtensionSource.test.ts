@@ -15,6 +15,7 @@ import {
   PI_T3_INLINE_CONTEXT_COMMAND,
   PI_T3_PREPARED_COMPACTION_COMMAND,
   PI_T3_SERVICE_TIER_COMMAND,
+  T3_PI_GLOBAL_INSTRUCTIONS_PATH_ENV,
 } from "./mcpExtensionSource.ts";
 import { loadMcpBridge, mcpExtensionScript } from "./mcpBridge.testkit.ts";
 
@@ -1070,6 +1071,51 @@ describe("Pi skill references", () => {
       "Use the formula $alpha$ here.",
     ]) {
       assert.isUndefined(await hook({ text }, { ui: { notify: assert.fail } }));
+    }
+  });
+
+  it("injects ~/.agents/AGENTS.md in before_agent_start even when T3 MCP is unavailable", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-pi-global-"));
+    const agentsMd = NodePath.join(directory, "AGENTS.md");
+    await NodeFSP.writeFile(agentsMd, "Always verify changes.\n");
+    try {
+      const handlers = new Map<string, (...args: ReadonlyArray<unknown>) => unknown>();
+      await mcpExtensionScript.runInNewContext({
+        process: {
+          env: { [T3_PI_GLOBAL_INSTRUCTIONS_PATH_ENV]: agentsMd },
+          argv: [],
+          platform: NodePath.sep === "\\" ? "win32" : "posix",
+          cwd: () => directory,
+        },
+        Buffer,
+        TextDecoder,
+        NodeFSP,
+        NodePath,
+        stripFrontmatter: (content: string) => content,
+        pi: {
+          on: (event: string, fn: (...args: ReadonlyArray<unknown>) => unknown) => {
+            handlers.set(event, fn);
+          },
+          registerCommand: () => {},
+          getCommands: () => [],
+          getAllTools: () => [],
+        },
+      });
+
+      const sessionStart = handlers.get("session_start");
+      const beforeAgentStart = handlers.get("before_agent_start");
+      assert.isFunction(sessionStart);
+      assert.isFunction(beforeAgentStart);
+      await sessionStart!({}, { ui: { notify: () => {} } });
+      const result = beforeAgentStart!({ systemPrompt: "Base prompt." }, {}) as
+        | { readonly systemPrompt?: string }
+        | undefined;
+      assert.include(
+        result?.systemPrompt,
+        '<user_global_instructions source="~/.agents/AGENTS.md">\nAlways verify changes.\n</user_global_instructions>',
+      );
+    } finally {
+      await NodeFSP.rm(directory, { recursive: true });
     }
   });
 });

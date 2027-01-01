@@ -7,13 +7,17 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { discoverClaudeSkills as discoverSkills } from "./ClaudeSkills.ts";
 
-// Windows makes the managed directory fixture-controlled without reading host policy or skills.
+// Windows + empty USERPROFILE make managed and ~/.agents/skills roots fixture-controlled.
 const discoverClaudeSkills = (
   ...[config, cwd, environment = {}]: Parameters<typeof discoverSkills>
 ) =>
-  discoverSkills(config, cwd, environment).pipe(
-    Effect.provideService(HostProcess.Platform, "win32"),
-  );
+  discoverSkills(
+    config,
+    cwd,
+    Object.hasOwn(environment, "USERPROFILE") || Object.hasOwn(environment, "HOME")
+      ? environment
+      : { USERPROFILE: "", ...environment },
+  ).pipe(Effect.provideService(HostProcess.Platform, "win32"));
 
 const writeSkill = Effect.fn(function* (
   skillsDir: string,
@@ -979,5 +983,100 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         [["probe-alias", false]],
       );
     }),
+  );
+
+  it.effect(
+    "discovers global ~/.agents/skills as user skills and prefers ~/.claude/skills overrides",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-agents-skills-" });
+        const userHome = path.join(tempDir, "home");
+        const configDir = path.join(userHome, ".claude");
+        const workspace = path.join(tempDir, "workspace");
+
+        yield* writeSkill(
+          path.join(userHome, ".agents", "skills"),
+          "shared-only",
+          ["---", "name: shared-only", "description: Shared skill.", "---"].join("\n"),
+        );
+        yield* writeSkill(
+          path.join(userHome, ".agents", "skills"),
+          "override-me",
+          ["---", "name: override-me", "description: From .agents.", "---"].join("\n"),
+        );
+        yield* writeSkill(
+          path.join(configDir, "skills"),
+          "override-me",
+          ["---", "name: override-me", "description: From .claude.", "---"].join("\n"),
+        );
+
+        const skills = yield* discoverClaudeSkills({ homePath: configDir }, workspace, {
+          USERPROFILE: userHome,
+        });
+        assert.deepEqual(skills, [
+          {
+            name: "override-me",
+            path: path.join(configDir, "skills", "override-me", "SKILL.md"),
+            enabled: true,
+            scope: "user",
+            description: "From .claude.",
+          },
+          {
+            name: "shared-only",
+            path: path.join(userHome, ".agents", "skills", "shared-only", "SKILL.md"),
+            enabled: true,
+            scope: "user",
+            description: "Shared skill.",
+          },
+        ]);
+
+        // --setting-sources without "user" skips ~/.agents/skills
+        const projectOnly = yield* discoverClaudeSkills(
+          { homePath: configDir, launchArgs: "--setting-sources project" },
+          workspace,
+          { USERPROFILE: userHome },
+        );
+        assert.deepEqual(projectOnly, [
+          {
+            name: "override-me",
+            path: path.join(configDir, "skills", "override-me", "SKILL.md"),
+            enabled: true,
+            scope: "user",
+            description: "From .claude.",
+          },
+        ]);
+
+        // When ~/.claude/skills symlinks directly to ~/.agents/skills, deduplicate by realPath
+        const linkedHome = path.join(tempDir, "linked-home");
+        const linkedAgentsSkills = path.join(linkedHome, ".agents", "skills");
+        const linkedClaudeDir = path.join(linkedHome, ".claude");
+        yield* writeSkill(
+          linkedAgentsSkills,
+          "linked-skill",
+          ["---", "name: linked-skill", "description: Linked once.", "---"].join("\n"),
+        );
+        yield* fs.makeDirectory(linkedClaudeDir, { recursive: true });
+        const linkedResult = yield* fs
+          .symlink(linkedAgentsSkills, path.join(linkedClaudeDir, "skills"))
+          .pipe(Effect.result);
+        if (linkedResult._tag === "Success") {
+          const linkedSkills = yield* discoverClaudeSkills(
+            { homePath: linkedClaudeDir },
+            workspace,
+            { USERPROFILE: linkedHome },
+          );
+          assert.deepEqual(linkedSkills, [
+            {
+              name: "linked-skill",
+              path: path.join(linkedClaudeDir, "skills", "linked-skill", "SKILL.md"),
+              enabled: true,
+              scope: "user",
+              description: "Linked once.",
+            },
+          ]);
+        }
+      }),
   );
 });

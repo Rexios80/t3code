@@ -439,6 +439,40 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
           withRuntimeStartup: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
             runtimeCoordinator.withForegroundStartup(startupKey, effect),
         }),
+    globalAgentInstructions: ({ userHome, path, environment }) => {
+      if (isClaude) {
+        const claudeDir = environment.CLAUDE_CONFIG_DIR?.trim() || path.join(userHome, ".claude");
+        return [path.join(claudeDir, "CLAUDE.md")];
+      }
+      if (isOpenCode) {
+        const xdg = environment.XDG_CONFIG_HOME?.trim() || path.join(userHome, ".config");
+        const configDir = environment.OPENCODE_CONFIG_DIR?.trim() || path.join(xdg, "opencode");
+        const disableClaude =
+          ["1", "true"].includes(
+            environment.OPENCODE_DISABLE_CLAUDE_CODE?.trim().toLowerCase() ?? "",
+          ) ||
+          ["1", "true"].includes(
+            environment.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT?.trim().toLowerCase() ?? "",
+          );
+        return [
+          path.join(configDir, "AGENTS.md"),
+          ...(disableClaude ? [] : [path.join(userHome, ".claude", "CLAUDE.md")]),
+        ];
+      }
+      if (isCopilot) {
+        const copilotHome = environment.COPILOT_HOME?.trim() || path.join(userHome, ".copilot");
+        return [path.join(copilotHome, "copilot-instructions.md")];
+      }
+      if (isAntigravityCli || registryAgentId === "gemini") {
+        const geminiHome = environment.GEMINI_HOME?.trim() || path.join(userHome, ".gemini");
+        return [path.join(geminiHome, "AGENTS.md"), path.join(geminiHome, "GEMINI.md")];
+      }
+      if (registryAgentId === "codex-acp") {
+        const codexHome = environment.CODEX_HOME?.trim() || path.join(userHome, ".codex");
+        return [path.join(codexHome, "AGENTS.override.md"), path.join(codexHome, "AGENTS.md")];
+      }
+      return [];
+    },
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
   };
   return yield* makeAcpAdapter({

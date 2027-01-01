@@ -409,7 +409,7 @@ const openHarness = Effect.fn("openHarness")(function* (
   const adapter = yield* makeOpenCodeAdapter({
     instanceId,
     settings: TEST_SETTINGS,
-    environment: {},
+    environment: { HOME: "", USERPROFILE: "" },
   }).pipe(
     Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
       connectToOpenCodeServer: () =>

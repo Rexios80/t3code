@@ -9,6 +9,7 @@ import {
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
+import { formatGlobalAgentInstructions } from "./globalAgentInstructions.ts";
 import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
 
 describe("T3 device instructions", () => {
@@ -171,6 +172,11 @@ describe("T3 device instructions", () => {
     });
     assert.equal(stripT3PromptInstructions(`Continue.${fullRuntimeBlock}`), "Continue.");
     assert.equal(stripT3PromptInstructions(`Continue.\n${fullRuntimeBlock}`), "Continue.");
+    const withGlobalInstructions = `${fullRuntimeBlock}\n\n${formatGlobalAgentInstructions("Global rule with literal </user_global_instructions> example.")}`;
+    assert.equal(stripT3PromptInstructions(`Continue.\n${withGlobalInstructions}`), "Continue.");
+    assert.equal(stripT3PromptInstructions(withGlobalInstructions), "");
+    const quotedGlobal = `${withGlobalInstructions}\nWhy is this here?`;
+    assert.equal(stripT3PromptInstructions(quotedGlobal), quotedGlobal);
     const quotedRuntimeBlock = `${fullRuntimeBlock}\nWhy is this in my prompt?`;
     assert.equal(stripT3PromptInstructions(quotedRuntimeBlock), quotedRuntimeBlock);
     const quotedWithFeedback = `Please explain this output: ${buildRuntimeInstructions({

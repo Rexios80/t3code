@@ -13,6 +13,10 @@ import { parseCliArgs, tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 
+import {
+  resolveGlobalAgentsPaths,
+  resolveUserHomeDirectory,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
@@ -1161,7 +1165,26 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     syncedSkillsHidden,
     skillsDirPluginsBlocked,
   } = yield* readSkillSettings(configDirPath, cwd, env, config.launchArgs ?? "");
-  const managedDirectory = claudeManagedDirectory(path, yield* HostProcess.Platform, env);
+  const platform = yield* HostProcess.Platform;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const managedDirectory = claudeManagedDirectory(path, platform, env);
+  const userHome = resolveUserHomeDirectory(platform, env, homeDirectory);
+  const includeUserSources = claudeSettingSources(config.launchArgs).includes("user");
+  const nativeSkillsDir = path.join(configDirPath, "skills");
+  const sharedAgentsSkillsDir =
+    includeUserSources && userHome !== undefined
+      ? resolveGlobalAgentsPaths(path, userHome).skillsDirPath
+      : undefined;
+  const includeSharedAgentsSkills =
+    sharedAgentsSkillsDir !== undefined &&
+    (yield* Effect.all([
+      fileSystem.realPath(sharedAgentsSkillsDir).pipe(Effect.orElseSucceed(() => undefined)),
+      fileSystem.realPath(nativeSkillsDir).pipe(Effect.orElseSucceed(() => undefined)),
+    ]).pipe(
+      Effect.map(
+        ([sharedReal, nativeReal]) => sharedReal !== undefined && sharedReal !== nativeReal,
+      ),
+    ));
   // Most installs have no synced folder; skip reading `.claude.json` for them.
   const hasSyncedPlugins =
     !syncedPluginsHidden &&
@@ -1195,6 +1218,9 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         directory: path.join(path.resolve(cwd ?? ".", directory), ".claude", "skills"),
         scope: "project" as const,
       })),
+    ...(includeSharedAgentsSkills && sharedAgentsSkillsDir !== undefined
+      ? [{ directory: sharedAgentsSkillsDir, scope: "user" as const }]
+      : []),
     // Ahead of plugins: Claude Code reserves `anthropic-skills:` names for synced skills.
     ...(syncedSkillsHidden ? [] : yield* discoverSyncedSkillRoot(config, configDirPath, env)),
     ...inlinePlugins.roots,

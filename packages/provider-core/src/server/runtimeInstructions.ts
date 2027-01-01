@@ -2,6 +2,18 @@ import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 
 import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";
 
+export {
+  chunkTextByUtf8Bytes,
+  GLOBAL_AGENTS_INSTRUCTIONS_CLOSE,
+  GLOBAL_AGENTS_INSTRUCTIONS_OPEN,
+  GLOBAL_AGENTS_MD_MAX_BYTES,
+  matchesExistingInstructionFile,
+  readBoundedTextFile,
+  readGlobalAgentInstructions,
+  resolveGlobalAgentsPaths,
+  resolveUserHomeDirectory,
+} from "./globalAgentInstructions.ts";
+
 /** Omit feedback instructions when the tool is disabled. */
 export const AGENT_FEEDBACK_INSTRUCTIONS = {
   off: "",

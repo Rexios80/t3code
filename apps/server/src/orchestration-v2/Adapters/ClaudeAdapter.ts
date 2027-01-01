@@ -268,6 +268,7 @@ import {
   claudeSignedOutMessage,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
+  prepareClaudeSharedAgentsSkillsRoot,
   resolveClaudeHomePath,
 } from "../../provider/Drivers/ClaudeHome.ts";
 import {
@@ -294,7 +295,11 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  readGlobalAgentInstructions,
+  resolveUserHomeDirectory,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   extractStreamedToolField,
   mcpToolPresentation,
@@ -3169,6 +3174,8 @@ export function makeClaudeQueryOptions(input: {
   readonly onStop?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
+  readonly globalAgentInstructions?: string;
+  readonly sharedAgentsSkillsRoot?: string;
   readonly appendSystemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
@@ -3344,6 +3351,7 @@ export function makeClaudeQueryOptions(input: {
               (deviceInstructions
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
+        ...(input.globalAgentInstructions === undefined ? [] : [input.globalAgentInstructions]),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -3382,6 +3390,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.workspace?.extraRoots ?? []),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
+    ...(input.sharedAgentsSkillsRoot === undefined ? [] : [input.sharedAgentsSkillsRoot]),
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
@@ -7287,6 +7296,7 @@ export interface ClaudeAdapterOptions {
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
   readonly environment: NodeJS.ProcessEnv;
   readonly attachmentsDir: string;
+  readonly stateDir?: string;
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly random: SecureRandom.SecureRandom["Service"];
@@ -17650,24 +17660,61 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
           }
 
+          const effectiveClaudeUserHome = resolveUserHomeDirectory(
+            hostPlatform,
+            adapterOptions.environment,
+            hostHome,
+          );
+          const effectiveClaudeConfigDir =
+            adapterOptions.settings.homePath.trim().length > 0 ||
+            (adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim().length ?? 0) > 0 ||
+            effectiveClaudeUserHome === undefined
+              ? homePath
+              : path.join(effectiveClaudeUserHome, ".claude");
           // Read before closing the live process so a bad path leaves it running.
-          const [appendSystemPromptFileText, startupEnvSettings, claudeInChrome] =
-            yield* Effect.all(
-              [
-                readClaudeAppendSystemPromptFile({
-                  settings: adapterOptions.settings,
-                  cwd: turnInput.runtimePolicy.cwd,
-                  fileSystem,
-                  path,
-                }),
-                resolveStartupSettings(turnInput.runtimePolicy.cwd, launchArgSettings),
-                resolveClaudeInChrome(
-                  mcpSession?.capabilities?.has("preview") === true,
-                  turnInput.runtimePolicy.cwd,
-                ),
-              ],
-              { concurrency: "unbounded" },
-            );
+          const [
+            appendSystemPromptFileText,
+            startupEnvSettings,
+            claudeInChrome,
+            globalAgentInstructions,
+            sharedAgentsSkillsRoot,
+          ] = yield* Effect.all(
+            [
+              readClaudeAppendSystemPromptFile({
+                settings: adapterOptions.settings,
+                cwd: turnInput.runtimePolicy.cwd,
+                fileSystem,
+                path,
+              }),
+              resolveStartupSettings(turnInput.runtimePolicy.cwd, launchArgSettings),
+              resolveClaudeInChrome(
+                mcpSession?.capabilities?.has("preview") === true,
+                turnInput.runtimePolicy.cwd,
+              ),
+              claudeSettingSources(adapterOptions.settings.launchArgs).includes("user")
+                ? readGlobalAgentInstructions({
+                    fileSystem,
+                    path,
+                    platform: hostPlatform,
+                    environment: adapterOptions.environment,
+                    homeDirectory: hostHome,
+                    nativeInstructionPaths: [path.join(effectiveClaudeConfigDir, "CLAUDE.md")],
+                  })
+                : Effect.undefined,
+              prepareClaudeSharedAgentsSkillsRoot({
+                stateDir: adapterOptions.stateDir ?? path.dirname(attachmentsDir),
+                configDirPath: effectiveClaudeConfigDir,
+                environment: adapterOptions.environment,
+                launchArgs: adapterOptions.settings.launchArgs,
+                platform: hostPlatform,
+                homeDirectory: hostHome,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
           const { toolSearchOverride, allowMcpRetry } = startupEnvSettings;
           const closingExisting =
             existing !== null && (yield* Ref.get(queryContext)) === existing ? existing : null;
@@ -17769,6 +17816,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onElicitation,
             onStop,
             supportedDialogKinds: ["resume_return"],
+            ...(globalAgentInstructions === undefined ? {} : { globalAgentInstructions }),
+            ...(sharedAgentsSkillsRoot === undefined ? {} : { sharedAgentsSkillsRoot }),
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
@@ -20862,6 +20911,7 @@ export const createClaudeAdapter = Effect.fn("ClaudeAdapterDriver.create")(
       settings: { ...config, enabled, binaryPath },
       environment: claudeEnvironment,
       attachmentsDir: serverConfig.attachmentsDir,
+      stateDir: serverConfig.stateDir,
       fileSystem,
       path,
       random,

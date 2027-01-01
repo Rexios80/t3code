@@ -258,6 +258,10 @@ function makeFxAcpAdapterFlavor(options: FxAdapterOptions): AcpAdapterFlavor {
     isCancelledToolCall: fxToolCallWasCancelled,
     steersWithPrompt: fxSteersWithPrompt,
     steerPromptMeta: { fx: { steer: true } },
+    globalAgentInstructions: ({ userHome, path, environment }) => {
+      const fxHome = environment.FX_HOME?.trim() || path.join(userHome, ".fx");
+      return [path.join(fxHome, "AGENTS.md")];
+    },
     ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
   };
 }
