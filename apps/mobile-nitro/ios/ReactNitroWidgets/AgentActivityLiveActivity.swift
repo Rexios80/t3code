@@ -39,7 +39,7 @@ struct AgentActivityLiveActivity: Widget {
           .widgetURL(model.deepLinkURL)
       } compactTrailing: {
         if model.showCompactGlyph {
-          Image(systemName: AgentPhaseStyle.symbol(model.heroRow?.phase ?? "running"))
+          Image(systemName: AgentPhaseStyle.symbol(model.statusPhase ?? "running"))
             .resizable()
             .aspectRatio(contentMode: .fit)
             .frame(width: 14, height: 14)
@@ -55,13 +55,13 @@ struct AgentActivityLiveActivity: Widget {
             .widgetURL(model.deepLinkURL)
         }
       } minimal: {
-        if let hero = model.heroRow {
-          Image(systemName: AgentPhaseStyle.symbol(hero.phase))
+        if let phase = model.statusPhase {
+          Image(systemName: AgentPhaseStyle.symbol(phase))
             .resizable()
             .aspectRatio(contentMode: .fit)
             .frame(width: 13, height: 13)
             .foregroundStyle(
-              AgentPhaseStyle.color(hero.phase, colorScheme: .dark, monochrome: false)
+              AgentPhaseStyle.color(phase, colorScheme: .dark, monochrome: false)
             )
             .widgetURL(model.deepLinkURL)
         } else {
@@ -91,7 +91,7 @@ private struct AgentActivityLiveModel {
   let attentionRows: [AgentActivityRow]
   let attentionRow: AgentActivityRow?
   let failedRow: AgentActivityRow?
-  let heroRow: AgentActivityRow?
+  let statusPhase: String?
   let activeCount: Int
   let allDone: Bool
   let isStale: Bool
@@ -107,19 +107,24 @@ private struct AgentActivityLiveModel {
     let activities = context.isStale
       ? AgentPhaseStyle.staleRows(rawActivities, outOfDateLabel: decoded.text?.outOfDate ?? "Out of date")
       : rawActivities
-    self.ordered = activities.sorted {
-      AgentPhaseStyle.priority($0.phase) < AgentPhaseStyle.priority($1.phase)
-    }
-    self.attentionRows = activities.filter {
+    self.ordered = AgentPhaseStyle.sort(activities)
+    self.attentionRows = ordered.filter {
       $0.phase == "waiting_for_approval" || $0.phase == "waiting_for_input"
     }
     self.attentionRow = attentionRows.first
-    self.failedRow = activities.first { $0.phase == "failed" }
-    self.heroRow = attentionRow ?? failedRow ?? ordered.first
+    self.failedRow = ordered.first { $0.phase == "failed" }
     self.activeCount = decoded.activeCount ?? 0
     self.allDone = activeCount == 0
+    let activeRow = ordered.first { $0.phase == "running" || $0.phase == "starting" }
+    self.statusPhase = attentionRow?.phase
+      ?? failedRow?.phase
+      ?? (allDone
+        ? ordered.first?.phase
+        : isStale
+          ? "stale"
+          : activeRow?.phase ?? (ordered.isEmpty ? nil : "running"))
 
-    let linkRow = attentionRow ?? ordered.first
+    let linkRow = ordered.first
     self.deepLinkURL = WidgetAppGroup.deepLinkURL(from: linkRow?.deepLink)
       ?? context.attributes.url.flatMap(URL.init(string:))
   }
@@ -177,17 +182,7 @@ private struct AgentActivityLiveModel {
 
   func tint(for colorScheme: ColorScheme, monochrome: Bool, isLuminanceReduced: Bool = false) -> Color {
     AgentPhaseStyle.color(
-      heroRow?.phase,
-      colorScheme: colorScheme,
-      monochrome: monochrome,
-      isLuminanceReduced: isLuminanceReduced
-    )
-  }
-
-  func headerTint(for colorScheme: ColorScheme, monochrome: Bool, isLuminanceReduced: Bool = false) -> Color {
-    let phase = attentionRow?.phase ?? failedRow?.phase ?? heroRow?.phase
-    return AgentPhaseStyle.color(
-      phase,
+      statusPhase,
       colorScheme: colorScheme,
       monochrome: monochrome,
       isLuminanceReduced: isLuminanceReduced
@@ -263,7 +258,7 @@ private struct AgentActivityMediumBanner: View {
   }
 
   var body: some View {
-    let headerColor = model.headerTint(
+    let headerColor = model.tint(
       for: colorScheme,
       monochrome: monochrome,
       isLuminanceReduced: isLuminanceReduced
@@ -314,7 +309,7 @@ private struct AgentActivitySmallBanner: View {
   let isLuminanceReduced: Bool
 
   var body: some View {
-    let headerColor = model.headerTint(
+    let headerColor = model.tint(
       for: colorScheme,
       monochrome: monochrome,
       isLuminanceReduced: isLuminanceReduced

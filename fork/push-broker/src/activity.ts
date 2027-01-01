@@ -150,8 +150,26 @@ export function statusForPhase(phase: AgentAwarenessPhase): string {
 export function activityPhasePriority(phase: AgentAwarenessPhase): number {
   if (phase === "waiting_for_approval" || phase === "waiting_for_input") return 0;
   if (phase === "failed") return 1;
-  if (phase === "starting" || phase === "running") return 2;
-  return 3;
+  if (phase === "completed") return 2;
+  if (phase === "starting" || phase === "running") return 3;
+  return 4;
+}
+
+function updatedAtMs(value: string): number {
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+}
+
+function compareActivityByPriority(
+  a: Pick<AgentActivityState, "phase" | "updatedAt">,
+  b: Pick<AgentActivityState, "phase" | "updatedAt">,
+): number {
+  const byPhase = activityPhasePriority(a.phase) - activityPhasePriority(b.phase);
+  if (byPhase !== 0) return byPhase;
+  const aMs = updatedAtMs(a.updatedAt);
+  const bMs = updatedAtMs(b.updatedAt);
+  if (aMs !== bMs) return bMs > aMs ? 1 : -1;
+  return a.updatedAt === b.updatedAt ? 0 : b.updatedAt > a.updatedAt ? 1 : -1;
 }
 
 function sanitizeRow(row: AgentActivityAggregateRow): AgentActivityAggregateRow {
@@ -221,28 +239,33 @@ export function makeAggregateState(input: {
     }
     const recentTerminal = input.activeStates
       .filter((state) => isRecentTerminalState(state, input.nowMs))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const newest = recentTerminal[0];
-    if (!newest) return null;
+      .sort(compareActivityByPriority);
+    const top = recentTerminal[0];
+    if (!top) return null;
+    const updatedAt = recentTerminal.reduce((latest, state) =>
+      updatedAtMs(state.updatedAt) > updatedAtMs(latest.updatedAt) ? state : latest,
+    ).updatedAt;
     return sanitizeAggregate({
       title: "R5 Code",
-      subtitle: newest.phase === "failed" ? "Agent work failed" : "Agent work completed",
+      subtitle: top.phase === "failed" ? "Agent work failed" : "Agent work completed",
       activeCount: 0,
-      updatedAt: newest.updatedAt,
+      updatedAt,
       activities: recentTerminal.slice(0, MAX_ACTIVITY_ROWS).map(aggregateRowForState),
     });
   }
-  const recentTerminalStates = input.activeStates
-    .filter((state) => isRecentTerminalState(state, input.nowMs))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const displayedStates = [
-    ...[...activeStates]
-      .sort((a, b) => activityPhasePriority(a.phase) - activityPhasePriority(b.phase))
-      .slice(0, MAX_ACTIVITY_ROWS),
-    ...recentTerminalStates,
-  ].slice(0, MAX_ACTIVITY_ROWS);
+  const sortedActive = [...activeStates].sort(compareActivityByPriority);
+  const recentTerminalStates = input.activeStates.filter((state) =>
+    isRecentTerminalState(state, input.nowMs),
+  );
+  const displayedStates = [...sortedActive, ...recentTerminalStates]
+    .sort(compareActivityByPriority)
+    .slice(0, MAX_ACTIVITY_ROWS);
+  // Keep one in-flight row when agents are active so clients retain active status and staleness timers.
+  if (!displayedStates.some((state) => !isTerminalPhase(state))) {
+    displayedStates[displayedStates.length - 1] = sortedActive[0]!;
+  }
   const updatedAt = [...activeStates, ...recentTerminalStates].reduce((latest, state) =>
-    state.updatedAt.localeCompare(latest.updatedAt) > 0 ? state : latest,
+    updatedAtMs(state.updatedAt) > updatedAtMs(latest.updatedAt) ? state : latest,
   ).updatedAt;
   return sanitizeAggregate({
     title: "R5 Code",
@@ -394,9 +417,7 @@ export function shouldUpdateLiveActivity(input: {
 }
 
 export function androidActivityData(aggregate: AgentActivityAggregateState | null) {
-  const rows = [...(aggregate?.activities ?? [])].sort(
-    (a, b) => activityPhasePriority(a.phase) - activityPhasePriority(b.phase),
-  );
+  const rows = [...(aggregate?.activities ?? [])].sort(compareActivityByPriority);
   const activeCount = aggregate?.activeCount ?? 0;
   const attentionCount = rows.filter((row) => activityPhasePriority(row.phase) === 0).length;
   const failed = rows.some((row) => row.phase === "failed");
@@ -405,6 +426,11 @@ export function androidActivityData(aggregate: AgentActivityAggregateState | nul
     [row.status, clean(row.threadTitle), clean(row.projectTitle)].join("\t"),
   );
   const hero = rows[0];
+  const activityPhase =
+    activeCount > 0 && attentionCount === 0 && !failed
+      ? (rows.find((row) => row.phase === "running" || row.phase === "starting")?.phase ??
+        "running")
+      : (hero?.phase ?? "");
   const title =
     activeCount > 0
       ? `${activeCount} active agent${activeCount === 1 ? "" : "s"}${attentionCount ? ` · ${attentionCount} need${attentionCount === 1 ? "s" : ""} attention` : ""}`
@@ -416,7 +442,7 @@ export function androidActivityData(aggregate: AgentActivityAggregateState | nul
     active: String(activeCount > 0),
     activity_chip: activeCount > 0 ? (attentionCount > 0 ? "Review" : "Active") : "",
     activity_title: title,
-    activity_phase: hero?.phase ?? "",
+    activity_phase: activityPhase,
     activity_active_count: String(activeCount),
     activity_attention_count: String(attentionCount),
     activity_body: hero
