@@ -99,6 +99,7 @@ import type { ProviderChangeRequestActivity } from "@t3tools/source-control-core
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { createdPullRequestKey } from "./linkCreatedPullRequest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as AntigravityWorktreeGrants from "../provider/acp/AntigravityWorktreeGrants.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -933,6 +934,9 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const antigravityWorktreeGrants = yield* Effect.serviceOption(
+    AntigravityWorktreeGrants.AntigravityWorktreeGrants,
+  );
 
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
   // A pull request URL on a forge's own public host (a TanStack Source PR in a checkout whose
@@ -1187,6 +1191,9 @@ export const make = Effect.gen(function* () {
     });
     if (input.newRefName && input.baseRefName) {
       yield* shareBranchBase(input.cwd, input.newRefName);
+    }
+    if (Option.isSome(antigravityWorktreeGrants)) {
+      yield* antigravityWorktreeGrants.value.ensureForWorktree(result.worktree.path);
     }
     return result;
   });
@@ -5140,6 +5147,11 @@ export const make = Effect.gen(function* () {
                 Effect.flatMap((released) => (released ? create : Effect.fail(error))),
               ),
           }),
+          Effect.tap((created) =>
+            Option.isSome(antigravityWorktreeGrants)
+              ? antigravityWorktreeGrants.value.ensureForWorktree(created.worktree.path)
+              : Effect.void,
+          ),
         );
       });
 
